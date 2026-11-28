@@ -348,10 +348,13 @@ func restoreRefusal(t store.Task, p store.Project, f Facts) string {
 }
 
 // Done records that the change of a task in review, which has no pull
-// request, was merged.
+// request and is in no batch, was merged.
 func (l *Loop) Done(ctx context.Context, taskID int64) error {
-	return l.human(ctx, taskID, Merged, struct{}{}, func(f Facts, _ store.Project, _ *store.Batch) (bool, error) {
-		if f.PR != nil {
+	return l.human(ctx, taskID, Merged, struct{}{}, func(f Facts, _ store.Project, b *store.Batch) (bool, error) {
+		switch {
+		case b != nil:
+			return false, refuse("the task is in the batch %q, whose pull request's merge makes it done", b.Name)
+		case f.PR != nil:
 			return false, refuse("the task has a pull request, %s", f.PR.URL)
 		}
 

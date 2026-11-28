@@ -853,6 +853,23 @@ func TestMemberStartAndCancelRefused(t *testing.T) {
 			assert.Equal(t, b, h.readBatch(b.ID))
 		})
 	}
+
+	// Its export is in review before its push, with no pull request of its
+	// own; the batch's merge, not a person's word, makes it done.
+	t.Run("a merge recorded for a started batch's task", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.startedBatch()
+		id := b.Tasks[0]
+		h.addTo(id, now, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+		h.addTo(id, now, engine.Exported, engine.ExportedPayload{HeadCommit: "aaa111"})
+		require.Equal(t, engine.StatusInReview, h.statusOf(id))
+		before := h.recorded(id)
+
+		err := h.loop.Done(t.Context(), id)
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Contains(t, err.Error(), b.Name)
+		assert.Equal(t, before, h.recorded(id))
+	})
 }
 
 // sawPR records a look at the task's pull request that showed o.
