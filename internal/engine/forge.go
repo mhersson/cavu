@@ -51,13 +51,21 @@ type RateLimited struct{ Until time.Time }
 func (e *RateLimited) Error() string { return "rate limited until " + e.Until.Format(time.RFC3339) }
 
 // publish puts the exported change on the task's branch and, for a first
-// publish, opens a draft pull request with the text CAVU writes. A rejected
-// push stops the task and keeps the run, so a retry publishes from it again.
+// publish, opens a draft pull request with the text CAVU writes. A task of a
+// batch publishes into the batch's pull request once a task of it is verified,
+// and the first opens it on the batch's branch, named after the batch. A
+// rejected push stops the task and keeps the run, so a retry publishes from it
+// again.
 func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 	f := v.Facts
 
-	if f.PR != nil {
-		if moot, err := p.lookFirst(ctx, v, a, o); moot || err != nil {
+	pr, on := f.PR, p.taskID // the pull request the push goes into, and the task a look at it is recorded on
+	if b := v.Batch; b != nil && b.State.Watcher >= 0 {
+		pr, on = b.State.PR, b.Tasks[b.State.Watcher]
+	}
+
+	if pr != nil {
+		if moot, err := p.lookFirst(ctx, v, a, o, pr, on); moot || err != nil {
 			return err
 		}
 	}
@@ -73,10 +81,16 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 
 	// The title and the text are written once: a person may edit them on the pull request.
 	req := PublishRequest{Bundle: bundle, Head: f.Export.HeadCommit, Branch: o.cfg.Repo.Branch}
-	if pr := f.PR; pr != nil {
+	if pr != nil {
 		req.Branch, req.Prev, req.Number = pr.Branch, pr.Head, pr.Number
-	} else if req.Title, req.Body, err = p.pullRequestText(v, o); err != nil {
-		return fmt.Errorf("task %d: publish: %w", p.taskID, err)
+	} else {
+		if req.Title, req.Body, err = p.pullRequestText(v, o); err != nil {
+			return fmt.Errorf("task %d: publish: %w", p.taskID, err)
+		}
+
+		if b := v.Batch; b != nil {
+			req.Branch, req.Title = BranchName(b.Name), b.Name
+		}
 	}
 
 	res, err := p.Runner.Publish(ctx, o.cfg, req)
@@ -92,19 +106,19 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 	}
 
 	pub := PublishedPayload{Branch: res.Branch, Head: res.Head, Number: res.Number, URL: res.URL, NodeID: res.NodeID}
-	if pr := f.PR; pr != nil {
+	if pr != nil {
 		pub.Number, pub.URL, pub.NodeID = pr.Number, pr.URL, pr.NodeID
 	}
 
 	return p.result(ctx, o, nil, draft{Published, actorRunner, pub})
 }
 
-// lookFirst reads the task's pull request before a push onto its branch. When
-// a person merged or closed it, or the branch holds a head CAVU did not push,
-// the push is moot: the look is recorded and Decide chooses what follows.
-func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun) (moot bool, err error) {
-	pr := v.Facts.PR
-
+// lookFirst reads the pull request pr before a push onto its branch. When a
+// person merged or closed it, or the branch holds a head CAVU did not push,
+// the push is moot: the look is recorded on the task on, and Decide chooses
+// what follows. A task that publishes into its batch's pull request, whose
+// look is its watcher's, stops instead on a branch a person moved.
+func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun, pr *PRFact, on int64) (moot bool, err error) {
 	cfg, err := p.forgeConfig(ctx, v.Task, o.row.ID, pr)
 	if err != nil {
 		return true, p.unconfigured(ctx, v, a, &o.row, err)
@@ -115,13 +129,47 @@ func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun) (moot
 		return true, p.fault(ctx, o, 0, nil, err)
 	}
 
+	heads := pr.Heads
+	if v.Batch != nil {
+		heads = v.Batch.State.Heads
+	}
+
 	// The open run's export is CAVU's own: a publish cut after its push is repeated.
-	ours := seen.Head == v.Facts.Export.HeadCommit || slices.Contains(pr.Heads, seen.Head)
+	ours := seen.Head == v.Facts.Export.HeadCommit || slices.Contains(heads, seen.Head)
 	if seen.State == PROpen && ours {
 		return false, nil
 	}
 
-	return true, p.write(ctx, v.LastEventID, o.row.ID, nil, draft{PRObserved, actorRunner, seen})
+	if on == p.taskID {
+		return true, p.write(ctx, v.LastEventID, o.row.ID, nil, draft{PRObserved, actorRunner, seen})
+	}
+
+	if err := p.record(ctx, on, draft{PRObserved, actorRunner, seen}); err != nil || seen.State != PROpen {
+		return true, err
+	}
+
+	return true, p.halt(ctx, -1, o.task, &o.row, StoppedPayload{
+		Reason: StopPushRejected, Action: ClearRetry, Explanation: line(fmt.Sprintf("The branch %s of pull request %s holds commit %s, "+
+			"which no task of the batch pushed. Move the branch back to commit %s and retry, or finish the batch here.",
+			pr.Branch, pr.URL, shortCommit(seen.Head), shortCommit(pr.Head))),
+	}, nil)
+}
+
+// record appends d to another task's events, as a result: whatever came since.
+func (p *pass) record(ctx context.Context, taskID int64, d draft) error {
+	ctx, cancel := recording(ctx)
+	defer cancel()
+
+	events, err := p.events(taskID, 0, d)
+	if err != nil {
+		return err
+	}
+
+	if _, err := p.Store.Append(ctx, taskID, -1, events, nil); err != nil {
+		return fmt.Errorf("task %d: append %s: %w", taskID, d.typ, err)
+	}
+
+	return nil
 }
 
 // Observe reads the task's pull request when Decide says watch, and records

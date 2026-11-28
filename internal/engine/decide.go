@@ -196,7 +196,7 @@ func DecideBatch(b BatchFact) BatchAction {
 	switch {
 	case b.StartedAt == nil || b.EndedAt != nil:
 		return BatchAction{Kind: KindNone, Why: "The batch is not running."}
-	case st.Status == StatusDone || st.Status == StatusCancelled:
+	case st.over():
 		return BatchAction{Kind: KindNone, Why: "The batch's pull request was merged or closed."}
 	case st.Complete:
 		return BatchAction{Kind: KindNone, Why: "The batch is complete."}
@@ -231,6 +231,15 @@ func decide(s Snapshot) Action {
 
 	if f.Merged {
 		return Action{Kind: KindNone, Why: "The change was merged."}
+	}
+
+	// A verified task of a batch rests: it takes no look and no slot.
+	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
+		if b.needlessHome(b.Position - 1) {
+			return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}
+		}
+
+		return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}
 	}
 
 	if f.stoppedFor(StopUsageLimit) && s.Now.Before(f.OpenStop.ResetsAt) {
@@ -289,6 +298,12 @@ func decide(s Snapshot) Action {
 	// takes back. A retry that gives the branch back takes the next look's head.
 	if pr := f.PR; pr != nil && pr.Seen != nil && !pr.TakeBack && !slices.Contains(pr.Heads, pr.Seen.Head) {
 		return halt(StopTakenOver, ClearRetry, "The task's branch holds a commit CAVU did not push.", takenOver(pr, f.RunOpen))
+	}
+
+	// The look before the push found the batch's pull request merged or closed,
+	// so the change is not in it and the task is not verified.
+	if b := s.Batch; b != nil && f.Exported && f.RunOpen && f.PR == nil && b.State.over() {
+		return Action{Kind: KindWait, Why: "The batch's pull request was merged or closed before this task's change was pushed to it."}
 	}
 
 	// A replay's shadow reruns an old task to compare outcomes: its change is never published.

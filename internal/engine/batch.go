@@ -213,42 +213,43 @@ func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
 // takes it (nil takes all), in one write that loses to any change of the batch
 // or of the task since they were read. It refuses nothing a person's start
 // refuses: those are stops at the task's prepare, never a refusal at every pass.
-func (l *Loop) startTurn(ctx context.Context, row store.Batch, admit func(store.Task) bool) error {
+// It returns the batch as it read it.
+func (l *Loop) startTurn(ctx context.Context, row store.Batch, admit func(store.Task) bool) (*BatchFact, error) {
 	b, err := l.batchFacts(ctx, row)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	a := DecideBatch(*b)
 	if a.Kind != KindStart {
-		return nil
+		return b, nil
 	}
 
 	if admit != nil {
 		t, err := l.Store.Task(ctx, a.Task)
 		if err != nil || !admit(t) {
-			return err
+			return b, err
 		}
 	}
 
 	p, err := l.newPass(ctx, a.Task)
 	if err != nil {
-		return err
+		return b, err
 	}
 
 	events, err := p.events(a.Task, 0, draft{TaskStarted, actorEngine, TaskStartedPayload{Batch: row.Name}})
 	if err != nil {
-		return err
+		return b, err
 	}
 
 	_, err = l.Store.WriteBatch(ctx, row.ID, store.BatchWrite{Version: row.Version, Appends: []store.TaskAppend{
 		{TaskID: a.Task, ExpectLast: b.last[slices.Index(row.Tasks, a.Task)], Events: events},
 	}})
 	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
-		return nil
+		return b, nil
 	}
 
-	return err
+	return b, err
 }
 
 // DeleteBatch deletes a batch that has not started, from the version the
