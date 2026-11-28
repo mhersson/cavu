@@ -92,7 +92,8 @@ func (l *Loop) forgeConfig(ctx context.Context, t store.Task, runID int64, pr *P
 // member gives a task of a batch's config what its batch decides: the batch's
 // base commit, never the task's own; the start commit the task's first run
 // recorded, or for that run the batch's last verified commit; and its place,
-// with the titles of the verified tasks before it, whose commits it starts on.
+// with the titles of the tasks before it, every one verified, whose commits it
+// starts on.
 func (p *pass) member(ctx context.Context, v view, c *RunConfig) error {
 	b, f := v.Batch, v.Facts
 
@@ -103,11 +104,7 @@ func (p *pass) member(ctx context.Context, v view, c *RunConfig) error {
 
 	c.Batch = &BatchContext{Name: b.Name, Position: b.Position, Size: len(b.Tasks)}
 
-	for i, id := range b.Tasks[:b.Position-1] {
-		if !b.State.Verified[i] {
-			continue
-		}
-
+	for _, id := range b.Tasks[:b.Position-1] {
 		t, err := p.Store.Task(ctx, id)
 		if err != nil {
 			return fmt.Errorf("task %d: batch %d: task %d: %w", p.taskID, b.ID, id, err)

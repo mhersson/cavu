@@ -316,7 +316,7 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Sn
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
 	}
 
-	// The batch started with it on, and its tasks' changes are its pull request.
+	// The batch started with the publish switch on, and its tasks' changes are its pull request.
 	if s.Batch != nil && s.Batch.StartedAt != nil {
 		s.Switches.Publish = true
 	}
