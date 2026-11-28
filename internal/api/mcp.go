@@ -161,7 +161,11 @@ func (s *server) runBatch(ctx context.Context, in batchRef) (engine.BatchView, e
 		return engine.BatchView{}, err
 	}
 
-	return s.startBatch(ctx, in.ID, b.Version)
+	if err := s.startBatch(ctx, in.ID, b.Version); err != nil {
+		return engine.BatchView{}, err
+	}
+
+	return s.Loop.BatchView(ctx, in.ID, s.Waiting)
 }
 
 // answerTask answers the open question of a task. The engine refuses a task with

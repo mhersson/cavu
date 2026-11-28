@@ -86,7 +86,7 @@ func (s *server) addBatch(ctx context.Context, in newBatch) (int64, error) {
 	}
 
 	if in.Start {
-		if _, err := s.startBatch(ctx, b.ID, b.Version); err != nil {
+		if err := s.startBatch(ctx, b.ID, b.Version); err != nil {
 			if err := s.Loop.DeleteBatch(ctx, b.ID, b.Version); err != nil {
 				return 0, err
 			}
@@ -158,12 +158,11 @@ func (s *server) actOnBatch(w http.ResponseWriter, r *http.Request) error {
 
 	switch in.Action {
 	case "start":
-		v, err := s.startBatch(r.Context(), id, *in.Version)
-		if err != nil {
+		if err := s.startBatch(r.Context(), id, *in.Version); err != nil {
 			return err
 		}
 
-		reply(w, http.StatusOK, v)
+		return s.replyBatch(w, r, id, http.StatusOK)
 	case "delete":
 		if err := s.Loop.DeleteBatch(r.Context(), id, *in.Version); err != nil {
 			return err
@@ -177,16 +176,16 @@ func (s *server) actOnBatch(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// startBatch starts the batch from the version read, nudges the scheduler,
-// which starts its tasks in their turns, and gives the batch as it is then.
-func (s *server) startBatch(ctx context.Context, id, version int64) (engine.BatchView, error) {
+// startBatch starts the batch from the version read and nudges the scheduler,
+// which starts its tasks in their turns.
+func (s *server) startBatch(ctx context.Context, id, version int64) error {
 	if err := s.Loop.StartBatch(ctx, id, version); err != nil {
-		return engine.BatchView{}, err
+		return err
 	}
 
 	s.Nudge()
 
-	return s.Loop.BatchView(ctx, id, s.Waiting)
+	return nil
 }
 
 // replyBatch answers with the batch as it is now.
