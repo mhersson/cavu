@@ -9,7 +9,7 @@ import "time"
 // Event types, each with the actor that records it. A type with a payload
 // encodes it as the struct named after the type with a Payload suffix.
 const (
-	TaskStarted    = "task_started"    // user
+	TaskStarted    = "task_started"    // user, or engine in a batch's turn
 	HumanAnswered  = "human_answered"  // user
 	HumanRetried   = "human_retried"   // user
 	HumanCancelled = "human_cancelled" // user
@@ -109,6 +109,10 @@ const (
 // Event payloads. A zero time is left out of the JSON. Why is the one line
 // Decide gave for the action a claim records.
 type (
+	TaskStartedPayload struct {
+		Batch string `json:"batch,omitempty"` // the batch whose turn started the task; "" for a person's start
+	}
+
 	HumanAnsweredPayload struct {
 		Text string `json:"text"`
 	}

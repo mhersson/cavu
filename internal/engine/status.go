@@ -153,6 +153,8 @@ type BatchFact struct {
 	Position int // the task's, from 1
 	Facts    []Facts
 	State    BatchState
+
+	last []int64 // each task's newest event id, which its facts cover
 }
 
 // BatchState is what a batch's row and its tasks' facts add up to.

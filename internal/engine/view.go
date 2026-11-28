@@ -456,15 +456,20 @@ func needsOf(s Snapshot) (string, *time.Time) {
 	return way, new(since.UTC())
 }
 
-// waitingOf is why the task does not act and until when: the wait or the
-// watch Decide gives, with its end when a clock has one. The scheduler tells
-// those in Decide's words, and its own reasons, such as every slot taken or a
-// failed look at a pull request, which come first with no end.
+// waitingOf is why the task does not act and until when: for a draft of a
+// started batch the task whose turn it is, else the wait or the watch Decide
+// gives, with its end when a clock has one. The scheduler tells those in
+// Decide's words, and its own reasons, such as every slot taken or a failed
+// look at a pull request, which come first with no end.
 func waitingOf(s Snapshot, waiting func(int64) string) (string, *time.Time) {
 	var (
 		why   string
 		until *time.Time
 	)
+
+	if b := s.Batch; b != nil && b.StartedAt != nil && b.EndedAt == nil && !s.Facts.Started && b.State.Current >= 0 && b.State.Current < b.Position-1 {
+		return fmt.Sprintf("Waits for task %d.", b.State.Current+1), nil
+	}
 
 	if a := Decide(s); a.Kind == KindWait || a.Kind == KindWatch {
 		why = a.Why
@@ -594,6 +599,11 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 		return BatchView{}, fmt.Errorf("batch %d: project %d: %w", id, b.ProjectID, err)
 	}
 
+	sw, err := resolveSwitches(p, nil)
+	if err != nil {
+		return BatchView{}, fmt.Errorf("batch %d: %w", id, err)
+	}
+
 	reads := batchReads{}
 
 	row, read, pr, err := l.batchRow(ctx, b, p.Name, waiting, reads)
@@ -603,7 +613,7 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 
 	v := BatchView{
 		BatchRow: row, Tasks: make([]BatchTask, len(b.Tasks)), Complete: read.State.Complete, PullRequest: pr,
-		Branch: BranchName(b.Name), Can: canOf(read, row),
+		Branch: BranchName(b.Name), Can: canOf(read, row, sw.Publish),
 	}
 
 	if pr != nil {
@@ -770,17 +780,17 @@ func markOf(b *BatchFact, i int) BatchMark {
 }
 
 // canOf is what a person can do with the batch: change its list until it is
-// complete; rename, start or delete it until it starts; skip a stopped current
-// task that is not the last to verify; finish it with a task verified; and
-// cancel it until it ends.
-func canOf(b *BatchFact, r BatchRow) BatchCan {
+// complete; rename or delete it until it starts, and start it on a project
+// that publishes; skip a stopped current task that is not the last to verify;
+// finish it with a task verified; and cancel it until it ends.
+func canOf(b *BatchFact, r BatchRow, publish bool) BatchCan {
 	st, started := b.State, b.StartedAt != nil
 	live := started && b.EndedAt == nil && st.Status != StatusDone && st.Status != StatusCancelled
 
 	return BatchCan{
 		Edit:   b.EndedAt == nil && !st.Complete,
 		Rename: !started,
-		Start:  !started && len(b.Tasks) > 0,
+		Start:  !started && len(b.Tasks) > 0 && publish,
 		Skip:   live && !st.Complete && r.NeedsYou && st.Current < len(b.Tasks)-1,
 		Finish: live && !st.Complete && st.Watcher >= 0,
 		Cancel: live,

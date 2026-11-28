@@ -1078,6 +1078,7 @@ func TestBatchView(t *testing.T) {
 
 	t.Run("a draft", func(t *testing.T) {
 		h := newHarness(t)
+		h.withPublish()
 		b := h.batch(h.draft().ID, h.draft().ID)
 
 		v := h.batchView(b.ID, nil)
@@ -1276,4 +1277,433 @@ func TestBatches(t *testing.T) {
 	rows := list(engine.BatchQuery{Statuses: []engine.Status{engine.StatusRunning}}, slot)
 	require.Len(t, rows, 1)
 	assert.Equal(t, engine.WaitingForSlot, rows[0].Waiting, "the current task's wait")
+}
+
+// batchUnderWay makes a batch of n drafts and has a person start it, on a
+// project that publishes. The harness's own task is cancelled first, so the
+// scheduler drives the batch's tasks alone.
+func (h *harness) batchUnderWay(n int) store.Batch {
+	h.t.Helper()
+	h.withPublish()
+	require.NoError(h.t, h.loop.Cancel(h.t.Context(), h.task.ID))
+
+	ids := make([]int64, n)
+	for i := range ids {
+		task, err := h.store.CreateTask(h.t.Context(), store.Task{ProjectID: h.task.ProjectID, Title: "Step " + strconv.Itoa(i+1)})
+		require.NoError(h.t, err)
+
+		ids[i] = task.ID
+	}
+
+	b := h.batch(ids...)
+	require.NoError(h.t, h.loop.StartBatch(h.t.Context(), b.ID, b.Version))
+
+	return h.readBatch(b.ID)
+}
+
+// startsOf are the task's starts, each as its actor and the batch it names; it
+// may run outside the test's goroutine.
+func (h *harness) startsOf(id int64) []string {
+	es, err := h.store.Events(context.Background(), id, 0, 0)
+	if err != nil {
+		return []string{err.Error()}
+	}
+
+	var out []string
+
+	for _, e := range es {
+		if e.Type == engine.TaskStarted {
+			var p engine.TaskStartedPayload
+
+			_ = json.Unmarshal(e.Payload, &p)
+			out = append(out, e.Actor+" "+p.Batch)
+		}
+	}
+
+	return out
+}
+
+func TestStartBatch(t *testing.T) {
+	t.Run("a person's start writes the moment and starts no task", func(t *testing.T) {
+		h := newHarness(t)
+		h.withPublish()
+		b := h.batch(h.draft().ID, h.draft().ID)
+		require.True(t, h.batchView(b.ID, nil).Can.Start)
+
+		require.NoError(t, h.loop.StartBatch(t.Context(), b.ID, b.Version))
+
+		got := h.readBatch(b.ID)
+		require.NotNil(t, got.StartedAt)
+		assert.Equal(t, now.UnixMilli(), got.StartedAt.UnixMilli())
+		assert.Greater(t, got.Version, b.Version)
+
+		for _, id := range b.Tasks {
+			assert.Empty(t, h.startsOf(id))
+		}
+
+		assert.False(t, h.batchView(b.ID, nil).Can.Start)
+	})
+
+	refused := map[string]func(h *harness, b store.Batch) store.Batch{
+		"its project does not publish": func(h *harness, b store.Batch) store.Batch {
+			p := h.project()
+			p.Switches["publish"] = false
+			require.NoError(h.t, h.store.UpdateProject(h.t.Context(), p))
+
+			return b
+		},
+		"it has started": func(h *harness, b store.Batch) store.Batch {
+			require.NoError(h.t, h.loop.StartBatch(h.t.Context(), b.ID, b.Version))
+
+			return h.readBatch(b.ID)
+		},
+		"it has no task": func(h *harness, b store.Batch) store.Batch {
+			require.NoError(h.t, h.loop.EditBatch(h.t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{}}))
+
+			return h.readBatch(b.ID)
+		},
+	}
+
+	for name, setup := range refused {
+		t.Run("refused when "+name, func(t *testing.T) {
+			h := newHarness(t)
+			h.withPublish()
+			b := setup(h, h.batch(h.draft().ID))
+
+			require.ErrorIs(t, h.loop.StartBatch(t.Context(), b.ID, b.Version), engine.ErrRefused)
+			assert.Equal(t, b, h.readBatch(b.ID), "nothing is written")
+			assert.False(t, h.batchView(b.ID, nil).Can.Start)
+		})
+	}
+
+	t.Run("refused at a version the batch has left", func(t *testing.T) {
+		h := newHarness(t)
+		h.withPublish()
+		b := h.batch(h.draft().ID)
+		require.NoError(t, h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Name: new("Tabs")}))
+
+		require.ErrorIs(t, h.loop.StartBatch(t.Context(), b.ID, b.Version), store.ErrConflict)
+		assert.Nil(t, h.readBatch(b.ID).StartedAt)
+	})
+}
+
+type decideBatchCase struct {
+	name  string
+	batch store.Batch
+	facts []engine.Facts
+	start int64 // the task DecideBatch starts, 0 for none
+}
+
+func decideBatchCases() []decideBatchCase {
+	v1 := verifiedFacts("aaa111")
+	merged := withFacts(v1, func(f *engine.Facts) { f.Merged = true })
+	closed := withFacts(v1, func(f *engine.Facts) { f.Cancelled = true })
+	ended := func(b *store.Batch) { started(b); b.CancelledAt, b.EndedAt = new(now), new(now) }
+	finished := func(b *store.Batch) { started(b); b.FinishedAt = new(now) }
+
+	return []decideBatchCase{
+		{"a draft", batchOf(2, nil), []engine.Facts{waitingFacts, waitingFacts}, 0},
+		{"started", batchOf(2, started), []engine.Facts{waitingFacts, waitingFacts}, 10},
+		{"its first task verified", batchOf(3, started), []engine.Facts{v1, waitingFacts, waitingFacts}, 11},
+		{"its current task started", batchOf(2, started), []engine.Facts{v1, queuedFacts}, 0},
+		{"its current task stopped", batchOf(2, started), []engine.Facts{v1, stoppedFacts}, 0},
+		{"complete", batchOf(1, started), []engine.Facts{v1}, 0},
+		{"finished early", batchOf(2, finished), []engine.Facts{v1, waitingFacts}, 0},
+		{"merged before the next task's turn", batchOf(2, started), []engine.Facts{merged, waitingFacts}, 0},
+		{"closed before the next task's turn", batchOf(2, started), []engine.Facts{closed, waitingFacts}, 0},
+		{"cancelled", batchOf(2, ended), []engine.Facts{v1, waitingFacts}, 0},
+	}
+}
+
+func batchFact(b store.Batch, facts []engine.Facts) engine.BatchFact {
+	return engine.BatchFact{Batch: b, Facts: facts, State: engine.BatchStateOf(b, facts)}
+}
+
+func TestDecideBatch(t *testing.T) {
+	for _, tc := range decideBatchCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			a := engine.DecideBatch(batchFact(tc.batch, tc.facts))
+			assert.NotEmpty(t, a.Why)
+
+			if tc.start == 0 {
+				assert.Equal(t, engine.KindNone, a.Kind)
+
+				return
+			}
+
+			assert.Equal(t, engine.KindStart, a.Kind)
+			assert.Equal(t, tc.start, a.Task)
+		})
+	}
+}
+
+func TestDecideBatchIsPure(t *testing.T) {
+	for i, tc := range decideBatchCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			first := engine.DecideBatch(batchFact(tc.batch, tc.facts))
+
+			for range 100 {
+				require.Equal(t, first, engine.DecideBatch(batchFact(tc.batch, tc.facts)))
+			}
+
+			fresh := decideBatchCases()[i]
+			assert.True(t, reflect.DeepEqual(fresh.facts, tc.facts), "the facts are left as they were")
+			assert.Equal(t, fresh.batch, tc.batch)
+		})
+	}
+}
+
+// The scheduler's pass starts a started batch's first task, as the engine and
+// naming the batch, and nothing more: the others wait their turn and say so.
+func TestBatchStartsItsFirstTask(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(3)
+	g := h.gate("prepare")
+	s := h.schedule(nil)
+
+	h.eventually(func() bool { return slices.Equal(g.held("prepare"), b.Tasks[:1]) })
+	assert.Equal(t, []string{"engine Tab bar"}, h.startsOf(b.Tasks[0]))
+
+	for _, id := range b.Tasks[1:] {
+		assert.Empty(t, h.startsOf(id))
+		assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+		assert.NotEmpty(t, h.rowOf(engine.ListQuery{}, id).Waiting, "a draft whose turn has not come says why it waits")
+	}
+
+	assert.Equal(t, engine.StatusRunning, h.batchView(b.ID, nil).Status)
+	assert.Empty(t, s.errs())
+}
+
+// A write that lands between the pass's decision and its start makes the start
+// lose, and the next pass decides anew. An edit of the task records no event
+// and is no reason to lose: the start lands and its run takes the edit.
+func TestBatchStartLosesToAWrite(t *testing.T) {
+	tests := []struct {
+		name  string
+		write func(h *harness, person *engine.Loop, b store.Batch)
+		next  func(b store.Batch) int64 // the task the next pass starts, 0 for none
+		lands bool                      // the first start lands
+	}{
+		{
+			name: "a reorder",
+			write: func(h *harness, person *engine.Loop, b store.Batch) {
+				assert.NoError(h.t, person.EditBatch(h.t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{b.Tasks[1], b.Tasks[0], b.Tasks[2]}}))
+			},
+			next: func(b store.Batch) int64 { return b.Tasks[1] },
+		},
+		{
+			name: "a take-out",
+			write: func(h *harness, person *engine.Loop, b store.Batch) {
+				assert.NoError(h.t, person.EditBatch(h.t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{b.Tasks[1], b.Tasks[2]}}))
+			},
+			next: func(b store.Batch) int64 { return b.Tasks[1] },
+		},
+		{
+			name: "an edit of the task",
+			write: func(h *harness, _ *engine.Loop, b store.Batch) {
+				assert.NoError(h.t, engine.EditTask(h.t.Context(), h.store, b.Tasks[0], store.TaskEdit{Title: new("Edited")}))
+			},
+			next:  func(b store.Batch) int64 { return b.Tasks[0] },
+			lands: true,
+		},
+		{
+			name: "a delete of the batch's row",
+			write: func(h *harness, _ *engine.Loop, b store.Batch) {
+				_, err := h.store.WriteBatch(h.t.Context(), b.ID, store.BatchWrite{Version: -1, Delete: true})
+				assert.NoError(h.t, err)
+			},
+			next: func(store.Batch) int64 { return 0 },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchUnderWay(3)
+			g := h.gate("prepare")
+			person := &engine.Loop{Store: h.store, Vault: h.vault, Now: h.clock.Now}
+			h.loop.Store = &joining{Store: h.spy, hook: func() { tc.write(h, person, h.readBatch(b.ID)) }}
+
+			s := h.schedule(nil)
+
+			next := tc.next(b)
+			if next == 0 {
+				s.passes(t, 3)
+				assert.Empty(t, g.held("prepare"))
+			} else {
+				h.eventually(func() bool { return slices.Equal(g.held("prepare"), []int64{next}) })
+			}
+
+			for _, id := range b.Tasks {
+				want := 0
+				if id == next {
+					want = 1
+				}
+
+				assert.Len(t, h.startsOf(id), want, "task %d", id)
+			}
+
+			if tc.lands {
+				assert.Equal(t, "Edited", h.runner.callsOf("prepare")[0].cfg.Task.Title, "the run takes the edit")
+			} else {
+				assert.Equal(t, engine.StatusDraft, h.statusOf(b.Tasks[0]), "the first start did not land")
+			}
+
+			assert.Empty(t, s.errs())
+		})
+	}
+}
+
+// A new scheduler carries on where an old one stopped: the started task is not
+// started again, and the next starts once, in its turn.
+func TestBatchStartsExactlyOnceAfterARestart(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(2)
+	g := h.gate("prepare")
+
+	first := h.schedule(nil)
+	h.eventually(func() bool { return slices.Equal(g.held("prepare"), b.Tasks[:1]) })
+	require.NoError(t, first.stop())
+
+	again := h.schedule(nil)
+	h.eventually(func() bool { return slices.Equal(g.held("prepare"), b.Tasks[:1]) })
+	again.passes(t, 2)
+
+	assert.Equal(t, []string{"engine Tab bar"}, h.startsOf(b.Tasks[0]))
+	assert.Empty(t, h.startsOf(b.Tasks[1]))
+
+	g.free("prepare")
+	h.eventually(func() bool { return h.inReview(b.Tasks...) }, "both run in turn")
+	again.passes(t, 2)
+
+	for _, id := range b.Tasks {
+		assert.Equal(t, []string{"engine Tab bar"}, h.startsOf(id))
+	}
+
+	assert.Empty(t, again.errs())
+}
+
+// The engine's start applies none of a person's start's refusals: what a
+// person's start refuses becomes a stop of the task, with a way out, and never
+// a start the pass tries again and again.
+func TestBatchStartNeverRepeatsARefusal(t *testing.T) {
+	tests := map[string]struct {
+		set  func(h *harness, b store.Batch)
+		stop string
+	}{
+		"a project with no passed baseline": {
+			set: func(h *harness, _ store.Batch) {
+				h.runner.prepares = []step[engine.PrepareResult]{{res: engine.PrepareResult{BaseCommit: "base123", Baseline: engine.ResultFailed}}}
+			},
+			stop: engine.StopEnvironment,
+		},
+		"images past the cap": {
+			set: func(h *harness, b store.Batch) {
+				h.putBytes(b.Tasks[0], engine.TaskImagesMaxBytes/2)
+				h.putBytes(b.Tasks[0], engine.TaskImagesMaxBytes/2+1)
+			},
+			stop: engine.StopImages,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchUnderWay(2)
+			require.False(t, engine.Runnable(h.project()), "a person could not start a task of this project")
+			tc.set(h, b)
+
+			s := h.schedule(nil)
+			h.eventually(func() bool { return h.statusOf(b.Tasks[0]) == engine.StatusBlocked })
+			s.passes(t, 3)
+
+			assert.Equal(t, []string{"engine Tab bar"}, h.startsOf(b.Tasks[0]), "started once")
+			assert.Len(t, h.recordedOf(b.Tasks[0], engine.Stopped), 1)
+			assert.Equal(t, tc.stop, h.lastStopOf(b.Tasks[0]).Reason)
+
+			v := h.batchView(b.ID, nil)
+			assert.Equal(t, engine.StatusBlocked, v.Status)
+			assert.Equal(t, engine.ClearRetry, v.Needs, "a person has a way out")
+			assert.Empty(t, h.startsOf(b.Tasks[1]))
+			assert.Empty(t, s.errs())
+		})
+	}
+}
+
+// The engine's start is a start as the counts know it: the task's budget, its
+// spend and its caps count from it.
+func TestBudgetsCountFromTheEnginesStart(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(1)
+	g := h.gate("prepare")
+	s := h.schedule(nil)
+
+	h.eventually(func() bool { return slices.Equal(g.held("prepare"), b.Tasks) })
+
+	starts := h.recordedOf(b.Tasks[0], engine.TaskStarted)
+	require.Len(t, starts, 1)
+
+	f := engine.Reduce(h.recorded(b.Tasks[0]))
+	assert.True(t, f.Started)
+	assert.Equal(t, starts[0].ID, f.LastHumanEventID, "the spend and the caps count from the engine's start")
+	assert.Empty(t, s.errs())
+}
+
+// A scheduler that admits only some tasks advances a batch only when it admits
+// the task whose turn it is.
+func TestOnlyFilterHoldsBatchesBack(t *testing.T) {
+	t.Run("one unrelated task admitted", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		other := h.started()
+
+		s := h.schedule(func(s *engine.Scheduler) { s.Only = func(t store.Task) bool { return t.ID == other.ID } })
+		h.eventually(func() bool { return h.inReview(other.ID) })
+		s.passes(t, 2)
+
+		for _, id := range b.Tasks {
+			assert.Empty(t, h.startsOf(id))
+		}
+
+		assert.Empty(t, s.errs())
+	})
+
+	t.Run("the batch's tasks admitted", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+
+		s := h.schedule(func(s *engine.Scheduler) { s.Only = func(t store.Task) bool { return slices.Contains(b.Tasks, t.ID) } })
+		h.eventually(func() bool { return len(h.startsOf(b.Tasks[0])) == 1 })
+		assert.Empty(t, s.errs())
+	})
+}
+
+// placing is the store that has hook run just after a read of a task's place
+// in its batch, once.
+type placing struct {
+	engine.Store
+
+	hook func()
+}
+
+func (s *placing) TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error) {
+	p, err := s.Store.TaskBatch(ctx, taskID)
+	callOnce(&s.hook)
+
+	return p, err
+}
+
+// A person deletes a draft batch while a snapshot of one of its tasks reads
+// it: the snapshot reads a task in no batch, as the next one will.
+func TestSnapshotOfATaskWhoseBatchIsDeletedMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	d := h.draft()
+	b := h.batch(d.ID)
+	person := &engine.Loop{Store: h.store, Vault: h.vault, Now: h.clock.Now}
+	h.loop.Store = &placing{Store: h.spy, hook: func() { require.NoError(t, person.DeleteBatch(t.Context(), b.ID, b.Version)) }}
+
+	s, err := h.loop.Snapshot(t.Context(), d.ID)
+	require.NoError(t, err)
+	assert.Nil(t, s.Batch)
+	assert.Zero(t, h.placeOf(d.ID))
 }

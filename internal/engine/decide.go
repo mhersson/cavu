@@ -75,6 +75,7 @@ const (
 	KindReply   ActionKind = "reply"
 	KindWait    ActionKind = "wait"
 	KindStop    ActionKind = "stop"
+	KindStart   ActionKind = "start" // a batch's: start its current task
 )
 
 // Stop reasons.
@@ -178,6 +179,32 @@ func Decide(s Snapshot) Action {
 	}
 
 	return a
+}
+
+// BatchAction is a started batch's one next step.
+type BatchAction struct {
+	Kind ActionKind // KindStart or KindNone
+	Task int64      // start: the task to start
+	Why  string
+}
+
+// DecideBatch returns the next action of a batch from its row and its tasks'
+// facts alone: the start of its current task while that is still a draft.
+func DecideBatch(b BatchFact) BatchAction {
+	st := b.State
+
+	switch {
+	case b.StartedAt == nil || b.EndedAt != nil:
+		return BatchAction{Kind: KindNone, Why: "The batch is not running."}
+	case st.Status == StatusDone || st.Status == StatusCancelled:
+		return BatchAction{Kind: KindNone, Why: "The batch's pull request was merged or closed."}
+	case st.Complete:
+		return BatchAction{Kind: KindNone, Why: "The batch is complete."}
+	case b.Facts[st.Current].Started:
+		return BatchAction{Kind: KindNone, Why: "The batch's current task has started."}
+	}
+
+	return BatchAction{Kind: KindStart, Task: b.Tasks[st.Current], Why: fmt.Sprintf("Task %d of the batch is next.", st.Current+1)}
 }
 
 func decide(s Snapshot) Action {

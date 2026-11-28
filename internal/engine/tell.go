@@ -14,6 +14,10 @@ import (
 func EventText(e store.Event) string {
 	switch e.Type {
 	case TaskStarted:
+		if name := decode[TaskStartedPayload](e.Payload).Batch; name != "" {
+			return fmt.Sprintf("the batch %q started the task in its turn", name)
+		}
+
 		return "the task is started"
 	case HumanAnswered:
 		return "a person answered: " + decode[HumanAnsweredPayload](e.Payload).Text

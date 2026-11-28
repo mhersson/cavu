@@ -329,6 +329,10 @@ func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batch
 	read := reads[place.BatchID]
 	if read == nil {
 		row, err := l.Store.Batch(ctx, place.BatchID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil // deleted since its place was read
+		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -360,10 +364,10 @@ func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batch
 func (l *Loop) batchFacts(ctx context.Context, row store.Batch) (*BatchFact, error) {
 	var err error
 
-	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks))}
+	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks)), last: make([]int64, len(row.Tasks))}
 
 	for i, task := range row.Tasks {
-		if _, b.Facts[i], err = l.factsOf(ctx, task); err != nil {
+		if b.last[i], b.Facts[i], err = l.factsOf(ctx, task); err != nil {
 			return nil, err
 		}
 	}
