@@ -15,7 +15,17 @@ export function DraftPicker({ drafts, ticked, onTick }: {
   const shown = drafts.filter((d) => !q || (exactId ? q === '#' + d.id : q === String(d.id) || d.title.toLowerCase().includes(q)))
   return (
     <div className="drafts">
-      <input type="search" aria-label="Search the drafts" placeholder="Search by title or #ID" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <input
+        type="search"
+        aria-label="Search the drafts"
+        placeholder="Search by title or #ID"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        // Enter ends a search; it does not send the form around it.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.preventDefault()
+        }}
+      />
       <div className="pick-list" role="group" aria-label="Drafts">
         {shown.map((d) => (
           <label key={d.id} className="pick">

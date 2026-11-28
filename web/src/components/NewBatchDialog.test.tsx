@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import App from '../App.tsx'
 import type { Row } from '../api/types.ts'
@@ -159,4 +160,18 @@ test('on a narrow screen New batch is a page of its own, whose New task opens th
   expect(await screen.findByRole('heading', { name: 'New task' })).toBeInTheDocument()
   await act(async () => {})
   expect(within(screen.getByRole('main')).queryByRole('heading', { name: 'New batch' })).toBeNull()
+})
+
+test('Enter makes no batch where Create is not offered, and Enter in the search only searches', async () => {
+  const calls = serve()
+  const user = userEvent.setup()
+  await open()
+  await user.type(screen.getByLabelText('Name'), 'Image attachments{Enter}')
+  await user.click(screen.getByRole('checkbox', { name: /#48/ }))
+  await user.type(screen.getByRole('searchbox'), 'image{Enter}')
+  expect(ticks()).toEqual(['#54'])
+  await user.selectOptions(screen.getByLabelText('Project'), 'docs')
+  await screen.findByRole('button', { name: 'New task' })
+  await user.type(screen.getByLabelText('Name'), '{Enter}')
+  expect(calls.filter(isCreate)).toEqual([])
 })

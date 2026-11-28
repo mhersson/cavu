@@ -45,8 +45,12 @@ export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
       return next
     })
 
+  // Enter in the name submits the form even where no Create is shown.
+  const ready = !sending && name.trim() !== '' && chosen.length > 0
+
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (!ready) return
     setSending(true)
     try {
       const b = await createBatch({ project, name: name.trim(), tasks: chosen })
@@ -93,7 +97,7 @@ export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
           </button>
         )}
         {drafts && !empty && (
-          <button className="btn primary" disabled={sending || !name.trim() || chosen.length === 0}>
+          <button className="btn primary" disabled={!ready}>
             Create
           </button>
         )}
