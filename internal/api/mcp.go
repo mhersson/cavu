@@ -83,7 +83,7 @@ func (s *server) tools() http.Handler {
 
 			return s.Loop.View(ctx, in.ID, s.Waiting)
 		})
-	addTool(srv, "run_task", "Start a draft task, or retry a stopped one; a task stopped on a question needs an answer instead. A draft in a batch starts with its batch: run_batch.",
+	addTool(srv, "run_task", "Start a draft task, or retry a stopped one; a task stopped on a question needs an answer instead. A draft in a batch starts with its batch: run_batch starts a draft batch, and a started one starts the task in its turn.",
 		s.runTask)
 	addTool(srv, "cancel_task", "Cancel a task. A task of a batch that has started is refused: an agent can cancel the whole batch with cancel_batch, and taking the task out, skipping it or finishing the batch early is a person's.",
 		func(ctx context.Context, in taskRef) (engine.View, error) { return s.perform(ctx, in.ID, "cancel", "") })
