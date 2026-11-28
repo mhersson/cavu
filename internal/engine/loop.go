@@ -228,14 +228,19 @@ type draft struct {
 
 // Snapshot reads the task as Decide sees it now.
 func (l *Loop) Snapshot(ctx context.Context, taskID int64) (Snapshot, error) {
-	s, _, err := l.snapshot(ctx, taskID)
+	s, _, err := l.snapshot(ctx, taskID, nil)
 
 	return s, err
 }
 
+// batchReads keeps the batches one call read, by id, so that the tasks of a
+// batch share one read of it and of its tasks' facts.
+type batchReads map[int64]*BatchFact
+
 // snapshot also returns the events it reduced. The newest event id is read
-// first, so an event that lands after it makes the claim lose and be decided again.
-func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Event, error) {
+// first, so an event that lands after it makes the claim lose and be decided
+// again. The task's batch comes from reads when it holds it, nil for none.
+func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Snapshot, []store.Event, error) {
 	last, err := l.Store.LastEventID(ctx, taskID)
 	if err != nil {
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
@@ -307,11 +312,69 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Ev
 		s.Pause = l.Paused(taskID)
 	}
 
+	if s.Batch, err = l.batchFact(ctx, taskID, s.Facts, reads); err != nil {
+		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
 	return s, events, nil
 }
 
+// batchFact is the task's batch, nil for none, with the task's own facts f.
+func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batchReads) (*BatchFact, error) {
+	place, err := l.Store.TaskBatch(ctx, taskID)
+	if err != nil || place.BatchID == 0 {
+		return nil, err
+	}
+
+	read := reads[place.BatchID]
+	if read == nil {
+		row, err := l.Store.Batch(ctx, place.BatchID)
+		if err != nil {
+			return nil, err
+		}
+
+		if read, err = l.batchFacts(ctx, row); err != nil {
+			return nil, err
+		}
+
+		if reads != nil {
+			reads[place.BatchID] = read
+		}
+	}
+
+	// The batch read may be older or newer than the place.
+	i := slices.Index(read.Tasks, taskID)
+	if i < 0 {
+		return nil, nil
+	}
+
+	b := *read
+	b.Position, b.Facts = i+1, slices.Clone(read.Facts)
+	b.Facts[i] = f
+	b.State = BatchStateOf(b.Batch, b.Facts)
+
+	return &b, nil
+}
+
+// batchFacts reads the batch's tasks' facts.
+func (l *Loop) batchFacts(ctx context.Context, row store.Batch) (*BatchFact, error) {
+	var err error
+
+	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks))}
+
+	for i, task := range row.Tasks {
+		if _, b.Facts[i], err = l.factsOf(ctx, task); err != nil {
+			return nil, err
+		}
+	}
+
+	b.State = BatchStateOf(row, b.Facts)
+
+	return b, nil
+}
+
 func (p *pass) view(ctx context.Context) (view, error) {
-	s, events, err := p.snapshot(ctx, p.taskID)
+	s, events, err := p.snapshot(ctx, p.taskID, nil)
 	if err != nil {
 		return view{}, err
 	}

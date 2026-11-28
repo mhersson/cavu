@@ -132,7 +132,7 @@ func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun) (moot
 // and the grace has not passed. A runner error, a rate limit among them, is
 // returned as it is and records nothing.
 func (l *Loop) Observe(ctx context.Context, taskID int64) (fast bool, err error) {
-	s, _, err := l.snapshot(ctx, taskID)
+	s, _, err := l.snapshot(ctx, taskID, nil)
 	if err != nil {
 		return false, err
 	}

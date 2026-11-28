@@ -1,6 +1,7 @@
 // Package engine holds the task lifecycle: a task's state is what its
 // append-only events add up to, and each next action is decided from that
-// state alone. It also gives what a person reads about a task.
+// state alone. A batch's state follows from its tasks' in the same way. It
+// also gives what a person reads about a task and a batch.
 package engine
 
 import "time"

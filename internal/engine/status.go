@@ -145,6 +145,16 @@ func ChangeOf(f Facts) *ExportedPayload {
 	}
 }
 
+// BatchFact is a task's batch as a snapshot holds it: its row, its tasks'
+// facts in order, the task's own as the snapshot read them, and its state.
+type BatchFact struct {
+	store.Batch
+
+	Position int // the task's, from 1
+	Facts    []Facts
+	State    BatchState
+}
+
 // BatchState is what a batch's row and its tasks' facts add up to.
 type BatchState struct {
 	Verified []bool   // per task, in the batch's order

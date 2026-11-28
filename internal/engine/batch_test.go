@@ -3,11 +3,13 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/store"
@@ -835,4 +837,330 @@ func TestMemberStartAndCancelRefused(t *testing.T) {
 			assert.Equal(t, b, h.readBatch(b.ID))
 		})
 	}
+}
+
+// sawPR records a look at the task's pull request that showed o.
+func (h *harness) sawPR(id int64, o engine.Observation) {
+	h.t.Helper()
+	h.addTo(id, now, engine.PRObserved, o)
+}
+
+func (h *harness) rowOf(q engine.ListQuery, id int64) engine.Row {
+	h.t.Helper()
+
+	rows, err := h.loop.List(h.t.Context(), q, nil)
+	require.NoError(h.t, err)
+
+	i := slices.IndexFunc(rows, func(r engine.Row) bool { return r.ID == id })
+	require.GreaterOrEqual(h.t, i, 0, "task %d is listed", id)
+
+	return rows[i]
+}
+
+// Each task of a batch shows its place, and the batch's pull request with
+// only the head its own, so a resting task never shows its own stale look.
+func TestViewCarriesTheBatch(t *testing.T) {
+	h := newHarness(t)
+	a, b := h.draft(), h.draft()
+	got := h.batch(a.ID, b.ID)
+	h.verifyTask(a.ID, "aaa111")
+	h.sawPR(a.ID, engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111", Checks: engine.ChecksFailed, Failed: []string{"lint"}})
+	h.verifyTask(b.ID, "bbb222")
+	h.sawPR(b.ID, engine.Observation{State: engine.PROpen, Head: "bbb222", Checks: engine.ChecksPassed})
+	h.startBatch(got.ID)
+
+	for i, task := range []struct {
+		id   int64
+		head string
+	}{{a.ID, "aaa111"}, {b.ID, "bbb222"}} {
+		place := engine.Place{ID: got.ID, Name: "Tab bar", Position: i + 1, Size: 2}
+		batchPR := engine.PullRequest{
+			Number: 12, URL: "https://github.com/acme/web/pull/12", Branch: "cavu/tab-bar", Head: task.head,
+			State: engine.PROpen, Ready: true, Checks: engine.ChecksPassed, Failed: []string{},
+		}
+
+		v := h.viewOf(task.id, nil)
+		assert.Equal(t, &place, v.Batch)
+		assert.Equal(t, &batchPR, v.PullRequest)
+
+		r := h.rowOf(engine.ListQuery{}, task.id)
+		assert.Equal(t, &place, r.Batch)
+		assert.True(t, r.PullRequestReady)
+
+		s, err := h.loop.Snapshot(t.Context(), task.id)
+		require.NoError(t, err)
+		require.NotNil(t, s.Batch)
+		assert.Equal(t, i+1, s.Batch.Position)
+		assert.Equal(t, got.ID, s.Batch.ID)
+		assert.Equal(t, 1, s.Batch.State.Watcher)
+		assert.True(t, s.Batch.State.Complete)
+		assert.Len(t, s.Batch.Facts, 2)
+	}
+
+	t.Run("a plain task", func(t *testing.T) {
+		v := h.viewOf(h.task.ID, nil)
+		assert.Nil(t, v.Batch)
+
+		s, err := h.loop.Snapshot(t.Context(), h.task.ID)
+		require.NoError(t, err)
+		assert.Nil(t, s.Batch)
+
+		for _, x := range []any{v, h.rowOf(engine.ListQuery{}, h.task.ID)} {
+			raw, err := json.Marshal(x)
+			require.NoError(t, err)
+
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(raw, &fields))
+			assert.Contains(t, fields, "batch")
+			assert.Nil(t, fields["batch"])
+		}
+	})
+}
+
+func TestRowExcerptAndImages(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	long := strings.Repeat("å", 200)
+
+	tests := []struct{ body, excerpt string }{
+		{"", ""},
+		{"\n  \n  The tab bar sits at the bottom.  \nOn every page.", "The tab bar sits at the bottom."},
+		{long + "\nmore", strings.Repeat("å", 160)},
+	}
+
+	for _, tc := range tests {
+		d, err := h.store.CreateTask(ctx, store.Task{ProjectID: h.task.ProjectID, Title: "Draft", Body: tc.body})
+		require.NoError(t, err)
+
+		assert.Equal(t, tc.excerpt, h.rowOf(engine.ListQuery{}, d.ID).Excerpt)
+	}
+
+	d := h.draft()
+	h.putImage(d.ID, "one.png")
+	h.putImage(d.ID, "two.png")
+
+	assert.Equal(t, 2, h.rowOf(engine.ListQuery{}, d.ID).ImageCount)
+	assert.Zero(t, h.rowOf(engine.ListQuery{}, h.task.ID).ImageCount)
+}
+
+func TestListLeavesMembersOut(t *testing.T) {
+	h := newHarness(t)
+	a, b, c := h.draft(), h.draft(), h.draft()
+	h.batch(a.ID, b.ID)
+
+	ids := func(q engine.ListQuery) []int64 {
+		t.Helper()
+
+		rows, err := h.loop.List(t.Context(), q, nil)
+		require.NoError(t, err)
+
+		out := []int64{}
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+
+		return out
+	}
+
+	assert.Equal(t, []int64{h.task.ID, a.ID, b.ID, c.ID}, ids(engine.ListQuery{}))
+	assert.Equal(t, []int64{h.task.ID, c.ID}, ids(engine.ListQuery{NoBatch: true}))
+	assert.Equal(t, []int64{c.ID}, ids(engine.ListQuery{NoBatch: true, Newest: true, Limit: 1}), "the limit counts the tasks kept")
+}
+
+// blockedBatch is a started batch of three: the first verified, the second
+// stopped on a question, the third waiting, with time and money spent.
+func (h *harness) blockedBatch() store.Batch {
+	h.t.Helper()
+
+	a, b, c := h.draft(), h.draft(), h.draft()
+	got := h.batch(a.ID, b.ID, c.ID)
+	h.verifyTask(a.ID, "aaa111")
+	h.addTo(a.ID, now.Add(time.Minute), engine.SessionEnded, engine.SessionEndedPayload{Outcome: engine.OutcomeDone, Turns: 3},
+		store.Usage{Source: "proxy", Model: "model-a", Input: 10, CostEstimateUSD: 0.25})
+	h.startBatch(got.ID)
+	h.addTo(b.ID, now, engine.TaskStarted, struct{}{})
+	h.addTo(b.ID, now, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+	h.addTo(b.ID, now.Add(2*time.Minute), engine.SessionEnded, engine.SessionEndedPayload{Outcome: engine.OutcomeBlocked, CostMissing: true},
+		store.Usage{Source: "proxy", Model: "model-a", Input: 10, CostEstimateUSD: 0.5})
+	h.addTo(b.ID, now.Add(2*time.Minute), engine.Stopped, engine.StoppedPayload{Reason: engine.StopQuestion, Explanation: "Which port?", Action: engine.ClearAnswer})
+
+	return h.readBatch(got.ID)
+}
+
+func (h *harness) batchView(id int64, waiting func(int64) string) engine.BatchView {
+	h.t.Helper()
+
+	v, err := h.loop.BatchView(h.t.Context(), id, waiting)
+	require.NoError(h.t, err)
+
+	return v
+}
+
+func TestBatchView(t *testing.T) {
+	t.Run("blocked", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.blockedBatch()
+		h.addTo(b.Tasks[0], now.Add(time.Minute), engine.PRObserved, engine.Observation{State: engine.PROpen, Head: "aaa111", Checks: engine.ChecksPassed})
+
+		v := h.batchView(b.ID, nil)
+
+		assert.Equal(t, engine.BatchRow{
+			ID: b.ID, Project: "web", Name: "Tab bar", Status: engine.StatusBlocked, Version: b.Version, Size: 3, Verified: 1,
+			Marks:    []engine.BatchMark{engine.MarkVerified, engine.BatchMark(engine.StatusBlocked), engine.MarkWaiting},
+			NeedsYou: true, Needs: engine.ClearAnswer, NeedsYouSince: new(now.Add(2 * time.Minute)), NeedsTask: new(b.Tasks[1]), NeedsPosition: new(2),
+			StopReason: engine.StopQuestion, CreatedAt: b.CreatedAt.UTC(), StartedAt: new(now),
+		}, v.BatchRow)
+		assert.False(t, v.Complete)
+		assert.Equal(t, &engine.PullRequest{
+			Number: 12, URL: "https://github.com/acme/web/pull/12", Branch: "cavu/tab-bar", Head: "aaa111", State: engine.PROpen,
+			Checks: engine.ChecksPassed, Failed: []string{},
+		}, v.PullRequest, "not ready before the batch is complete")
+		assert.Equal(t, "cavu/tab-bar", v.Branch)
+		assert.Equal(t, engine.BatchCan{Edit: true, Skip: true, Finish: true, Cancel: true}, v.Can)
+
+		require.Len(t, v.Tasks, 3)
+
+		for i, task := range v.Tasks {
+			assert.Equal(t, h.rowOf(engine.ListQuery{}, b.Tasks[i]), task.Row)
+			assert.Equal(t, v.Marks[i], task.Mark)
+		}
+
+		assert.Equal(t, []int64{60_000, 120_000, 0}, []int64{v.Tasks[0].DurationMS, v.Tasks[1].DurationMS, v.Tasks[2].DurationMS})
+		assert.EqualValues(t, 180_000, v.DurationMS)
+		assert.InDelta(t, 0.75, v.CostEstimateUSD, 1e-9)
+		assert.Equal(t, 1, v.CostMissingSessions)
+	})
+
+	t.Run("a draft", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batch(h.draft().ID, h.draft().ID)
+
+		v := h.batchView(b.ID, nil)
+
+		assert.Equal(t, engine.StatusDraft, v.Status)
+		assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDraft), engine.BatchMark(engine.StatusDraft)}, v.Marks)
+		assert.False(t, v.NeedsYou)
+		assert.Nil(t, v.NeedsTask)
+		assert.Nil(t, v.NeedsPosition)
+		assert.Nil(t, v.StartedAt)
+		assert.Nil(t, v.PullRequest)
+		assert.Equal(t, "cavu/tab-bar", v.Branch)
+		assert.Equal(t, engine.BatchCan{Edit: true, Rename: true, Start: true, Delete: true}, v.Can)
+	})
+
+	t.Run("complete and ready", func(t *testing.T) {
+		h := newHarness(t)
+		a, b := h.draft(), h.draft()
+		got := h.batch(a.ID, b.ID)
+		h.verifyTask(a.ID, "aaa111")
+		h.verifyTask(b.ID, "bbb222")
+		h.sawPR(b.ID, engine.Observation{State: engine.PROpen, Head: "bbb222", Checks: engine.ChecksPassed})
+		h.startBatch(got.ID)
+
+		v := h.batchView(got.ID, nil)
+
+		assert.Equal(t, engine.StatusInReview, v.Status)
+		assert.True(t, v.Complete)
+		assert.Equal(t, []engine.BatchMark{engine.MarkVerified, engine.MarkVerified}, v.Marks)
+		assert.Equal(t, engine.NeedsReview, v.Needs)
+		assert.Equal(t, new(b.ID), v.NeedsTask, "the watcher")
+		assert.Equal(t, new(2), v.NeedsPosition)
+		assert.Empty(t, v.StopReason)
+		assert.True(t, v.PullRequestReady)
+		assert.Equal(t, "bbb222", v.PullRequest.Head)
+		assert.Equal(t, engine.BatchCan{Cancel: true}, v.Can)
+	})
+}
+
+// keys are the fields of v's JSON object.
+func keys(t *testing.T, v any) []string {
+	t.Helper()
+
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+
+	return slices.Sorted(maps.Keys(fields))
+}
+
+// The JSON a batch and a task's row go out as, which the web app is built against.
+func TestBatchViewJSON(t *testing.T) {
+	h := newHarness(t)
+	v := h.batchView(h.blockedBatch().ID, nil)
+
+	row := []string{
+		"id", "project", "name", "status", "version", "size", "verified", "marks", "needs_you", "needs", "needs_you_since",
+		"needs_task", "needs_position", "stop_reason", "waiting", "pull_request_ready", "created_at", "started_at",
+	}
+	taskRow := []string{
+		"id", "project", "title", "status", "needs_you", "needs", "needs_you_since", "stop_reason", "waiting", "waiting_until",
+		"pull_request_ready", "created_at", "batch", "excerpt", "image_count",
+	}
+
+	assert.ElementsMatch(t, row, keys(t, v.BatchRow))
+	assert.ElementsMatch(t, append(row, "tasks", "complete", "pull_request", "branch", "can", "duration_ms", "cost_estimate_usd", "cost_missing_sessions"), keys(t, v))
+	assert.ElementsMatch(t, append(taskRow, "mark", "duration_ms"), keys(t, v.Tasks[0]))
+	assert.ElementsMatch(t, taskRow, keys(t, v.Tasks[0].Row))
+	assert.ElementsMatch(t, []string{"edit", "rename", "start", "skip", "finish", "cancel", "delete"}, keys(t, v.Can))
+	assert.ElementsMatch(t, []string{"id", "name", "position", "size"}, keys(t, v.Tasks[0].Batch))
+
+	t.Run("an empty batch's lists", func(t *testing.T) {
+		b := h.batch(h.draft().ID)
+		require.NoError(t, h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{}}))
+
+		raw, err := json.Marshal(h.batchView(b.ID, nil))
+		require.NoError(t, err)
+
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		assert.Equal(t, []any{}, fields["marks"])
+		assert.Equal(t, []any{}, fields["tasks"])
+	})
+}
+
+func TestBatches(t *testing.T) {
+	h := newHarness(t)
+	blocked := h.blockedBatch()
+	draft := h.batch(h.draft().ID)
+	running := h.batch(h.draft().ID)
+	h.startBatch(running.ID)
+	h.startTask(running.Tasks[0])
+
+	list := func(q engine.BatchQuery, waiting func(int64) string) []engine.BatchRow {
+		t.Helper()
+
+		rows, err := h.loop.Batches(t.Context(), q, waiting)
+		require.NoError(t, err)
+
+		return rows
+	}
+	idsOf := func(rows []engine.BatchRow) []int64 {
+		out := []int64{}
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+
+		return out
+	}
+
+	all := list(engine.BatchQuery{}, nil)
+	assert.Equal(t, []int64{blocked.ID, draft.ID, running.ID}, idsOf(all))
+	assert.Equal(t, h.batchView(blocked.ID, nil).BatchRow, all[0])
+
+	assert.Equal(t, []int64{blocked.ID, running.ID}, idsOf(list(engine.BatchQuery{Statuses: []engine.Status{engine.StatusBlocked, engine.StatusRunning}}, nil)))
+	assert.Equal(t, []int64{running.ID}, idsOf(list(engine.BatchQuery{Newest: true, Limit: 1}, nil)))
+	assert.Empty(t, list(engine.BatchQuery{ProjectID: h.task.ProjectID + 1}, nil))
+
+	slot := func(id int64) string {
+		if id == running.Tasks[0] {
+			return engine.WaitingForSlot
+		}
+
+		return ""
+	}
+	rows := list(engine.BatchQuery{Statuses: []engine.Status{engine.StatusRunning}}, slot)
+	require.Len(t, rows, 1)
+	assert.Equal(t, engine.WaitingForSlot, rows[0].Waiting, "the current task's wait")
 }
