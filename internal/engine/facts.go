@@ -210,6 +210,9 @@ func (f *Facts) apply(e store.Event) {
 		f.Home = false
 	case BatchJoined, BatchLeft:
 		f.inBatch = e.Type == BatchJoined
+	case BatchFinished:
+		// The batch is complete from here: the watch starts again, as at a person's action.
+		f.clearStop(e)
 	case PrepareStarted:
 		f.claimed()
 

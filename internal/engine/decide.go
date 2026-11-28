@@ -172,7 +172,7 @@ func Decide(s Snapshot) Action {
 	// running session fails, and the stops would hold each other's retries.
 	retrying := s.Facts.OpenStop != nil && s.Facts.OpenStop.Fault
 	if t := s.Pause.EndpointTask; t != 0 && !retrying {
-		return Action{Kind: KindWait, Why: fmt.Sprintf("Task %d stopped on the model endpoint; retrying or cancelling it lifts the pause.", t)}
+		return Action{Kind: KindWait, Why: fmt.Sprintf("Task %d stopped on the model endpoint; retrying it, or cancelling it or its batch, lifts the pause.", t)}
 	}
 
 	if s.Now.Before(s.Pause.LimitedUntil) {
@@ -660,8 +660,9 @@ func unanswered(pr *PRFact) []string {
 	return ids
 }
 
-// cancelled explains a cancel: the engine's at its batch's merge or close; a
-// person's, which leaves the pull request open; or the pull request's close.
+// cancelled explains a cancel: one through a batch, at its merge or close or
+// a person's action on it; a person's, which leaves the pull request open; or
+// the pull request's close.
 func cancelled(f Facts) string {
 	pr := f.PR
 

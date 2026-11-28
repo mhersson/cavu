@@ -615,8 +615,9 @@ func TestBatchEditLosesToATaskEvent(t *testing.T) {
 	b := h.startedBatch()
 	h.loop.Store = &joining{Store: h.store, hook: func() { h.addTo(b.Tasks[2], now, engine.TaskStarted, struct{}{}) }}
 
+	// The write loses, and the edit read again is refused: the task has started.
 	err := h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{b.Tasks[0], b.Tasks[1], b.Tasks[3]}})
-	require.ErrorIs(t, err, store.ErrConflict)
+	require.ErrorIs(t, err, engine.ErrRefused)
 	assert.Equal(t, b, h.readBatch(b.ID))
 	assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(b.Tasks[2]))
 }
@@ -3014,6 +3015,12 @@ func (h *harness) enginesOf(id int64, typ string) []store.Event {
 // takenOut asserts the tasks are plain drafts that the engine took out of the batch.
 func (h *harness) takenOut(ids ...int64) {
 	h.t.Helper()
+	h.takenOutBy("engine", ids...)
+}
+
+// takenOutBy asserts the tasks are plain drafts that actor took out of the batch.
+func (h *harness) takenOutBy(actor string, ids ...int64) {
+	h.t.Helper()
 
 	for _, id := range ids {
 		assert.Equal(h.t, engine.StatusDraft, h.statusOf(id))
@@ -3021,7 +3028,7 @@ func (h *harness) takenOut(ids ...int64) {
 
 		left := h.recordedOf(id, engine.BatchLeft)
 		require.Len(h.t, left, 1)
-		assert.Equal(h.t, "engine", left[0].Actor)
+		assert.Equal(h.t, actor, left[0].Actor)
 	}
 }
 
@@ -3334,4 +3341,454 @@ func TestCreateBatchWithAStart(t *testing.T) {
 		assert.Empty(t, bs, "no batch is made")
 		assert.Empty(t, h.recorded(a.ID), "no join and no leave")
 	})
+}
+
+// stopAt makes a batch of n tasks under way, each pushing its head of heads,
+// whose k-th task stops on a failed verify once the ones before it are
+// verified; no task after it has run.
+func (h *harness) stopAt(n, k int) (store.Batch, *running) {
+	h.t.Helper()
+
+	p := h.project()
+	p.Switches["verify_fix"] = false
+	require.NoError(h.t, h.store.UpdateProject(h.t.Context(), p))
+
+	b := h.batchUnderWay(n)
+	h.scriptBatchPublishes("cavu/tab-bar", slices.Delete(slices.Clone(heads[:n]), k-1, k)...)
+
+	stopped := workDone
+	stopped.HeadCommit = heads[k-1]
+	h.runner.works = slices.Insert(h.runner.works, k-1, step[engine.WorkResult]{res: stopped})
+	h.runner.verifies = append(slices.Repeat([]step[engine.VerifyResult]{{res: verifyOK}}, k-1),
+		step[engine.VerifyResult]{res: engine.VerifyResult{Result: engine.ResultFailed, Command: "make test"}})
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.statusOf(b.Tasks[k-1]) == engine.StatusBlocked })
+	s.passes(h.t, 2)
+
+	return h.readBatch(b.ID), s
+}
+
+// cancelledBy asserts the task's one cancel was actor's and names the batch and why.
+func (h *harness) cancelledBy(id int64, actor string) {
+	h.t.Helper()
+
+	cancels := h.recordedOf(id, engine.HumanCancelled)
+	require.Len(h.t, cancels, 1, "task %d", id)
+	assert.Equal(h.t, actor, cancels[0].Actor)
+
+	p := payloadOf[engine.HumanCancelledPayload](h.t, cancels[0])
+	assert.Equal(h.t, "Tab bar", p.Batch)
+	assert.NotEmpty(h.t, p.Why)
+}
+
+// over reports whether each task is cancelled and stopped as cancelled, with
+// no run open and no home; it may run outside the test's goroutine.
+func (h *harness) over(ids ...int64) bool {
+	for _, id := range ids {
+		es, err := h.store.Events(context.Background(), id, 0, 0)
+		f := engine.Reduce(es)
+
+		if err != nil || !f.Cancelled || f.RunOpen || f.Home || f.OpenStop == nil || f.OpenStop.Reason != engine.StopCancelled {
+			return false
+		}
+	}
+
+	return true
+}
+
+// Skip this task, at a stop that needs a person: in one write the stopped task
+// is cancelled, a person's act naming the batch, and taken out. The next task
+// then starts from the same verified commit, with only the verified task
+// before it, and pushes into the batch's pull request.
+func TestSkip(t *testing.T) {
+	h := newHarness(t)
+	b, s := h.stopAt(3, 2)
+	skipped, next := b.Tasks[1], b.Tasks[2]
+
+	require.NoError(t, h.loop.SkipBatchTask(t.Context(), b.ID, b.Version))
+
+	assert.Equal(t, []int64{b.Tasks[0], next}, h.readBatch(b.ID).Tasks)
+	assert.Zero(t, h.placeOf(skipped))
+	h.cancelledBy(skipped, "user")
+
+	s.Nudge()
+	h.eventually(func() bool { return h.verified(next) && h.over(skipped) })
+	s.passes(t, 3)
+
+	calls := h.runCalls(next)
+	require.NotEmpty(t, calls)
+
+	for _, c := range calls {
+		assert.Equal(t, heads[0], c.cfg.Repo.Start, "%s: from the batch's last verified commit", c.method)
+		assert.Equal(t, &engine.BatchContext{Name: "Tab bar", Position: 2, Size: 2, Before: []string{"Step 1"}}, c.cfg.Batch, c.method)
+	}
+
+	pubs := h.runner.callsOf("publish")
+	require.Len(t, pubs, 2)
+	assert.Equal(t, next, pubs[1].task)
+	assert.Equal(t, heads[0], pubs[1].pub.Prev, "into the batch's pull request from its head")
+	assert.Equal(t, publishedOK.Number, pubs[1].pub.Number)
+
+	v := h.batchView(b.ID, nil)
+	assert.True(t, v.Complete)
+	assert.Equal(t, 2, v.Verified)
+	assert.Empty(t, s.errs())
+}
+
+// Finish here, at a stop and while a task runs, with a task verified: in one
+// write the current task is cancelled, a person's act naming the batch, and
+// taken out with every task behind it, which are plain drafts, and the batch
+// is complete with what was verified. The newest verified task's clocks start
+// again then, however long ago it was verified: its text is written once
+// more, then its whole watch marks the pull request ready.
+func TestFinishHere(t *testing.T) {
+	t.Run("at a stop", func(t *testing.T) {
+		h := newHarness(t)
+		b, s := h.stopAt(4, 3)
+		watcher, stopped, behind := b.Tasks[1], b.Tasks[2], b.Tasks[3]
+
+		// Two days on, the watcher's newest look shows the checks still running.
+		looks := len(h.runner.callsOf("observe"))
+		h.clock.Advance(48 * time.Hour)
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsOf("observe")) > looks })
+		s.passes(t, 2)
+
+		require.NoError(t, h.loop.FinishBatch(t.Context(), b.ID, b.Version))
+
+		row := h.readBatch(b.ID)
+		assert.Equal(t, b.Tasks[:2], row.Tasks)
+		assert.NotNil(t, row.FinishedAt)
+		assert.Nil(t, row.EndedAt, "its merge or close ends it")
+		h.cancelledBy(stopped, "user")
+		assert.Zero(t, h.placeOf(stopped))
+		h.takenOutBy("user", behind)
+
+		finishes := h.recordedOf(watcher, engine.BatchFinished)
+		require.Len(t, finishes, 1, "one event on the newest verified task")
+		assert.Equal(t, "user", finishes[0].Actor)
+
+		s.Nudge()
+		h.eventually(func() bool {
+			return slices.Contains(h.described(watcher), engine.DescribedPayload{Tasks: 2, Complete: true}) && h.over(stopped)
+		})
+		s.passes(t, 3)
+		assert.Nil(t, engine.Reduce(h.recorded(watcher)).OpenStop, "no timeout of checks it saw running two days ago")
+
+		h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
+		h.clock.Advance(2 * time.Minute)
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
+		s.passes(t, 3)
+
+		order := h.runner.trace()
+		assert.Less(t, lastOf(order, "describe"), slices.Index(order, "ready"), "the text before the ready-marking")
+		assert.Empty(t, h.runCalls(behind))
+
+		v := h.batchView(b.ID, nil)
+		assert.True(t, v.Complete)
+		assert.Equal(t, engine.StatusInReview, v.Status)
+		assert.Empty(t, s.errs())
+	})
+
+	t.Run("while a task runs", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(3)
+		h.scriptBatchPublishes("cavu/tab-bar", heads[:3]...)
+		g := h.gate("work")
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[0]}) })
+		g.let(t, "work", b.Tasks[0])
+		h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[1]}) && h.verified(b.Tasks[0]) })
+
+		require.NoError(t, h.loop.FinishBatch(t.Context(), b.ID, h.readBatch(b.ID).Version))
+		s.Nudge()
+		h.eventually(func() bool { return slices.Equal(g.cutOf("work"), []int64{b.Tasks[1]}) && h.over(b.Tasks[1]) }, "its session is cut")
+
+		assert.Equal(t, b.Tasks[:1], h.readBatch(b.ID).Tasks)
+		h.cancelledBy(b.Tasks[1], "user")
+		assert.Zero(t, h.placeOf(b.Tasks[1]))
+		h.takenOutBy("user", b.Tasks[2])
+		require.Len(t, h.recordedOf(b.Tasks[0], engine.BatchFinished), 1)
+
+		h.eventually(func() bool {
+			return slices.Contains(h.described(b.Tasks[0]), engine.DescribedPayload{Tasks: 1, Complete: true})
+		})
+		h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
+		h.clock.Advance(2 * time.Minute)
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
+		s.passes(t, 3)
+
+		order := h.runner.trace()
+		assert.Less(t, lastOf(order, "describe"), slices.Index(order, "ready"), "the text before the ready-marking")
+		assert.Empty(t, h.runCalls(b.Tasks[2]), "nothing for the task behind it")
+		assert.Empty(t, s.errs())
+	})
+}
+
+// Cancel the batch, from its start until it has ended: in one write every task
+// that started is cancelled, a person's act naming the batch, a running
+// session cut, and stays in the batch; the tasks that never started leave as
+// plain drafts; the batch ends. Its pull request stays open and is no longer
+// watched, and nothing waits for a person.
+func TestCancelBatch(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(4)
+	h.scriptBatchPublishes("cavu/tab-bar", heads[:4]...)
+	g := h.gate("work")
+
+	s := h.schedule(nil)
+
+	for _, id := range b.Tasks[:2] {
+		h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{id}) })
+		g.let(t, "work", id)
+	}
+
+	h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[2]}) && h.verified(b.Tasks[:2]...) })
+
+	require.NoError(t, h.loop.CancelBatch(t.Context(), b.ID, h.readBatch(b.ID).Version))
+	s.Nudge()
+	h.eventually(func() bool { return slices.Equal(g.cutOf("work"), []int64{b.Tasks[2]}) && h.over(b.Tasks[:3]...) })
+	s.passes(t, 3)
+
+	row := h.readBatch(b.ID)
+	assert.Equal(t, b.Tasks[:3], row.Tasks, "the tasks that started stay in it")
+	assert.NotNil(t, row.CancelledAt)
+	assert.NotNil(t, row.EndedAt)
+
+	for _, id := range b.Tasks[:3] {
+		h.cancelledBy(id, "user")
+
+		snap, err := h.loop.Snapshot(t.Context(), id)
+		require.NoError(t, err)
+		assert.False(t, engine.NeedsYou(snap), "task %d", id)
+	}
+
+	h.takenOutBy("user", b.Tasks[3])
+
+	v := h.batchView(b.ID, nil)
+	cancelled := engine.BatchMark(engine.StatusCancelled)
+	assert.Equal(t, engine.StatusCancelled, v.Status)
+	assert.Equal(t, []engine.BatchMark{cancelled, cancelled, cancelled}, v.Marks)
+	assert.False(t, v.NeedsYou)
+
+	looks := len(h.runner.callsOf("observe"))
+	h.clock.Advance(time.Hour)
+	s.passes(t, 3)
+	assert.Len(t, h.runner.callsOf("observe"), looks, "its pull request is no longer watched")
+	assert.Empty(t, s.errs())
+}
+
+// A restore of a task cancelled in an ended batch, however the batch ended,
+// takes it out of the batch: a plain draft with no recorded base commit.
+func TestRestoredMemberIsAPlainDraft(t *testing.T) {
+	for name, end := range map[string]func(h *harness, b store.Batch, s *running){
+		"by its cancel": func(h *harness, b store.Batch, _ *running) {
+			require.NoError(h.t, h.loop.CancelBatch(h.t.Context(), b.ID, b.Version))
+		},
+		"by a close":           func(h *harness, _ store.Batch, s *running) { h.endPR(s, engine.PRClosed) },
+		"by a merge before it": func(h *harness, _ store.Batch, s *running) { h.endPR(s, engine.PRMerged) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b, s := h.stopAt(3, 2)
+			end(h, b, s)
+			s.Nudge()
+			h.eventually(func() bool { return h.ended(b.ID) && h.over(b.Tasks[1]) })
+			s.passes(t, 2)
+
+			restored := 0
+
+			for _, id := range b.Tasks[:2] {
+				if h.statusOf(id) != engine.StatusCancelled {
+					continue
+				}
+
+				require.Contains(t, h.readBatch(b.ID).Tasks, id)
+				require.NotEmpty(t, h.taskRow(id).BaseCommit, "it ran in the batch")
+				h.eventually(func() bool { return h.over(id) })
+				require.NoError(t, h.loop.Restore(t.Context(), id))
+
+				assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+				assert.Zero(t, h.placeOf(id))
+				assert.NotContains(t, h.readBatch(b.ID).Tasks, id)
+				assert.Empty(t, h.taskRow(id).BaseCommit)
+
+				restored++
+			}
+
+			assert.Positive(t, restored)
+			assert.Empty(t, s.errs())
+		})
+	}
+}
+
+// batchActs are a person's three actions on a started batch, in the order
+// BatchCan names them.
+var batchActs = []struct {
+	name string
+	do   func(l *engine.Loop, ctx context.Context, b store.Batch) error
+}{
+	{"skip", func(l *engine.Loop, ctx context.Context, b store.Batch) error {
+		return l.SkipBatchTask(ctx, b.ID, b.Version)
+	}},
+	{"finish", func(l *engine.Loop, ctx context.Context, b store.Batch) error {
+		return l.FinishBatch(ctx, b.ID, b.Version)
+	}},
+	{"cancel", func(l *engine.Loop, ctx context.Context, b store.Batch) error {
+		return l.CancelBatch(ctx, b.ID, b.Version)
+	}},
+}
+
+// written is a batch's row and its tasks' logs, for a test to compare.
+type written struct {
+	row  store.Batch
+	logs map[int64][]store.Event
+}
+
+func (h *harness) written(b store.Batch) written {
+	h.t.Helper()
+
+	w := written{row: h.readBatch(b.ID), logs: map[int64][]store.Event{}}
+	for _, id := range b.Tasks {
+		w.logs[id] = h.recorded(id)
+	}
+
+	return w
+}
+
+// forPerson is a stop that only a person clears.
+var forPerson = engine.StoppedPayload{Reason: engine.StopVerifyFailed, Explanation: "Verify failed.", Action: engine.ClearRetry}
+
+// stopFor records forPerson on the batch's task at i.
+func (h *harness) stopFor(b store.Batch, i int) store.Batch {
+	h.t.Helper()
+	h.addTo(b.Tasks[i], now, engine.Stopped, forPerson)
+
+	return h.readBatch(b.ID)
+}
+
+// Through a batch's life, what can offers of Skip, Finish here and Cancel the
+// batch succeeds, and what it does not is refused and writes nothing.
+func TestBatchActionsFollowCan(t *testing.T) {
+	fault := engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry}
+
+	for _, tc := range []struct {
+		state string
+		build func(h *harness) store.Batch
+		want  [3]bool // skip, finish, cancel
+	}{
+		{"a draft batch", func(h *harness) store.Batch { return h.batch(h.draft().ID, h.draft().ID) }, [3]bool{}},
+		{"started, its first task not yet", func(h *harness) store.Batch {
+			return h.startBatch(h.batch(h.draft().ID, h.draft().ID).ID)
+		}, [3]bool{false, false, true}},
+		{"its first task under way", func(h *harness) store.Batch { return h.startedBatch() }, [3]bool{false, false, true}},
+		{"its first task stopped for a person", func(h *harness) store.Batch { return h.stopFor(h.startedBatch(), 0) }, [3]bool{true, false, true}},
+		{"its last task to verify stopped for a person", func(h *harness) store.Batch { return h.stopFor(h.batchAt(2, 1), 1) }, [3]bool{false, true, true}},
+		{"a fault CAVU retries by itself", func(h *harness) store.Batch {
+			b := h.batchAt(3, 1)
+			h.addTo(b.Tasks[1], now, engine.Stopped, fault)
+
+			return h.readBatch(b.ID)
+		}, [3]bool{false, true, true}},
+		{"a task verified, the next under way", func(h *harness) store.Batch { return h.batchAt(3, 1) }, [3]bool{false, true, true}},
+		{"complete", func(h *harness) store.Batch { return h.batchAt(2, 2) }, [3]bool{false, false, true}},
+		{"its pull request merged", func(h *harness) store.Batch {
+			b := h.batchAt(2, 2)
+			h.sawPR(b.Tasks[1], engine.Observation{State: engine.PRMerged, Head: heads[1]})
+
+			return h.readBatch(b.ID)
+		}, [3]bool{}},
+		{"ended", func(h *harness) store.Batch {
+			b := h.batchAt(3, 1)
+			_, err := h.store.WriteBatch(h.t.Context(), b.ID, store.BatchWrite{Version: -1, CancelledAt: new(now), EndedAt: new(now)})
+			require.NoError(h.t, err)
+
+			return h.readBatch(b.ID)
+		}, [3]bool{}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			h := newHarness(t)
+			can := h.batchView(tc.build(h).ID, nil).Can
+			offered := [3]bool{can.Skip, can.Finish, can.Cancel}
+			assert.Equal(t, tc.want, offered, "what can offers")
+
+			for i, act := range batchActs {
+				h := newHarness(t)
+				b := tc.build(h)
+				before := h.written(b)
+
+				err := act.do(h.loop, t.Context(), b)
+				if offered[i] {
+					require.NoError(t, err, act.name)
+
+					continue
+				}
+
+				require.ErrorIs(t, err, engine.ErrRefused, act.name)
+				assert.Equal(t, before, h.written(b), "%s refused writes nothing", act.name)
+			}
+		})
+	}
+}
+
+// breaking is the store whose writes to a batch fail at their last event,
+// inside the transaction, once the batch's row and every other event are
+// written, as a stop of the server there would.
+type breaking struct{ engine.Store }
+
+func (s *breaking) WriteBatch(ctx context.Context, id int64, w store.BatchWrite) (int64, error) {
+	w.Appends = slices.Clone(w.Appends)
+	last := &w.Appends[len(w.Appends)-1]
+	last.Events = slices.Clone(last.Events)
+	last.Events[len(last.Events)-1].RunID = 1 << 40 // no such run
+
+	return s.Store.WriteBatch(ctx, id, w)
+}
+
+// Each of a person's actions on a batch is one transaction: an append that
+// fails inside it leaves the batch's row, its list and every task's log as
+// they were.
+func TestBatchActionsAreAllOrNothing(t *testing.T) {
+	for i, build := range []func(h *harness) store.Batch{
+		func(h *harness) store.Batch { return h.stopFor(h.batchAt(3, 1), 1) },
+		func(h *harness) store.Batch { return h.stopFor(h.batchAt(4, 2), 2) },
+		func(h *harness) store.Batch { return h.batchAt(4, 2) },
+	} {
+		act := batchActs[i]
+
+		t.Run(act.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := build(h)
+			before := h.written(b)
+			h.loop.Store = &breaking{Store: h.spy}
+
+			err := act.do(h.loop, t.Context(), b)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, engine.ErrRefused, "the write failed, not the action's rule")
+			assert.Equal(t, before, h.written(b))
+		})
+	}
+}
+
+// A person's action at a version the batch has left is a conflict and writes
+// nothing; at the version read it is made.
+func TestStaleVersionRefused(t *testing.T) {
+	for _, act := range batchActs {
+		t.Run(act.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.stopFor(h.batchAt(3, 1), 1)
+			before := h.written(b)
+
+			stale := b
+			stale.Version--
+
+			require.ErrorIs(t, act.do(h.loop, t.Context(), stale), store.ErrConflict)
+			assert.Equal(t, before, h.written(b))
+			require.NoError(t, act.do(h.loop, t.Context(), b))
+		})
+	}
 }

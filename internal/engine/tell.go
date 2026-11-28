@@ -141,6 +141,8 @@ func EventText(e store.Event) string {
 		return fmt.Sprintf("the task joined the batch %q", decode[BatchJoinedPayload](e.Payload).Name)
 	case BatchLeft:
 		return fmt.Sprintf("the task left the batch %q", decode[BatchLeftPayload](e.Payload).Name)
+	case BatchFinished:
+		return fmt.Sprintf("a person finished the batch %q at this task", decode[BatchFinishedPayload](e.Payload).Name)
 	}
 
 	return string(e.Payload)
