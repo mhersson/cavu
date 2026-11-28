@@ -13,7 +13,7 @@ POST /api/batches
 {"project": "web", "name": "Image attachments", "tasks": [7, 8, 9]}
 ```
 
-The name is one line of at most 200 characters. It is the title of the batch's pull request, and its branch is `cavu/` and a slug of it (`cavu/image-attachments`). A batch holds 1 to 50 tasks, each a draft of the project that is in no other batch. The answer is the batch, with its `id` and its `version`. Every change you make to a batch sends the version you read, so that two changes made at once cannot undo each other: a change from a version that is no longer the batch's is refused with 409, and you read the batch again (`GET /api/batches/ID`) and send it again.
+The name is one line of at most 200 characters. It is the title of the batch's pull request, and its branch is `cavu/` and a slug of it (`cavu/image-attachments`), with `-2` to `-9` added when GitHub has a branch of that name already, as for a task. A batch holds 1 to 50 tasks, each a draft of the project that is in no other batch. The answer is the batch, with its `id` and its `version`. Every change you make to a batch sends the version you read, so that two changes made at once cannot undo each other: a change from a version that is no longer the batch's is refused with 409, and you read the batch again (`GET /api/batches/ID`) and send it again.
 
 Until it starts, a batch is a draft. Change its name or its list with `PATCH /api/batches/ID`, which takes the whole list in order: a task you leave out is a plain draft again, and a task you add joins. `{"action": "delete", "version": 1}` on `POST /api/batches/ID/actions` deletes a batch that has not started, and its tasks stay as plain drafts.
 
