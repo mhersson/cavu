@@ -6,7 +6,7 @@ You make and run a batch through the [HTTP API](api.md#get-apibatches) or, from 
 
 ## Making a batch
 
-Add each step as a draft task first, without `--start` and without `--depends-on`: the batch's order is theirs, and a task with dependencies cannot join one. Then make the batch of them, in the order they are to run:
+Add each step as a draft task first, without `--start` and without `--depends-on`: the batch gives them their order, and a task with dependencies cannot join one. Then make the batch of them, in the order they are to run:
 
 ```
 POST /api/batches
@@ -15,7 +15,7 @@ POST /api/batches
 
 The name is one line of at most 200 characters. It is the title of the batch's pull request, and its branch is `cavu/` and a slug of it (`cavu/image-attachments`). A batch holds 1 to 50 tasks, each a draft of the project that is in no other batch. The answer is the batch, with its `id` and its `version`. Every change you make to a batch sends the version you read, so that two changes made at once cannot undo each other: a change from a version that is no longer the batch's is refused with 409, and you read the batch again (`GET /api/batches/ID`) and send it again.
 
-Until it starts, a batch is a draft. Change its name or its list with `PATCH /api/batches/ID`, which takes the whole list in order: a task you leave out is a plain draft again, and a task you add joins. `{"action": "delete"}` on `POST /api/batches/ID/actions` deletes a batch that has not started, and its tasks stay as plain drafts.
+Until it starts, a batch is a draft. Change its name or its list with `PATCH /api/batches/ID`, which takes the whole list in order: a task you leave out is a plain draft again, and a task you add joins. `{"action": "delete", "version": 1}` on `POST /api/batches/ID/actions` deletes a batch that has not started, and its tasks stay as plain drafts.
 
 Start it with `{"action": "start", "version": 1}` on the same route, or make it started with `"start": true` beside its tasks. A batch needs its project's switch `publish` on, since its tasks' changes go into one pull request. A task of a batch starts with its batch: its own start is refused.
 
@@ -24,19 +24,19 @@ Start it with `{"action": "start", "version": 1}` on the same route, or make it 
 - CAVU starts one task of the batch at a time, as a slot is free: the first from the base branch, and each later one only once every task before it is verified, that is, its change passed verify and was pushed. A batch's task shares the slots with other batches and plain tasks.
 - Each task starts from the batch's last verified commit, so its workspace already holds the commits of the verified tasks before it. Its agent is told that it is task 2 of 3 in the batch, which tasks came before it, and that their commits are in the workspace.
 - The first task's publish opens the batch's pull request as a draft, on the batch's branch and titled with its name, and each later task's publish pushes its commits on top. CAVU writes the pull request's text and keeps it true while the batch runs: it says which tasks the pull request holds so far, such as tasks 1 to 3 of 10, and gives each verified task a section of what a task's pull request says of it ([Security](security.md)).
-- Until the batch is complete, CAVU looks at its pull request only for a merge or a close. It marks nothing ready, starts no fix run and stops on no check, conflict or reviewer's request: checks that fail on the draft and reviewers' comments wait for the end.
+- Until the batch is complete, CAVU's watch of its pull request looks only for a merge or a close. It marks nothing ready, starts no fix run and stops on no check, conflict or reviewer's request: checks that fail on the draft and reviewers' comments wait for the end.
 - `GET /api/batches/ID` shows the batch: its status on the task's scale (`draft`, `running`, `blocked`, `in_review`, `done` or `cancelled`), each task's mark in order (`verified`, `waiting` for a task whose turn has not come, else the task's status), what it needs of you and on which task, its pull request, and its time and cost summed.
 
 ## When a task stops
 
-A task that stops holds the batch at that task, and the tasks behind it have not started. The batch then needs you on that task alone: the task needs you as any stopped task does, and the batch shows which task it is and its place. Its notification names the batch and the place, as in `Image attachments, task 2 of 3: Store images`. Nothing a task verified runs again. You can do one of four things:
+A task that stops holds the batch at that task, and the tasks behind it have not started. The batch then needs you on that task alone: the task needs you as any stopped task does, and the batch shows which task it is and its place. Its notification names the batch and the place, as in `Image attachments, task 2 of 3: Store images`. Nothing a task verified runs again. You can do one of four things; the last three are actions on `POST /api/batches/ID/actions`, each sent with the version you read:
 
 - **Answer or retry the task**, as any task: answer its question, or clear the cause and retry it. The batch goes on from the same verified commit.
-- **Skip the task** (`{"action": "skip"}`), at a stop that needs you: the task is cancelled and taken out of the batch, and the next task starts from the same verified commit. It is refused for the last task left to verify, which only finishing or cancelling the batch ends.
-- **Finish the batch here** (`{"action": "finish"}`), once a task is verified, at a stop or while a task runs: the current task is cancelled and taken out, every task behind it is a plain draft again, and the batch is complete with the tasks it verified.
-- **Cancel the batch** (`{"action": "cancel"}`): every task that started is cancelled, the tasks that never did are plain drafts again, and the pull request stays open while CAVU no longer watches it.
+- **Skip the task** (`{"action": "skip", "version": 4}`), at a stop that needs you: the task is cancelled and taken out of the batch, and the next task starts from the same verified commit. It is refused for the last task left to verify, which only finishing or cancelling the batch ends.
+- **Finish the batch here** (`{"action": "finish", "version": 4}`), once a task is verified, at a stop or while a task runs: the current task is cancelled and taken out, every task behind it is a plain draft again, and the batch is complete with the tasks it verified.
+- **Cancel the batch** (`{"action": "cancel", "version": 4}`): every task that started is cancelled, the tasks that never did are plain drafts again, and the pull request stays open while CAVU no longer watches it.
 
-Each is one change, made whole or not at all, from the version you read. A task of a started batch cannot be cancelled on its own: its cancel is refused with what to do instead, which is to take a task whose turn has not come out of the batch first, and to end a task that started with the batch's actions above.
+Skip, finish and cancel are each one change, made whole or not at all. A task of a started batch cannot be cancelled on its own: its cancel is refused with what to do instead, which is to take a task whose turn has not come out of the batch first, and to end a task that started with the batch's actions above.
 
 ## Changing a running batch
 
