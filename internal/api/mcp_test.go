@@ -93,7 +93,7 @@ func TestMCPTools(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{
 		"create_task", "get_task", "list_tasks", "run_task", "cancel_task", "answer_task", "list_projects", "edit_task",
-		"create_batch", "get_batch", "run_batch",
+		"create_batch", "get_batch", "run_batch", "cancel_batch",
 	}, names)
 }
 
@@ -546,6 +546,67 @@ func TestMCPRunTaskOnAMember(t *testing.T) {
 		text := res.Content[0].(*mcp.TextContent).Text
 		assert.Equal(t, object(t, body)["error"], text, "the tool passes the engine's refusal on")
 		assert.Contains(t, text, batch, "the refusal names the batch")
+		assert.Equal(t, before, f.written(t))
+		assert.Equal(t, nudges, f.nudges.Load())
+	}
+}
+
+func TestMCPCancelBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	first, second := f.task(t, `{"project": "site", "title": "First"}`), f.task(t, `{"project": "site", "title": "Second"}`)
+	id := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Called off", "tasks": [%d, %d], "start": true}`, first, second))
+	f.add(t, first, engine.TaskStarted, engine.TaskStartedPayload{Batch: "Called off"})
+	f.add(t, first, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+
+	nudges := f.nudges.Load()
+
+	got := tool(t, cs, "cancel_batch", map[string]any{"id": id})
+	assert.Equal(t, "cancelled", got["status"])
+	assert.Equal(t, []any{float64(first)}, got["task_ids"])
+	assert.Equal(t, f.readBatch(t, id), got, "the batch as REST shows it")
+	assert.Equal(t, nudges+1, f.nudges.Load(), "the cancel nudges the scheduler, which stops the running session")
+	assert.Equal(t, "cancelled", f.view(t, first)["status"])
+	assert.Nil(t, f.view(t, second)["batch"], "a task that never started is a plain draft")
+
+	draft := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Not started", "tasks": [%d]}`, f.task(t, `{"project": "site", "title": "Third"}`)))
+
+	for name, id := range map[string]int64{"a cancelled batch": id, "a draft batch": draft, "a batch that does not exist": 99} {
+		t.Run(name, func(t *testing.T) {
+			before, nudges := f.written(t), f.nudges.Load()
+
+			refused(t, call(t, cs, "cancel_batch", map[string]any{"id": id}))
+			assert.Equal(t, before, f.written(t))
+			assert.Equal(t, nudges, f.nudges.Load())
+		})
+	}
+}
+
+func TestMCPCancelTaskOfAStartedBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	verified, current, waiting := f.task(t, `{"project": "site", "title": "Verified"}`),
+		f.task(t, `{"project": "site", "title": "Current"}`), f.task(t, `{"project": "site", "title": "Waiting"}`)
+	f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Under way", "tasks": [%d, %d, %d], "start": true}`, verified, current, waiting))
+	f.verify(t, verified, "Under way")
+	f.add(t, current, engine.TaskStarted, engine.TaskStartedPayload{Batch: "Under way"})
+
+	for _, id := range []int64{verified, current, waiting} {
+		before, nudges := f.written(t), f.nudges.Load()
+
+		res := call(t, cs, "cancel_task", map[string]any{"id": id})
+		refused(t, res)
+
+		status, body := f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "cancel"}`)
+		require.Equal(t, http.StatusBadRequest, status, body)
+
+		text := res.Content[0].(*mcp.TextContent).Text
+		assert.Equal(t, object(t, body)["error"], text, "the tool passes the engine's refusal on")
+		assert.Contains(t, text, "Under way", "the refusal names the batch")
 		assert.Equal(t, before, f.written(t))
 		assert.Equal(t, nudges, f.nudges.Load())
 	}

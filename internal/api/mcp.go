@@ -85,7 +85,7 @@ func (s *server) tools() http.Handler {
 		})
 	addTool(srv, "run_task", "Start a draft task, or retry a stopped one; a task stopped on a question needs an answer instead. A draft in a batch starts with its batch: run_batch.",
 		s.runTask)
-	addTool(srv, "cancel_task", "Cancel a task.",
+	addTool(srv, "cancel_task", "Cancel a task. A task of a batch that has started is refused: an agent can cancel the whole batch with cancel_batch, and skipping the task or finishing the batch early is a person's.",
 		func(ctx context.Context, in taskRef) (engine.View, error) { return s.perform(ctx, in.ID, "cancel", "") })
 	addTool(srv, "answer_task", "Answer the questions a task stopped on; any other task is refused.",
 		s.answerTask)
@@ -105,7 +105,13 @@ func (s *server) tools() http.Handler {
 			return s.Loop.BatchView(ctx, in.ID, s.Waiting)
 		})
 	addTool(srv, "run_batch", "Start a draft batch, whose tasks CAVU then starts one at a time. A task of the batch that stopped is retried with run_task, or answered with answer_task.",
-		s.runBatch)
+		func(ctx context.Context, in batchRef) (engine.BatchView, error) {
+			return s.actOnBatchNow(ctx, in, s.Loop.StartBatch)
+		})
+	addTool(srv, "cancel_batch", "Cancel a batch that has started: every task of it that started is cancelled, a running one stopped, and the others are plain drafts again. Its pull request stays open, no longer watched.",
+		func(ctx context.Context, in batchRef) (engine.BatchView, error) {
+			return s.actOnBatchNow(ctx, in, s.Loop.CancelBatch)
+		})
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody,
@@ -154,14 +160,15 @@ func (s *server) runTask(ctx context.Context, in taskRef) (engine.View, error) {
 	return s.perform(ctx, in.ID, action, "")
 }
 
-// runBatch starts the batch from the version it has now: an agent holds none.
-func (s *server) runBatch(ctx context.Context, in batchRef) (engine.BatchView, error) {
+// actOnBatchNow records act on the batch from the version it has now, since an
+// agent holds none, and answers with the batch.
+func (s *server) actOnBatchNow(ctx context.Context, in batchRef, act func(context.Context, int64, int64) error) (engine.BatchView, error) {
 	b, err := s.Store.Batch(ctx, in.ID)
 	if err != nil {
 		return engine.BatchView{}, err
 	}
 
-	if err := s.nudged(s.Loop.StartBatch(ctx, in.ID, b.Version)); err != nil {
+	if err := s.nudged(act(ctx, in.ID, b.Version)); err != nil {
 		return engine.BatchView{}, err
 	}
 
