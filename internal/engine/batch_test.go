@@ -3058,6 +3058,24 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	assert.Empty(t, s.errs())
 }
 
+// A merge at a head no task pushed, as after GitHub's update of the branch or
+// a person's commit on top, holds every verified task's change.
+func TestMergeAtAHeadNoTaskPushed(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchAt(2, 2)
+	h.sawPR(b.Tasks[1], engine.Observation{State: engine.PRMerged, Head: "fff000"})
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.ended(b.ID) })
+
+	for _, id := range b.Tasks {
+		assert.Len(t, h.enginesOf(id, engine.Merged), 1)
+		assert.Equal(t, engine.StatusDone, h.statusOf(id))
+	}
+
+	assert.Empty(t, s.errs())
+}
+
 // A merge while a fix run of the newest verified task works drops the fix
 // run's push, and the settle makes the task done and ends the run.
 func TestMergeDuringAFixRun(t *testing.T) {
