@@ -214,9 +214,10 @@ void (async () => {
 })()
 
 // fill=1 writes a task into the new-task form's title and details once it shows, as a person types, or a name into the
-// new-batch form; find=TEXT types TEXT into that form's search of the drafts.
+// new-batch form; pick=PROJECT chooses that form's project, and find=TEXT types TEXT into its search of the drafts.
 const find = query.get('find')
-if (query.get('fill') === '1' || find) {
+const pick = query.get('pick')
+if (query.get('fill') === '1' || find || pick) {
   const typed = (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
     if (!el) return
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value)
@@ -225,6 +226,11 @@ if (query.get('fill') === '1' || find) {
   let tries = 0
   const timer = setInterval(() => {
     const form = document.querySelector('form.new-task')
+    const choose = form?.querySelector('select')
+    if (pick && choose?.options.length) {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(choose, pick)
+      choose.dispatchEvent(new Event('change', { bubbles: true }))
+    }
     if (form?.matches('.new-batch')) {
       if (query.get('fill') === '1') typed(form.querySelector('input:not([type])'), 'Image attachments')
       if (find) typed(form.querySelector<HTMLInputElement>('input[type=search]'), find)
@@ -233,7 +239,7 @@ if (query.get('fill') === '1' || find) {
       typed(form.querySelector('textarea'), 'On the profile page the Saved label sits on top of the Save button, so a click on the button lands on the label and nothing is saved. The first image shows it.')
     }
     // The drafts' search shows once they are read.
-    if ((form && (!find || form.querySelector('input[type=search]'))) || ++tries === 40) clearInterval(timer)
+    if ((form && (!find || form.querySelector('input[type=search]')) && (!pick || choose?.value === pick)) || ++tries === 40) clearInterval(timer)
   }, 100)
 }
 

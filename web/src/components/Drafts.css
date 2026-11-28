@@ -110,3 +110,27 @@
 .no-drafts .btn {
   margin-top: 12px;
 }
+
+/* In a dialog the list of drafts scrolls and the buttons under it stay in view. */
+.dialog.pick-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  max-height: calc(100dvh - 108px);
+}
+
+.pick-dialog > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pick-dialog .drafts {
+  flex: 0 1 auto;
+  min-height: 180px;
+}
+
+.pick-dialog .pick-list {
+  min-height: 0;
+  overflow-y: auto;
+}

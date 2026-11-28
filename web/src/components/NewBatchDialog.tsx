@@ -104,7 +104,7 @@ export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
 
 export function NewBatchDialog({ project, onClose, onNewTask }: { project?: string; onClose: () => void; onNewTask: () => void }) {
   return (
-    <Dialog title="New batch" onClose={onClose} className="new-batch-dialog">
+    <Dialog title="New batch" onClose={onClose} className="pick-dialog">
       <NewBatchForm project={project} onCancel={onClose} onNewTask={onNewTask} />
     </Dialog>
   )

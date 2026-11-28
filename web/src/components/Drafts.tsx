@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Row } from '../api/types.ts'
 import { AttachIcon } from './icons.tsx'
 import './Drafts.css'
@@ -46,11 +46,11 @@ export function DraftPicker({ drafts, ticked, onTick }: {
 }
 
 // What a person sees in place of the drafts when a project has none in no batch.
-export function NoDrafts({ project, onNewTask }: { project: string; onNewTask: () => void }) {
+export function NoDrafts({ project, onNewTask, children }: { project: string; onNewTask: () => void; children?: ReactNode }) {
   return (
     <div className="no-drafts">
       <b>{project} has no free draft</b>
-      A batch is made of drafts that are in no batch. Write its tasks with New task first, then make the batch.
+      {children ?? 'A batch is made of drafts that are in no batch. Write its tasks with New task first, then make the batch.'}
       <div>
         <button type="button" className="btn primary" onClick={onNewTask}>
           New task

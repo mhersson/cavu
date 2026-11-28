@@ -319,6 +319,7 @@ export const batch = (id: number, project: string, name: string, status: Batch['
   }
 }
 const after = (n: number) => ({ waiting: `Waits for task ${n}.` })
+const none = { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }
 const pr = (number: number, name: string, head: string, more: Partial<NonNullable<Batch['pull_request']>> = {}) =>
   ({ number, url: 'https://github.com/mhersson/cavu/pull/' + number, branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), head, state: 'open' as const, checks: '' as const, failed_checks: [], ready: false, ...more })
 export const BATCHES: Batch[] = [
@@ -328,22 +329,47 @@ export const BATCHES: Batch[] = [
     [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
     [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
     [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
-  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3') }),
+  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.62 }),
   batch(2, 'homelander', 'Phone navigation', 'blocked', '2026-11-19T16:10:00Z', [
     [61, 'Add the tab bar', 'verified', 16], [62, 'Move Settings under More', 'verified', 9], [63, 'Keep the tab bar above the keyboard', 'verified', 23],
     [64, 'Mark the tab of the page in view', 'blocked', 27, { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', stop_reason: 'verify_failed' }],
     [65, 'Swipe between the tabs', 'waiting', 0, after(4)], [66, 'Remember the last tab', 'waiting', 0, after(4)],
-  ], { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', needs_task: 64, needs_position: 4, stop_reason: 'verify_failed', pull_request: pr(59, 'Phone navigation', 'c42a9e17b5d0') }),
-  batch(3, 'homelander', 'Release notes page', 'draft', null, [
+  ], { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', needs_task: 64, needs_position: 4, stop_reason: 'verify_failed', pull_request: pr(59, 'Phone navigation', 'c42a9e17b5d0'),
+    can: { ...none, edit: true, skip: true, finish: true, cancel: true }, cost_estimate_usd: 2.43 }),
+  batch(3, 'cavu', 'Release notes page', 'draft', null, [
     [67, 'Add a changelog route', 'draft'], [68, 'Render the changelog as a page', 'draft'], [69, 'Link the release notes from the footer', 'draft'],
-  ]),
+  ], { can: { ...none, edit: true, rename: true, start: true, delete: true } }),
   batch(4, 'cavu', 'Usage limits in the doctor', 'in_review', '2026-11-19T12:40:00Z', [
     [70, 'Read the usage limit from the account check', 'verified', 14], [71, "Print the limit's reset in the doctor", 'verified', 11], [72, 'Describe the check in docs/cli.md', 'verified', 6],
   ], {
     complete: true, needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', needs_task: 72, needs_position: 3, pull_request_ready: true,
     waiting: 'The pull request waits for a person to merge it.', pull_request: pr(55, 'Usage limits in the doctor', '5e90a3d1f7b2', { checks: 'passed', ready: true }),
+    can: { ...none, cancel: true }, cost_estimate_usd: 1.18,
   }),
   batch(5, 'homelander', 'Dark favicon', 'done', '2026-11-18T09:30:00Z', [
     [73, 'Draw the favicon for a dark tab bar', 'done', 8], [74, 'Pick the favicon by the color scheme', 'done', 12],
-  ], { complete: true, pull_request: pr(41, 'Dark favicon', 'a17c4e02d9f6', { state: 'merged', checks: 'passed', ready: true }) }),
+  ], { complete: true, pull_request: pr(41, 'Dark favicon', 'a17c4e02d9f6', { state: 'merged', checks: 'passed', ready: true }), cost_estimate_usd: 0.57 }),
+  batch(6, 'cavu', 'Note search', 'blocked', '2026-11-19T19:05:00Z', [
+    [90, 'Index the notes for search', 'verified', 22], [91, 'Add the search route', 'verified', 17],
+    [92, 'Rank the results by how recent a note is', 'blocked', 4, { needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T19:52:00Z', stop_reason: 'question' }],
+    [93, 'Add a search field to the header', 'waiting', 0, after(3)], [94, 'Highlight the matched words', 'waiting', 0, after(3)],
+  ], {
+    needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T19:52:00Z', needs_task: 92, needs_position: 3, stop_reason: 'question',
+    pull_request: pr(61, 'Note search', '3b7f20c9e8a1'), can: { ...none, edit: true, skip: true, finish: true, cancel: true }, cost_estimate_usd: 0.96,
+  }),
 ];
+
+// GET /api/tasks/{id} of the task whose item each batch that needs a person is.
+const member = (b: Batch, id: number, more: Partial<Task>): Task => {
+  const t = b.tasks.find((x) => x.id === id)!
+  return { id, project: t.project, title: t.title, body: '', requester: 'api', created_at: t.created_at, status: t.status, needs_you: t.needs_you, needs: t.needs,
+    needs_you_since: t.needs_you_since, waiting: t.waiting, waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request: b.pull_request,
+    change: null, turns: 0, duration_ms: t.duration_ms, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 },
+    images: [], batch: t.batch, ...more }
+}
+VIEWS[64] = member(BATCHES[1], 64, { stop: { reason: 'verify_failed', explanation: 'The change did not pass the verify command.', action: 'retry', resets_at: null } })
+VIEWS[72] = member(BATCHES[3], 72, { needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', waiting: 'The pull request waits for a person to merge it.' })
+VIEWS[92] = member(BATCHES[5], 92, {
+  stop: { reason: 'question', explanation: 'Should a match in the title rank above a newer note?', action: 'answer', resets_at: null },
+  questions: [{ question: 'Should a match in the title rank above a newer note?', suggested_answer: 'No: the newest note comes first, as the brief says; the title only breaks a tie.' }],
+})

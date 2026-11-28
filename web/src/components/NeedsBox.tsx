@@ -6,8 +6,10 @@ import { ChangeFacts, PullRequestFacts, ReviewFacts } from './Facts.tsx'
 import { ago, duration } from './time.ts'
 import './NeedsBox.css'
 
-// refused is true for the task read again after the server refused an action.
-type Props = { task: Task; onTask: (t: Task, refused?: boolean) => void; onPage?: boolean; flat?: boolean }
+// refused is true for the task read again after the server refused an action. On its batch's page the box says the
+// task's place, holds the batch's actions beside the task's, and says what waits.
+type InBatch = { place: string; acts: ReactNode; wait: string }
+type Props = { task: Task; onTask: (t: Task, refused?: boolean) => void; onPage?: boolean; flat?: boolean; batch?: InBatch }
 type Action = { action: 'answer'; text: string } | { action: 'retry' | 'done' }
 type Verify = { result: string; command: string; exit_code: number; duration_ms: number; output: string }
 
@@ -42,7 +44,7 @@ export default function NeedsBox(props: Props) {
   return <Box key={props.task.id} {...props} />
 }
 
-function Box({ task, onTask, onPage = false, flat = false }: Props) {
+function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
   const [text, setText] = useState(() => typed.get(task.id) ?? '')
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState('')
@@ -87,7 +89,7 @@ function Box({ task, onTask, onPage = false, flat = false }: Props) {
     </button>
   )
   const page = `/tasks/${task.id}`
-  const open = !onPage && (
+  const open = !onPage && !batch && (
     <Link className="btn" to={page}>
       Open task
     </Link>
@@ -152,7 +154,8 @@ function Box({ task, onTask, onPage = false, flat = false }: Props) {
           )}
         </>
       ) : (
-        pr && (
+        // On its batch's page the line of what waits says the pull request.
+        pr && !batch?.wait && (
           <div className="facts">
             Pull request {pr.number}, checks {pr.checks || 'not read yet'}
             {pr.failed_checks.length > 0 && ': ' + pr.failed_checks.join(', ')}
@@ -173,7 +176,7 @@ function Box({ task, onTask, onPage = false, flat = false }: Props) {
         ? task.waiting
         : pr && (
             <>
-              Pull request {pr.number}, checks {pr.checks}. {files}
+              Pull request {pr.number}, checks {pr.checks}. {!batch && files}
             </>
           )
       facts = flat ? (
@@ -269,11 +272,17 @@ function Box({ task, onTask, onPage = false, flat = false }: Props) {
           <Link className="title" to={page}>
             {task.title}
           </Link>
+          {batch && <span className="place">{batch.place}</span>}
         </div>
       )}
       <div className="l2">
         <div className="why">{lead}</div>
-        {!field && <div className="acts">{acts}</div>}
+        {!field && (
+          <div className="acts">
+            {acts}
+            {batch?.acts}
+          </div>
+        )}
       </div>
       {facts && <div className="more">{facts}</div>}
       {field && (
@@ -282,6 +291,8 @@ function Box({ task, onTask, onPage = false, flat = false }: Props) {
           <div className="acts">{acts}</div>
         </div>
       )}
+      {field && batch?.acts && <div className="acts batch-acts">{batch.acts}</div>}
+      {batch?.wait && <p className="wait">{batch.wait}</p>}
       {alert}
     </article>
   )

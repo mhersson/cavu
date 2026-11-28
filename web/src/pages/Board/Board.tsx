@@ -3,12 +3,13 @@ import { Link, useNavigationType, useSearchParams } from 'react-router'
 import { api, ApiError, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchRow, Needs, Project, Row, Status, StopReason } from '../../api/types.ts'
+import { taskFact } from '../../components/batch.ts'
 import { count, finishedLimit, readLists } from '../../components/lists.ts'
 import { NewBatchDialog } from '../../components/NewBatchDialog.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import StatusMark, { Marks } from '../../components/StatusMark.tsx'
-import { clock, duration } from '../../components/time.ts'
+import { clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
 import { XIcon } from '../../components/icons.tsx'
 import BoardIcon from './BoardIcon.tsx'
@@ -321,11 +322,7 @@ function BatchItem({ batch: b, showProject, open, view, toggle }: {
               <span className="pos">{i + 1}</span>
               <StatusMark status={t.mark} />
               <span className="title">{t.title}</span>
-              <span className={'fact' + (t.needs_you ? ' act' : '')}>
-                {t.stop_reason
-                  ? `Stopped: ${t.stop_reason.replaceAll('_', ' ').replace(/^ci\b/, 'CI')}`
-                  : t.duration_ms > 0 ? duration(t.duration_ms) + (t.status === 'running' ? ' so far' : '') : t.waiting}
-              </span>
+              <span className={'fact' + (t.needs_you ? ' act' : '')}>{taskFact(t)}</span>
             </Link>
           </li>
         ))}

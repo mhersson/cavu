@@ -119,6 +119,23 @@
   min-width: 0;
 }
 
+.strip .l1 .place {
+  color: var(--grey1);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.strip .batch-acts {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.strip .wait {
+  margin: 8px 0 0;
+  color: var(--grey2);
+  font-size: 13px;
+}
+
 .strip .l2 {
   display: flex;
   gap: 12px;
