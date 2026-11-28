@@ -139,7 +139,7 @@ test('a draft batch offers Start, Delete and a new name, and each of its tasks c
   for (const id of [51, 52, 53]) {
     expect(grip(id)).toBeInTheDocument()
     expect(takeOut(id)).toBeInTheDocument()
-    expect(within(rowOf(id)).getByRole('link', { name: /edit/i })).toHaveAttribute('href', `/tasks/${id}`)
+    expect(within(rowOf(id)).getByRole('link', { name: /edit/i })).toHaveAttribute('href', `/tasks/${id}?edit=1`)
     expect(within(rowOf(id)).getByRole('link', { name: `Task ${id}` })).toHaveAttribute('href', `/tasks/${id}`)
     expect(locked(id)).toBeNull()
   }

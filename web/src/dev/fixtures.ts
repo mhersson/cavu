@@ -340,7 +340,8 @@ export const BATCHES: Batch[] = [
     [67, 'Add a changelog route', 'draft'], [68, 'Render the changelog as a page', 'draft'], [69, 'Link the release notes from the footer', 'draft'],
   ], { can: { ...none, edit: true, rename: true, start: true, delete: true } }),
   batch(4, 'cavu', 'Usage limits in the doctor', 'in_review', '2026-11-19T12:40:00Z', [
-    [70, 'Read the usage limit from the account check', 'verified', 14], [71, "Print the limit's reset in the doctor", 'verified', 11], [72, 'Describe the check in docs/cli.md', 'verified', 6],
+    [70, 'Read the usage limit from the account check', 'verified', 14], [71, "Print the limit's reset in the doctor", 'verified', 11],
+    [72, 'Describe the check in docs/cli.md', 'verified', 6, { needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', pull_request_ready: true, waiting: 'The pull request waits for a person to merge it.' }],
   ], {
     complete: true, needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', needs_task: 72, needs_position: 3, pull_request_ready: true,
     waiting: 'The pull request waits for a person to merge it.', pull_request: pr(55, 'Usage limits in the doctor', '5e90a3d1f7b2', { checks: 'passed', ready: true }),
@@ -359,17 +360,72 @@ export const BATCHES: Batch[] = [
   }),
 ];
 
-// GET /api/tasks/{id} of the task whose item each batch that needs a person is.
+// GET /api/tasks/{id} of tasks of batches: the pull request is the batch's, with a head only once the task published.
 const member = (b: Batch, id: number, more: Partial<Task>): Task => {
   const t = b.tasks.find((x) => x.id === id)!
+  const pull_request = b.pull_request && { ...b.pull_request, head: t.mark === 'verified' || t.mark === 'done' ? b.pull_request.head : '' }
   return { id, project: t.project, title: t.title, body: '', requester: 'api', created_at: t.created_at, status: t.status, needs_you: t.needs_you, needs: t.needs,
-    needs_you_since: t.needs_you_since, waiting: t.waiting, waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request: b.pull_request,
+    needs_you_since: t.needs_you_since, waiting: t.waiting, waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request,
     change: null, turns: 0, duration_ms: t.duration_ms, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 },
     images: [], batch: t.batch, ...more }
 }
-VIEWS[64] = member(BATCHES[1], 64, { stop: { reason: 'verify_failed', explanation: 'The change did not pass the verify command.', action: 'retry', resets_at: null } })
+VIEWS[64] = member(BATCHES[1], 64, {
+  body: 'Colour the icon and the label of the tab whose page is in view, and say it to a screen reader with aria-current.',
+  stop: { reason: 'verify_failed', explanation: 'The change did not pass the verify command.', action: 'retry', resets_at: null },
+  turns: 52, cost_estimate_usd: 1.12,
+})
 VIEWS[72] = member(BATCHES[3], 72, { needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', waiting: 'The pull request waits for a person to merge it.' })
 VIEWS[92] = member(BATCHES[5], 92, {
   stop: { reason: 'question', explanation: 'Should a match in the title rank above a newer note?', action: 'answer', resets_at: null },
   questions: [{ question: 'Should a match in the title rank above a newer note?', suggested_answer: 'No: the newest note comes first, as the brief says; the title only breaks a tie.' }],
 })
+
+// The pages of tasks of batches: verified, running and waiting in Image attachments, and a draft of Release notes page.
+const verifiedChange = (head: string) => ({ head_commit: head, files_changed: 3, flagged: { workflows: [], instructions: [], large: [] },
+  diff_stat: [' internal/api/upload.go      | 34 ++++++++++++++', ' internal/api/upload_test.go | 41 +++++++++++++++++', ' internal/api/routes.go      |  2 +', ' 3 files changed, 77 insertions(+)'] })
+VIEWS[52] = member(BATCHES[0], 52, {
+  body: 'POST /api/notes/{id}/images takes one image and stores it in the attachments table. It answers 201 with the stored image.',
+  change: verifiedChange('91d2e6a0c7f3'), review: { rounds: 0, failed: '', open: [], minor: [] },
+  turns: 31, cost_estimate_usd: 0.51, usage: [usage('claude-sonnet-5-5', 30100, 15800, 702000, 61000, 0.51)],
+})
+VIEWS[54] = member(BATCHES[0], 54, {
+  body: 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with, and lets the browser cache them.',
+  turns: 9, cost_estimate_usd: 0.31, usage: [usage('claude-sonnet-5-5', 12000, 4100, 210000, 30000, 0.31)],
+})
+VIEWS[56] = member(BATCHES[0], 56, { body: 'A button under the text field opens the file picker; the chosen images upload when the note is saved.' })
+VIEWS[67] = member(BATCHES[2], 67, {
+  body: 'GET /api/changelog answers the CHANGELOG.md of the running version as JSON: one entry per release, newest first. The two screenshots show the page this feeds.',
+  images: shots(5),
+})
+EVENTS[54] = [
+  ev(54, null, '18:39:00', 'task_started', 'engine', 'started as task 4 of 10 in Image attachments, after task 3 was verified'),
+  ev(54, 70, '18:39:00', 'run_started', 'engine', "the task's first run"),
+  ev(54, 70, '18:39:01', 'prepare_started', 'engine', 'The run is not prepared.'),
+  ev(54, 70, '18:40:12', 'prepared', 'runner', 'prepared on base commit 934b98c1d2e3, then moved to 91d2e6a0c7f3, the commit task 3 left'),
+  ev(54, 70, '18:40:12', 'session_started', 'engine', 'readiness'),
+  ev(54, 70, '18:40:48', 'session_ended', 'runner', 'ready after 2 turns'),
+  ev(54, 70, '18:40:49', 'session_started', 'engine', 'start'),
+  ...steps(54, 70, [
+    ['18:41:11', 'Read', 'internal/api/routes.go'],
+    ['18:42:34', 'Read', 'internal/api/upload.go'],
+    ['18:43:57', '', 'The upload route stores the type. The new route answers with it, with a cache header.'],
+    ['18:45:21', 'Edit', 'internal/api/images.go'],
+  ]),
+]
+EVENTS[64] = [
+  ev(64, null, '16:58:00', 'task_started', 'engine', 'started as task 4 of 6 in Phone navigation, after task 3 was verified'),
+  ev(64, 71, '16:58:00', 'run_started', 'engine', "the task's first run"),
+  ev(64, 71, '16:58:01', 'prepare_started', 'engine', 'The run is not prepared.'),
+  ev(64, 71, '16:59:12', 'prepared', 'runner', 'prepared on base commit 0e41aa7c95d2, then moved to c42a9e17b5d0, the commit task 3 left'),
+  ev(64, 71, '16:59:13', 'session_started', 'engine', 'start'),
+  ...steps(64, 71, [
+    ['17:01:02', 'Read', 'src/components/TabBar.tsx'],
+    ['17:05:40', 'Edit', 'src/components/TabBar.tsx'],
+    ['17:12:18', 'Bash', 'npm test'],
+  ]),
+  ev(64, 71, '17:25:44', 'session_ended', 'runner', 'done after 38 turns', { summary: 'The tab of the page in view is coloured and carries aria-current.', assumptions: [], where_to_look: ['src/components/TabBar.tsx'] }),
+  ev(64, 71, '17:25:45', 'verify_started', 'engine', 'The change has not been verified.'),
+  ev(64, 71, '17:30:58', 'verify_ended', 'runner', 'failed', { result: 'failed', command: 'npm test', exit_code: 1, duration_ms: 313000, output: ' FAIL  src/components/TabBar.test.tsx > marks the tab in view\nAssertionError: expected null to be "page"\n ❯ src/components/TabBar.test.tsx:31:44\n\n Test Files  1 failed | 37 passed (38)\n      Tests  1 failed | 212 passed (213)' }),
+  ev(64, 71, '17:31:00', 'stopped', 'engine', 'verify_failed: The change did not pass the verify command.'),
+  ev(64, 71, '17:31:00', 'run_ended', 'engine', 'the run ended: verify_failed'),
+]

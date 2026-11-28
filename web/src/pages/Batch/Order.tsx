@@ -128,7 +128,7 @@ export default function Order({ batch, current, busy, onOrder, onTakeOut }: Prop
               <span className="tools">
                 {movable ? (
                   <>
-                    <Link aria-label={`Edit task ${i + 1}`} title="Edit it on its page" to={`/tasks/${t.id}`}>
+                    <Link aria-label={`Edit task ${i + 1}`} title="Edit it on its page" to={`/tasks/${t.id}?edit=1`}>
                       <PencilIcon />
                     </Link>
                     <button type="button" aria-label={`Take task ${i + 1} out of the batch`} title="Take it out; it stays a draft" disabled={busy} onClick={() => onTakeOut(t.id)}>

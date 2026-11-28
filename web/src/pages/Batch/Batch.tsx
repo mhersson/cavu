@@ -2,9 +2,10 @@ import { useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { actOnBatch, api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
-import type { Batch as BatchView, PullRequest, Task } from '../../api/types.ts'
+import type { Batch as BatchView, Task } from '../../api/types.ts'
 import Dialog from '../../components/Dialog.tsx'
 import { DraftPicker, NoDrafts } from '../../components/Drafts.tsx'
+import { cap, holds as holdsOf, prState as state, tasks } from '../../components/batch.ts'
 import { PullRequestFacts } from '../../components/Facts.tsx'
 import { AddIcon } from '../../components/icons.tsx'
 import { useFreeDrafts } from '../../components/lists.ts'
@@ -19,10 +20,6 @@ import './Batch.css'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const usd = (n: number) => '$' + n.toFixed(2)
-const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
-const tasks = (a: number, b: number) => (a === b ? `task ${a}` : `tasks ${a} ${b === a + 1 ? 'and' : 'to'} ${b}`)
-// A batch's pull request is a draft until the batch is complete; after that, ready says it is marked ready and checks passed.
-const state = (pr: PullRequest, complete: boolean) => (pr.state !== 'open' ? pr.state : pr.ready ? 'ready for review' : complete ? 'open' : 'a draft')
 const changed = 'The batch changed meanwhile, so that was not done. This is the batch as it is now.'
 
 type Asking = 'skip' | 'finish' | 'cancel' | 'delete' | 'add'
@@ -112,7 +109,7 @@ function Page({ id }: { id: number }) {
   const index = batch.started_at && !batch.complete && batch.status !== 'cancelled' ? batch.tasks.findIndex((t) => t.mark !== 'verified') : -1
   const current = index >= 0 ? batch.tasks[index] : null
   const pos = index + 1
-  const holds = batch.verified > 0 ? cap(tasks(1, batch.verified)) : 'No task yet'
+  const holds = holdsOf(batch.verified)
   const item = batch.needs_task !== null && stopped?.id === batch.needs_task ? stopped : null
   // A stop of the current task holds the batch's actions; a complete batch's item is the watcher's own.
   const stop = item !== null && item.needs !== '' && !batch.complete

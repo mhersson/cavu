@@ -67,6 +67,50 @@
   margin: 4px 0;
 }
 
+/* What a person's own action did, such as a task taken out of its batch. */
+.task-page .note {
+  margin: 0 0 12px;
+  padding: 4px 0 4px 12px;
+  border-left: 3px solid var(--aqua);
+  color: var(--grey2);
+}
+
+/* A task of a batch: its batch, and the tasks before and after it. */
+.task-page .batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 74ch;
+  margin: 0 0 16px;
+  padding: 6px 10px;
+  background: var(--bg1);
+  border: 1px solid var(--bg2);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.task-page .batch-bar .here {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 500;
+  text-align: center;
+}
+
+.task-page .batch-bar .here .ic {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--grey1);
+}
+
+.task-page .batch-bar .beside {
+  white-space: nowrap;
+}
+
 .task-page .task-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 350px;
@@ -202,6 +246,15 @@
 
   .task-page .title-field input {
     font-size: 20px !important;
+  }
+
+  .task-page .batch-bar {
+    gap: 8px;
+    padding: 6px 8px;
+  }
+
+  .task-page .batch-bar .here {
+    font-size: 12.5px;
   }
 }
 

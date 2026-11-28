@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
-import type { Task, TaskEvent } from '../../api/types.ts'
+import type { Batch, BatchMark, Status, Task, TaskEvent } from '../../api/types.ts'
 import { clock } from '../../components/time.ts'
 import { FakeEventSource, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 
@@ -104,10 +104,10 @@ async function settle() {
   for (let i = 0; i < 3; i++) await act(() => vi.advanceTimersByTimeAsync(0))
 }
 
-async function show() {
+async function show(path = '/tasks/7') {
   vi.useFakeTimers()
   render(
-    <MemoryRouter initialEntries={['/tasks/7']}>
+    <MemoryRouter initialEntries={[path]}>
       <App />
     </MemoryRouter>,
   )
@@ -704,4 +704,178 @@ test('a reconnect reads the events after the newest', async () => {
   await settle()
   expect(eventReads(calls)).toEqual([{ agent: 'false', limit: '1000' }, { after: '2', limit: '1000' }])
   expect(screen.getByText('verify_started 3')).toBeInTheDocument()
+})
+
+// Task 7 in batch 3, whose tasks run in the order of ids; a test may change either view between reads.
+const none = { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }
+const place = { id: 3, name: 'Image attachments', position: 2, size: 3 }
+const statusOf = (m: BatchMark): Status => (m === 'verified' ? 'in_review' : m === 'waiting' ? 'draft' : m)
+
+function batchOf(marks: BatchMark[], more: Partial<Batch> = {}, ids = [5, 7, 9]): Batch {
+  return {
+    id: 3, project: 'web', name: place.name, status: 'running', version: 4, size: ids.length, verified: marks.filter((m) => m === 'verified').length, marks,
+    needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', task_ids: ids, waiting: '',
+    pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', started_at: '2030-01-02T03:10:00Z',
+    tasks: ids.map((id, i) => ({
+      id, project: 'web', title: `Task ${id}`, status: statusOf(marks[i]), needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
+      waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: { ...place, position: i + 1, size: ids.length }, excerpt: '',
+      image_count: 0, mark: marks[i], duration_ms: 0,
+    })),
+    complete: false, pull_request: null, branch: 'cavu/image-attachments', can: none, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, ...more,
+  }
+}
+
+const unstarted = () => batchOf(['draft', 'draft', 'draft'], { status: 'draft', started_at: null, can: { ...none, edit: true, rename: true, start: true, delete: true } })
+const memberDraft: Task = { ...base, status: 'draft', batch: place }
+const isBatch = (c: Call) => c.method === 'GET' && c.path === '/api/batches/3'
+const batchReads = (calls: Call[]) => calls.filter(isBatch)
+const bar = () => document.querySelector<HTMLElement>('.batch-bar')
+const hrefs = (el: HTMLElement) => within(el).getAllByRole('link').map((a) => a.getAttribute('href'))
+const taskPage = () => within(document.querySelector<HTMLElement>('.task-page')!)
+
+function serveMember(world: { task: Task; batch: Batch }, more: (c: Call) => Response | undefined = () => undefined) {
+  return serve(world.task, (c) => more(c) ?? (isTask(c) ? json(world.task) : isBatch(c) ? json(world.batch) : undefined))
+}
+
+test.each([
+  [[7, 5, 9], ['/batches/3', '/tasks/5']],
+  [[5, 7, 9], ['/tasks/5', '/batches/3', '/tasks/9']],
+  [[5, 9, 7], ['/tasks/9', '/batches/3']],
+])("a member shows its place in its batch, with the tasks before and after it in the batch's order: %j", async (ids, links) => {
+  const position = ids.indexOf(7) + 1
+  const calls = serveMember({ task: { ...memberDraft, batch: { ...place, position } }, batch: batchOf(['draft', 'draft', 'draft'], { status: 'draft', started_at: null }, ids) })
+  await show()
+  expect(hrefs(bar()!)).toEqual(links)
+  expect(bar()).toHaveTextContent(new RegExp(`${position}\\D+3`))
+  expect(batchReads(calls)).toHaveLength(1)
+})
+
+test("a plain task's page asks for no batch and shows nothing of one", async () => {
+  const calls = serve(draft)
+  await show()
+  expect(bar()).toBeNull()
+  expect(calls.filter((c) => c.path.startsWith('/api/batches'))).toHaveLength(0)
+  expect(document.querySelector('a[href^="/batches/"]')).toBeNull()
+  expect(headButtons()).toEqual(['Edit', 'Start', 'Cancel task'])
+  fireEvent.click(button('Edit')!)
+  expect(fields().every((f) => f !== null)).toBe(true)
+})
+
+test.each([
+  ['a draft batch', false, unstarted],
+  ['a draft batch on a phone', true, unstarted],
+  ['a started batch', false, () => batchOf(['running', 'waiting', 'waiting'], { can: { ...none, edit: true, cancel: true } })],
+])('a member that has not started in %s is edited and taken out, with no Start, no Cancel task and no Depends on', async (_, phone, batch) => {
+  narrow(phone)
+  serveMember({ task: memberDraft, batch: batch() })
+  await show()
+  const area = within(document.querySelector<HTMLElement>(phone ? '.foot-acts' : '.page-head')!)
+  expect(area.getAllByRole('button').map((b) => b.textContent)).toEqual(['Edit', 'Take out of the batch'])
+  expect(button('Start')).toBeNull()
+  expect(cancelButton()).toBeNull()
+  // It says it starts with its batch, as task 2 of 3.
+  expect(document.querySelector('.waitline')).toHaveTextContent(/2\D+3/)
+
+  fireEvent.click(button('Edit')!)
+  expect(fields().map((f) => f !== null)).toEqual([true, true, false])
+})
+
+test('Take out of the batch is one edit of its list without the task and with the version read, after which the page is a plain draft that says so', async () => {
+  const world = { task: memberDraft, batch: unstarted() }
+  const calls = serveMember(world, (c) => {
+    if (c.method !== 'PATCH') return undefined
+    world.task = { ...memberDraft, batch: null }
+    return json({ ...world.batch, version: 5, task_ids: [5, 9] })
+  })
+  await show()
+  fireEvent.click(button('Take out of the batch')!)
+  await settle()
+  expect(patches(calls).map((c) => [c.path, c.body])).toEqual([['/api/batches/3', { version: 4, tasks: [5, 9] }]])
+  expect(headButtons()).toEqual(['Edit', 'Start', 'Cancel task'])
+  expect(bar()).toBeNull()
+  expect(within(taskPage().getByRole('status')).getByRole('link')).toHaveAttribute('href', '/batches/3')
+})
+
+test.each([409, 400])('a take-out the server answers %i says so, reads the task and its batch again, and is not sent again', async (code) => {
+  const calls = serveMember({ task: memberDraft, batch: unstarted() }, (c) => (c.method === 'PATCH' ? json({ error: 'refused' }, code) : undefined))
+  await show()
+  const tasks = reads(calls).length
+  const batches = batchReads(calls).length
+  fireEvent.click(button('Take out of the batch')!)
+  await settle()
+  expect(patches(calls)).toHaveLength(1)
+  expect(taskPage().getByRole('alert')).toBeInTheDocument()
+  expect(reads(calls)).toHaveLength(tasks + 1)
+  expect(batchReads(calls)).toHaveLength(batches + 1)
+  expect(button('Take out of the batch')).not.toBeNull()
+})
+
+const stoppedMember: Task = { ...stoppedForRetry, batch: place }
+
+test.each([
+  ['running', { ...base, batch: place }, 'running'],
+  ['stopped', stoppedMember, 'blocked'],
+] as const)("a member that has started (%s) offers no Cancel task of its own and points to its batch's page", async (_, task, mark) => {
+  serveMember({ task, batch: batchOf(['verified', mark, 'waiting'], { can: { ...none, edit: true, finish: true, cancel: true } }) })
+  await show()
+  expect(cancelButton()).toBeNull()
+  expect(headButtons()).toEqual([])
+  expect(button('Retry') !== null).toBe(task.needs === 'retry')
+  expect(within(document.querySelector<HTMLElement>('.waitline')!).getByRole('link')).toHaveAttribute('href', '/batches/3')
+})
+
+test.each(['review', 'take'] as const)('a verified member offers no %s of its own and says it is verified', async (needs) => {
+  const task: Task = { ...base, status: 'in_review', needs_you: true, needs, needs_you_since: '2030-01-02T04:00:00Z', pull_request: pull, change, batch: place }
+  serveMember({ task, batch: batchOf(['verified', 'verified', 'waiting'], { pull_request: pull, can: { ...none, edit: true, finish: true, cancel: true } }) })
+  await show()
+  expect(screen.queryByRole('article')).toBeNull()
+  expect(cancelButton()).toBeNull()
+  expect(document.querySelector('.task-meta .st')).toHaveClass('verified')
+  expect(document.querySelector('.waitline')).not.toBeNull()
+})
+
+test.each([
+  ['verified', false],
+  ['running', true],
+  ['blocked', true],
+  ['waiting', true],
+] as const)("a member's pull request is its batch's and says what it holds, and whether the task is not in it yet: %s", async (mark, out) => {
+  const own = mark === 'verified' ? pull.head : ''
+  serveMember({
+    task: { ...base, status: statusOf(mark), pull_request: { ...pull, head: own, ready: false }, batch: place },
+    batch: batchOf(['verified', mark, 'waiting'], { pull_request: { ...pull, ready: false } }),
+  })
+  await show()
+  const section = screen.getByRole('heading', { level: 3, name: 'Pull request' }).closest('section')!
+  expect(section.querySelector('.holds')).toHaveTextContent(mark === 'verified' ? /1\D+2/ : /1/)
+  expect(section.querySelector('p.small') !== null).toBe(out)
+  if (out) expect(section.querySelector('p.small')).toHaveTextContent(/2/)
+  expect([...section.querySelectorAll('code')].every((c) => c.textContent !== '')).toBe(true)
+})
+
+test.each([
+  ['a draft', memberDraft, true],
+  ['a started task', { ...base, batch: place }, false],
+])("the pencil's address opens %s straight into Edit only when it is a draft", async (_, task, open) => {
+  serveMember({ task, batch: batchOf([task.status === 'draft' ? 'draft' : 'running', 'draft', 'draft'], { status: 'draft', started_at: null }) })
+  await show('/tasks/7?edit=1')
+  expect(field('Title') !== null).toBe(open)
+})
+
+test('an event of another task of its batch reads the batch again, and one of a task outside it does not', async () => {
+  const calls = serveMember({ task: { ...base, batch: place }, batch: batchOf(['verified', 'running', 'waiting']) })
+  await show()
+  const counts = () => [reads(calls).length, batchReads(calls).length]
+  const [tasks, batches] = counts()
+  const send = async (id: number, task: number) => {
+    act(() => FakeEventSource.all[0].send(id, { task_id: task }))
+    await act(() => vi.advanceTimersByTimeAsync(2000))
+    await settle()
+  }
+  await send(1, 99)
+  expect(counts()).toEqual([tasks, batches])
+  await send(2, 5)
+  expect(counts()).toEqual([tasks, batches + 1])
+  await send(3, 7)
+  expect(counts()).toEqual([tasks + 1, batches + 2])
 })

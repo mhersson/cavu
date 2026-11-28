@@ -90,3 +90,10 @@ export const LockIcon = () => (
     <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
   </Icon>
 )
+
+// A batch: the board draws it with the same lines.
+export const ListIcon = () => (
+  <Icon>
+    <path d="M6.5 4H14M6.5 8H14M6.5 12H14M2.2 3.2h1.6v1.6H2.2zm0 4h1.6v1.6H2.2zm0 4h1.6v1.6H2.2z" />
+  </Icon>
+)

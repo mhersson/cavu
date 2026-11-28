@@ -2,12 +2,15 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client.ts'
 import type { Question, Task, TaskEvent } from '../api/types.ts'
+import { holds, prState } from './batch.ts'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from './Facts.tsx'
+import { ListIcon } from './icons.tsx'
 import { ago, duration } from './time.ts'
 import './NeedsBox.css'
 
 // refused is true for the task read again after the server refused an action. On its batch's page the box says the
-// task's place, holds the batch's actions beside the task's, and says what waits.
+// task's place, holds the batch's actions beside the task's, and says what waits. Elsewhere a task of a batch links to
+// its batch, and the review of a complete batch, which is on its newest verified task, is the batch's.
 type InBatch = { place: string; acts: ReactNode; wait: string }
 type Props = { task: Task; onTask: (t: Task, refused?: boolean) => void; onPage?: boolean; flat?: boolean; batch?: InBatch }
 type Action = { action: 'answer'; text: string } | { action: 'retry' | 'done' }
@@ -89,6 +92,15 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
     </button>
   )
   const page = `/tasks/${task.id}`
+  const of = onPage || batch ? null : task.batch
+  const whole = of !== null && task.needs === 'review'
+  const home = of && whole ? `/batches/${of.id}` : page
+  const chip = of && !whole && (
+    <Link className="chip" to={`/batches/${of.id}`}>
+      <ListIcon />
+      Task {of.position} of {of.size} in {of.name}
+    </Link>
+  )
   const open = !onPage && !batch && (
     <Link className="btn" to={page}>
       Open task
@@ -147,7 +159,8 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
               <pre className="out">{verify.output}</pre>
             </>
           )}
-          {pr && (
+          {/* A batch's pull request is a draft until the batch is complete, which only its batch's page can say. */}
+          {pr && !of && (
             <div className="rail">
               <PullRequestFacts pr={pr} />
             </div>
@@ -172,6 +185,29 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
     case 'review': {
       const flagged = change ? [...change.flagged.workflows, ...change.flagged.instructions, ...change.flagged.large] : []
       label = 'Ready for your review'
+      // The task's own change and review are a part of the batch's, so only the pull request is shown.
+      if (of && whole) {
+        const all = of.size === 1 ? 'Its one task is verified.' : `All ${of.size} tasks are verified.`
+        lead = flat ? all : pr && <>Pull request {pr.number}, checks {pr.checks}. <span className="facts">{all}</span></>
+        facts = flat && (
+          <div className="rail">
+            <PullRequestFacts pr={pr} state={pr ? prState(pr, true) : undefined} holds={holds(of.size)} />
+          </div>
+        )
+        acts = (
+          <>
+            <a className="btn primary" href={pr?.url} target="_blank" rel="noreferrer">
+              Open pull request
+            </a>
+            {flat && (
+              <Link className="btn" to={home}>
+                Open batch
+              </Link>
+            )}
+          </>
+        )
+        break
+      }
       lead = flat
         ? task.waiting
         : pr && (
@@ -241,12 +277,13 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
           </div>
         )}
         <h2>
-          <Link to={page}>{task.title}</Link>
+          <Link to={home}>{whole ? of.name : task.title}</Link>
         </h2>
         <div className="meta">
-          Task {task.id} in {task.project}
+          {whole ? `Batch ${of.id} in ${task.project}, ${of.size} ${of.size === 1 ? 'task' : 'tasks'}` : `Task ${task.id} in ${task.project}`}
           {since && `, ${since}`}
         </div>
+        {chip && <div className="in-batch">{chip}</div>}
         {lead && <div className="lead">{lead}</div>}
         {field}
         {facts}
@@ -267,14 +304,15 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       )}
       {!onPage && (
         <div className="l1">
-          <span className="mono">{task.id}</span>
+          {!whole && <span className="mono">{task.id}</span>}
           <span className="mono">{task.project}</span>
-          <Link className="title" to={page}>
-            {task.title}
+          <Link className="title" to={home}>
+            {whole ? of.name : task.title}
           </Link>
           {batch && <span className="place">{batch.place}</span>}
         </div>
       )}
+      {chip && <div className="in-batch">{chip}</div>}
       <div className="l2">
         <div className="why">{lead}</div>
         {!field && (

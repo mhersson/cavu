@@ -8,12 +8,12 @@ import App from '../App.tsx'
 import { api } from '../api/client.ts'
 import { useLook } from '../theme/theme.ts'
 import type { Look } from '../theme/theme.ts'
-import type { Batch } from '../api/types.ts'
+import type { Batch, Task } from '../api/types.ts'
 import { BATCHES, batch as makeBatch, EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS, type Member } from './fixtures.ts'
 
 const query = new URLSearchParams(window.location.search)
 // empty=1 serves no task that needs a person.
-const rows = query.get('empty') === '1' ? ROWS.filter((r) => !r.needs_you) : ROWS
+const empty = query.get('empty') === '1'
 
 // images=0 serves every task without its images.
 if (query.get('images') === '0') for (const v of Object.values(VIEWS)) v.images = []
@@ -56,6 +56,12 @@ function rebuilt(b: Batch, ids: number[], name = b.name): Batch {
   })
 }
 
+// A task's view says the place its batch gives it now, so a task taken out reads as a plain draft.
+function placed(v: Task): Task {
+  const b = BATCHES.find((x) => x.task_ids.includes(v.id))
+  return { ...v, batch: b ? { id: b.id, name: b.name, position: b.task_ids.indexOf(v.id) + 1, size: b.task_ids.length } : null }
+}
+
 function answer(method: string, url: URL, body: string): Response | undefined {
   const path = url.pathname
   const q = url.searchParams
@@ -72,7 +78,7 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     return query.get('upload') === 'fail' ? json({ error: 'the network connection was lost' }, 502) : undefined
   }
   const acted = path.match(/^\/api\/tasks\/(\d+)\/actions$/)
-  if (method === 'POST' && acted && VIEWS[Number(acted[1])]) return json(VIEWS[Number(acted[1])])
+  if (method === 'POST' && acted && VIEWS[Number(acted[1])]) return json(placed(VIEWS[Number(acted[1])]))
 
   // PATCH /api/tasks/{id}: the view with the sent fields; a dependency takes its row's status, and one with no row is refused.
   const edited = path.match(/^\/api\/tasks\/(\d+)$/)
@@ -83,7 +89,7 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     const none = dependencies?.find((d) => !d.status)
     if (none) return json({ error: `task ${none.id} does not exist` }, 400)
     view.images = view.images.filter((i) => !e.remove_images?.includes(i.id))
-    return json({ ...view, title: e.title ?? view.title, body: e.body ?? view.body, dependencies: dependencies ?? view.dependencies })
+    return json(placed({ ...view, title: e.title ?? view.title, body: e.body ?? view.body, dependencies: (dependencies as Task['dependencies'] | undefined) ?? view.dependencies }))
   }
 
   // A new batch is a draft; an edit or an action sent with an older version is refused as the server refuses it; an action
@@ -117,14 +123,15 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     const p = PROJECTS.find((x) => String(x.id) === project[1] || x.name === project[1])
     return p ? json(p) : json({ error: 'not found' }, 404)
   }
-  // The fixtures' batches hold none of these rows; batch=none leaves out those a batch made here holds.
+  // The plain tasks, then the tasks of the batches as they are now; batch=none leaves the latter out.
   if (path === '/api/tasks') {
     const statuses = q.get('status')?.split(',')
-    const kept = rows.filter(
+    const kept = [...ROWS.filter((r) => !inBatch.has(r.id)), ...BATCHES.flatMap((b) => b.tasks)].filter(
       (r) =>
+        (!empty || !r.needs_you) &&
         (q.get('needs_you') !== 'true' || r.needs_you) &&
         (!q.get('project') || r.project === q.get('project')) &&
-        (q.get('batch') !== 'none' || !inBatch.has(r.id)) &&
+        (q.get('batch') !== 'none' || !r.batch) &&
         (!statuses || statuses.includes(r.status)),
     )
     return json({ tasks: page(kept, q) })
@@ -147,7 +154,7 @@ function answer(method: string, url: URL, body: string): Response | undefined {
       )
       return json({ events: page(events, q) })
     }
-    return VIEWS[id] ? json(VIEWS[id]) : json({ error: 'not found' }, 404)
+    return VIEWS[id] ? json(placed(VIEWS[id])) : json({ error: 'not found' }, 404)
   }
   return json({ error: 'not found' }, 404)
 }

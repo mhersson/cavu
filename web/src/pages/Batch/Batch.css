@@ -13,13 +13,6 @@
   font-weight: 400;
 }
 
-.batch-page .note {
-  margin: 0 0 12px;
-  padding: 4px 0 4px 12px;
-  border-left: 3px solid var(--aqua);
-  color: var(--grey2);
-}
-
 .batch-page .needs {
   margin-bottom: 22px;
 }
@@ -222,4 +215,13 @@
 .batch-page .rename .acts {
   display: flex;
   gap: 8px;
+}
+
+/* A mark's word as the board writes it; a first letter needs a block. */
+.batch-list .st > span {
+  display: inline-block;
+}
+
+.batch-list .st > span::first-letter {
+  text-transform: uppercase;
 }

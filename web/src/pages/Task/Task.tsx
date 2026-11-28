@@ -1,12 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import { api } from '../../api/client.ts'
+import { api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useDrop, useUploads } from '../../api/images.ts'
 import { useStream } from '../../api/stream.ts'
-import type { TaskEvent, Task as TaskView } from '../../api/types.ts'
+import type { Batch, BatchMark, TaskEvent, Task as TaskView } from '../../api/types.ts'
+import { holds, prState } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
+import { ListIcon } from '../../components/icons.tsx'
 import Images, { DropBox } from '../../components/Images.tsx'
 import { Markdown } from '../../components/Markdown.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
@@ -18,6 +20,8 @@ import { useNarrow } from '../../components/useNarrow.ts'
 import './Task.css'
 
 const usd = (n: number) => '$' + n.toFixed(2)
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const either = (ways: string[]) => (ways.length > 1 ? ways.slice(0, -1).join(', ') + ' or ' + ways.at(-1) : ways[0])
 const num = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' k' : String(n))
 
 export default function Task() {
@@ -155,7 +159,8 @@ function Page({ id }: { id: number }) {
   const navigate = useNavigate()
   // The new-task form hands over what it could not do once the task existed: images it could not attach, or the start.
   // Taken once: the history entry would hand it over again on Back, Forward or a reload.
-  const handed = useLocation().state as { images?: string; refused?: string } | null
+  const location = useLocation()
+  const handed = location.state as { images?: string; refused?: string } | null
   useEffect(() => {
     if (handed) navigate('.', { replace: true })
   }, [handed, navigate])
@@ -171,12 +176,33 @@ function Page({ id }: { id: number }) {
   const [events, setEvents] = useState<TaskEvent[]>([])
   const [stretches, setStretches] = useState<ReadonlySet<number>>(() => new Set())
   const asked = useRef(new Set<number>())
+  // A task of a batch reads its batch for the order, the marks and what the pull request holds.
+  const [batch, setBatch] = useState<Batch | null>(null)
+  const batchRead = useRef(0)
+  const [outOf, setOutOf] = useState<TaskView['batch']>(null)
+  // The pencil on a batch's page opens a draft here with Edit open.
+  const editAsked = useRef(new URLSearchParams(location.search).get('edit') === '1')
 
+  const begin = (t: TaskView) => {
+    setRefused('')
+    setEdit({ was: t, title: t.title, body: t.body, depends: t.dependencies.map((d) => d.id).join(', ') })
+  }
+  // Only the newest read is shown: a batch's marks change with no new version.
+  const readBatch = (of: number) => {
+    const n = ++batchRead.current
+    getBatch(of).then((b) => n === batchRead.current && setBatch(b), () => {})
+  }
   const read = () =>
     api<TaskView>('GET', `/tasks/${id}`).then(
       (t) => {
         setTask(t)
         setMissing('')
+        if (t.batch) readBatch(t.batch.id)
+        if (editAsked.current) {
+          editAsked.current = false
+          if (t.status === 'draft') begin(t)
+          navigate('.', { replace: true })
+        }
       },
       (e: Error) => setMissing(e.message), // only shown while there is no task
     )
@@ -202,7 +228,11 @@ function Page({ id }: { id: number }) {
     setEvents((list) => [...new Map([...list, ...more].map((e) => [e.id, e])).values()].sort((a, b) => a.id - b.id))
 
   useStream((ids) => {
-    if (ids && !ids.has(id)) return
+    if (ids && !ids.has(id)) {
+      // Another task of its batch moved on, which changes what the batch's pull request holds and where its tasks stand.
+      if (task?.batch && batch?.task_ids.some((t) => ids.has(t))) readBatch(task.batch.id)
+      return
+    }
     void read()
     // Events never change and ids only rise, so only those after the newest can be new.
     // A failed read is made good by the next burst or reconnect, which reads from the same newest.
@@ -244,6 +274,20 @@ function Page({ id }: { id: number }) {
     setRefused('')
   }
 
+  // One edit of the batch's list without this task, with the version read; then the page is the task as it is.
+  async function takeOut(from: Batch, place: NonNullable<TaskView['batch']>) {
+    setSending(true)
+    setRefused('')
+    try {
+      await editBatch(from, { tasks: from.task_ids.filter((t) => t !== id) })
+      setOutOf(place)
+    } catch (e) {
+      setRefused(e instanceof ApiError && e.status === 409 ? 'The batch changed meanwhile, so the task was not taken out. This is the task as it is now.' : message(e))
+    }
+    await read()
+    setSending(false)
+  }
+
   // The fields keep what was typed while reads go on; what is sent is measured against the task when Edit was pressed.
   async function save(e: Editing) {
     const ids = (e.depends.match(/\d+/g) ?? []).map(Number)
@@ -266,19 +310,53 @@ function Page({ id }: { id: number }) {
   const cancelled = task.status === 'cancelled'
   const restoring = task.restore === 'pending'
   const restoreLabel = restoring ? 'Restoring to draft…' : 'Restore to draft'
-  const taskAction = task.status !== 'done' && (!cancelled || task.restore) && (
+  // A task of a batch starts with it and is cancelled only through it: its batch decides what it may do alone.
+  const place = task.batch
+  const b = place && batch?.id === place.id && batch.task_ids.includes(task.id) ? batch : null
+  const mark: BatchMark = b?.tasks.find((t) => t.id === task.id)?.mark ?? task.status
+  const pos = b ? b.task_ids.indexOf(task.id) + 1 : (place?.position ?? 0)
+  const size = b?.task_ids.length ?? place?.size ?? 0
+  const step = (at: number, label: string) =>
+    b && at >= 1 && at <= size ? <Link className="beside" to={`/tasks/${b.task_ids[at - 1]}`}>{label}</Link> : <span className="beside" />
+  const ways = b ? [b.can.skip && 'skip it', b.can.finish && 'finish the batch here', b.can.cancel && 'cancel the batch'].filter((w) => w !== false) : []
+  let said: ReactNode = null
+  if (place && draft) said = `It has no Start of its own: it starts with ${place.name}, as task ${pos} of ${size}. Taken out of the batch, it is a plain draft again, with a Start of its own.`
+  else if (place && mark === 'verified')
+    said = b?.complete ? `Verified. ${place.name} is complete, and its pull request holds this task.` : `Verified. It rests while ${place.name} runs, and the batch's pull request holds it.`
+  else if (place && mark !== 'done')
+    said = (
+      <>
+        It cannot be cancelled on its own: <Link to={`/batches/${place.id}`}>its batch's page</Link>{' '}
+        {ways.length ? `can ${either(ways)}` : 'has what else can be done'}.
+      </>
+    )
+  const notIn = b && mark !== 'verified' && mark !== 'done' &&
+    (mark === 'running' || mark === 'queued' ? `Task ${pos}'s change joins it once it is verified.` : mark === 'blocked' ? `Task ${pos} is not in it.` : `Task ${pos} is not in it yet.`)
+  const prFacts = b && task.pull_request ? (
+    <PullRequestFacts pr={task.pull_request} state={prState(task.pull_request, b.complete)} holds={holds(b.verified)}>
+      {notIn && <p className="small">{notIn}</p>}
+    </PullRequestFacts>
+  ) : (
+    <PullRequestFacts pr={task.pull_request} />
+  )
+  const wait = !task.needs_you && task.waiting && (
+    <>
+      {task.waiting}
+      {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
+    </>
+  )
+  const takeOutButton = place && draft && b?.can.edit && (
+    <button className="btn" disabled={sending} onClick={() => void takeOut(b, place)}>
+      Take out of the batch
+    </button>
+  )
+  const taskAction = !place && task.status !== 'done' && (!cancelled || task.restore) && (
     <button className="btn danger" disabled={sending || restoring} onClick={() => cancelled ? void act('restore') : setAsking(true)}>
       {cancelled ? restoreLabel : 'Cancel task'}
     </button>
   )
   const editButton = (
-    <button
-      className="btn"
-      onClick={() => {
-        setRefused('')
-        setEdit({ was: task, title: task.title, body: task.body, depends: task.dependencies.map((d) => d.id).join(', ') })
-      }}
-    >
+    <button className="btn" onClick={() => begin(task)}>
       Edit
     </button>
   )
@@ -329,10 +407,11 @@ function Page({ id }: { id: number }) {
         </div>
       ) : (
         <PageHead title={task.title}>
-          {!narrow && taskAction && (
+          {!narrow && (draft || taskAction) && (
             <>
               {draft && editButton}
-              {draft && startButton}
+              {draft && !place && startButton}
+              {takeOutButton}
               {taskAction}
             </>
           )}
@@ -340,7 +419,7 @@ function Page({ id }: { id: number }) {
       )}
       {refused && <p role="alert" className="refused">{refused}</p>}
       <div className="task-meta">
-        <StatusMark status={task.status} />
+        <StatusMark status={mark} />
         {!narrow && (
           <span>
             filed over {task.requester} at {clock(task.created_at)}
@@ -349,6 +428,23 @@ function Page({ id }: { id: number }) {
         <span>{task.turns} turns</span>
         <span>{cost}</span>
       </div>
+      {outOf && !place && (
+        <p role="status" className="note">
+          It is out of {outOf.name} and a plain draft again. <Link to={`/batches/${outOf.id}`}>Add it back</Link> from the batch's page.
+        </p>
+      )}
+      {place && (
+        <nav className="batch-bar" aria-label="Its batch">
+          {step(pos - 1, `‹ Task ${pos - 1}`)}
+          <Link className="here" to={`/batches/${place.id}`}>
+            <ListIcon />
+            <span>
+              Task {pos} of {size} in {place.name}
+            </span>
+          </Link>
+          {step(pos + 1, `Task ${pos + 1} ›`)}
+        </nav>
+      )}
       {edit ? (
         <div className="task-edit">
           <div className="field">
@@ -363,30 +459,34 @@ function Page({ id }: { id: number }) {
               }}
             />
           </div>
-          <Field label="Depends on">
-            <input placeholder="Task numbers, such as 42" value={edit.depends} onChange={(e) => set('depends', e.target.value)} />
-          </Field>
+          {!place && (
+            <Field label="Depends on">
+              <input placeholder="Task numbers, such as 42" value={edit.depends} onChange={(e) => set('depends', e.target.value)} />
+            </Field>
+          )}
         </div>
       ) : (
         task.body && <Body text={task.body} folds={!draft} />
       )}
       <Images task={task} up={up} onTask={setTask} />
-      <NeedsBox task={task} onTask={(t) => setTask(t)} onPage />
-      {!task.needs_you && task.waiting && (
+      {/* A verified task of a batch is never reviewed or taken on its own: the batch's pull request is. */}
+      {(!place || (task.needs !== 'review' && task.needs !== 'take')) && <NeedsBox task={task} onTask={(t) => setTask(t)} onPage />}
+      {(wait || said) && (
         <p className="waitline">
-          {task.waiting}
-          {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
+          {wait}
+          {wait && said && ' '}
+          {said}
         </p>
       )}
       {narrow ? (
         <>
-          {fold('Pull request', task.pull_request, <PullRequestFacts pr={task.pull_request} />)}
+          {fold('Pull request', task.pull_request, prFacts)}
           {fold('Change', task.change, <ChangeFacts change={task.change} />)}
           {fold('Review', task.review, <ReviewFacts review={task.review} />)}
           {fold('Cost and use', true, <Cost task={task} />)}
           <h2 className="sec">What happened</h2>
           {timeline}
-          {(edit || taskAction) && (
+          {(edit || draft || taskAction) && (
             <div className="foot-acts">
               {edit ? (
                 <>
@@ -395,8 +495,9 @@ function Page({ id }: { id: number }) {
                 </>
               ) : (
                 <>
-                  {draft && startButton}
+                  {draft && !place && startButton}
                   {draft && editButton}
+                  {takeOutButton}
                   {taskAction}
                 </>
               )}
@@ -410,7 +511,7 @@ function Page({ id }: { id: number }) {
             {timeline}
           </div>
           <aside className="rail">
-            <PullRequestFacts pr={task.pull_request} />
+            {prFacts}
             <ChangeFacts change={task.change} />
             <ReviewFacts review={task.review} />
             <Cost task={task} />
