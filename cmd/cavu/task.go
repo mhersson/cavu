@@ -79,6 +79,12 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 // onTask parses the task id, opens the app and calls do with it.
 func onTask(ctx context.Context, f verbFlags, args []string, do func(a *app, id int64) error) error {
+	return onID(ctx, "task", f, args, do)
+}
+
+// onID parses the id of a task or a batch, as noun says, opens the app and
+// calls do with it.
+func onID(ctx context.Context, noun string, f verbFlags, args []string, do func(a *app, id int64) error) error {
 	argv, err := f.parse(args, 1)
 	if err != nil {
 		return err
@@ -86,7 +92,7 @@ func onTask(ctx context.Context, f verbFlags, args []string, do func(a *app, id 
 
 	id, err := strconv.ParseInt(argv[0], 10, 64)
 	if err != nil {
-		return fmt.Errorf("task id %q: want a number", argv[0])
+		return fmt.Errorf("%s id %q: want a number", noun, argv[0])
 	}
 
 	a, err := f.open(ctx)
@@ -324,12 +330,7 @@ func printView(w io.Writer, v engine.View) {
 	}
 
 	if pr := v.PullRequest; pr != nil {
-		state := pr.State
-		if pr.Ready {
-			state += ", ready for your review"
-		}
-
-		fmt.Fprintf(w, "pr:      %s (%s)\nchecks:  %s\n", pr.URL, state, engine.ChecksText(pr.Checks, pr.Failed))
+		printPullRequest(w, pr)
 	}
 
 	if r := v.Review; r != nil {
@@ -407,16 +408,30 @@ func printView(w io.Writer, v engine.View) {
 		fmt.Fprintf(w, "usage:   %s %s input=%d output=%d cache_read=%d cache_write=%d\n", u.Source, u.Model, u.Input, u.Output, u.CacheRead, u.CacheWrite)
 	}
 
-	// An estimate from list prices, not a bill, that leaves out the sessions without a cost.
-	fmt.Fprintf(w, "cost (estimate): $%.4f", v.CostEstimateUSD)
+	printCost(w, v.CostEstimateUSD, v.CostMissingSessions)
+}
 
-	if n := v.CostMissingSessions; n > 0 {
+func printPullRequest(w io.Writer, pr *engine.PullRequest) {
+	state := pr.State
+	if pr.Ready {
+		state += ", ready for your review"
+	}
+
+	fmt.Fprintf(w, "pr:      %s (%s)\nchecks:  %s\n", pr.URL, state, engine.ChecksText(pr.Checks, pr.Failed))
+}
+
+// printCost prints an estimate from list prices, not a bill, that leaves out
+// the sessions without a cost.
+func printCost(w io.Writer, usd float64, missing int) {
+	fmt.Fprintf(w, "cost (estimate): $%.4f", usd)
+
+	if missing > 0 {
 		noun := "sessions"
-		if n == 1 {
+		if missing == 1 {
 			noun = "session"
 		}
 
-		fmt.Fprintf(w, ", leaving out %d %s that ended without one", n, noun)
+		fmt.Fprintf(w, ", leaving out %d %s that ended without one", missing, noun)
 	}
 
 	fmt.Fprintln(w)
