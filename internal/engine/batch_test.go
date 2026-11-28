@@ -3002,6 +3002,9 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	s := h.schedule(nil)
 	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 })
 
+	// A failed write of the text left on the first, which the later texts cover.
+	h.addTo(b.Tasks[0], now, engine.Stopped, engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry})
+
 	h.endPR(s, engine.PRMerged)
 	h.eventually(func() bool { return h.ended(b.ID) })
 	h.eventually(func() bool { return !engine.Reduce(h.recorded(b.Tasks[2])).Home }, "the newest's home goes")
@@ -3010,6 +3013,7 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	for i, id := range b.Tasks {
 		assert.Len(t, h.enginesOf(id, engine.Merged), 1, "task %d", i+1)
 		assert.Equal(t, engine.StatusDone, h.statusOf(id), "task %d", i+1)
+		assert.Nil(t, engine.Reduce(h.recorded(id)).OpenStop, "task %d: a done task has nothing left to retry", i+1)
 	}
 
 	v := h.batchView(b.ID, nil)
@@ -3017,6 +3021,41 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusDone)}, v.Marks)
 	assert.Equal(t, b.Tasks, h.readBatch(b.ID).Tasks, "every task stays in it")
 	assert.False(t, v.NeedsYou)
+	assert.Empty(t, s.errs())
+}
+
+// A merge while a fix run of the newest verified task works drops the fix
+// run's push, and the settle makes the task done and ends the run.
+func TestMergeDuringAFixRun(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(2)
+	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
+	g := h.gate()
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[1])) == 1 })
+
+	g.holdOn("work")
+	h.runner.forge.set(func(o *engine.Observation) { o.Checks, o.Failed = engine.ChecksFailed, []string{"test"} })
+	h.clock.Advance(2 * time.Minute)
+	s.Nudge()
+	h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[1]}) })
+
+	h.runner.forge.set(func(o *engine.Observation) { o.State = engine.PRMerged })
+	g.free("work")
+	h.eventually(func() bool {
+		_, open, err := h.store.OpenRun(context.Background(), b.Tasks[1])
+
+		return err == nil && !open && h.ended(b.ID) && h.statusOf(b.Tasks[1]) == engine.StatusDone
+	}, "the fix run ended")
+	s.passes(t, 3)
+
+	assert.Len(t, h.runner.callsOf("publish"), 2, "the fix run's push is dropped")
+
+	for _, id := range b.Tasks {
+		assert.Len(t, h.enginesOf(id, engine.Merged), 1)
+	}
+
 	assert.Empty(t, s.errs())
 }
 
