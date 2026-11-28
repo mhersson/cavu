@@ -108,6 +108,7 @@ func TestEventText(t *testing.T) {
 		{engine.HomeRemoved, engine.HomeRemovedPayload{Why: "The task can run no more."}, nil},
 		{engine.BatchJoined, engine.BatchJoinedPayload{Name: "Tab bar"}, []string{"Tab bar"}},
 		{engine.BatchLeft, engine.BatchLeftPayload{Name: "Tab bar"}, []string{"Tab bar"}},
+		{engine.BatchFinished, engine.BatchFinishedPayload{Name: "Tab bar"}, []string{"Tab bar"}},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: "initial"}, nil},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: "retry"}, nil},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: engine.ReasonCIFix, Head: head}, []string{short}},
@@ -138,7 +139,7 @@ func TestEveryEventTypeHasASentence(t *testing.T) {
 		engine.SessionEnded, engine.SessionCut, engine.VerifyStarted, engine.VerifyEnded, engine.ReviewStarted, engine.ReviewEnded,
 		engine.ExportStarted, engine.Exported, engine.PublishStarted, engine.Published, engine.PRObserved, engine.ReadyStarted, engine.PRReady,
 		engine.ReplyStarted, engine.Replied, engine.Merged, engine.Stopped, engine.RunEnded, engine.HomeRemoved, engine.BatchJoined, engine.BatchLeft,
-		engine.DescribeStarted, engine.Described,
+		engine.DescribeStarted, engine.Described, engine.BatchFinished,
 	}
 
 	for _, typ := range types {

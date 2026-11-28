@@ -51,7 +51,7 @@ type Facts struct {
 	Section                    string                // a task of a batch's own part of the batch's text, from its newest publish
 	Described                  DescribedPayload      // what the newest text CAVU wrote on its batch's pull request from this task covers
 	MergedHead                 string                // the head a look that saw the pull request merged showed
-	Cancel                     HumanCancelledPayload // the engine's cancel for a batch: its batch and why; empty for a person's
+	Cancel                     HumanCancelledPayload // a cancel through a batch, the engine's or a person's: its batch and why; empty for a cancel of the task alone
 
 	inBatch bool // the task joined a batch it has not left
 
@@ -210,6 +210,9 @@ func (f *Facts) apply(e store.Event) {
 		f.Home = false
 	case BatchJoined, BatchLeft:
 		f.inBatch = e.Type == BatchJoined
+	case BatchFinished:
+		// The batch is complete from here: the watch starts again, as at a person's action.
+		f.clearStop(e)
 	case PrepareStarted:
 		f.claimed()
 

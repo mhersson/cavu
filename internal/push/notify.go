@@ -96,6 +96,11 @@ func (n *Notifier) send(ctx context.Context, r engine.Row, subs []store.PushSubs
 	m := Message{Title: titles[r.Needs] + " · " + r.Project, Body: bodyOf(r), URL: "/tasks/" + id, Tag: "task-" + id}
 	kept := subs[:0]
 
+	// The ready pull request of a complete batch is the batch's.
+	if r.Batch != nil && r.Needs == engine.NeedsReview {
+		m.URL = "/batches/" + strconv.FormatInt(r.Batch.ID, 10)
+	}
+
 	for _, sub := range subs {
 		if n.Focus.Looking(sub.ID) {
 			kept = append(kept, sub)

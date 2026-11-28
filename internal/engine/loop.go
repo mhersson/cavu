@@ -623,8 +623,13 @@ func (p *pass) unconfigured(ctx context.Context, v view, a Action, run *store.Ru
 	}
 
 	if full, ok := errors.AsType[imagesFull](cause); ok {
+		way := "Cancel the task"
+		if v.Batch != nil {
+			way = "Skip the task in its batch, or finish or cancel the batch"
+		}
+
 		sp = StoppedPayload{Reason: StopImages, Action: ClearRetry, Explanation: "The task's images " + full.hold() +
-			". Cancel the task, restore it to a draft, remove images and start it again."}
+			". " + way + ", then restore it to a draft, remove images and start it again."}
 	}
 
 	if a.NewRun {

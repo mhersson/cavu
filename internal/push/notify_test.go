@@ -149,6 +149,7 @@ func TestNotifierNamesTheBatch(t *testing.T) {
 	assert.Contains(t, got[1].Body, "Tab bar")
 	assert.NotContains(t, got[1].Body, "Task 22", "the batch's, not its newest task's")
 	assert.Equal(t, "/tasks/21", got[0].URL)
+	assert.Equal(t, "/batches/3", got[1].URL, "the batch's page")
 	assert.Empty(t, b.errs)
 }
 
