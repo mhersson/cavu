@@ -75,7 +75,10 @@ const (
 	KindReply   ActionKind = "reply"
 	KindWait    ActionKind = "wait"
 	KindStop    ActionKind = "stop"
-	KindStart   ActionKind = "start" // a batch's: start its current task
+	KindStart   ActionKind = "start"  // a batch's: start its current task
+	KindSettle  ActionKind = "settle" // a batch's: end it at its pull request's merge or close
+
+	KindDescribe ActionKind = "describe" // write the text of the batch's pull request
 )
 
 // Stop reasons.
@@ -183,21 +186,25 @@ func Decide(s Snapshot) Action {
 
 // BatchAction is a started batch's one next step.
 type BatchAction struct {
-	Kind ActionKind // KindStart or KindNone
+	Kind ActionKind // KindStart, KindSettle or KindNone
 	Task int64      // start: the task to start
 	Why  string
 }
 
 // DecideBatch returns the next action of a batch from its row and its tasks'
-// facts alone: the start of its current task while that is still a draft.
+// facts alone: its settle once any task's facts show its pull request merged
+// or closed, until the batch has ended, else the start of its current task
+// while that is still a draft.
 func DecideBatch(b BatchFact) BatchAction {
 	st := b.State
 
 	switch {
 	case b.StartedAt == nil || b.EndedAt != nil:
 		return BatchAction{Kind: KindNone, Why: "The batch is not running."}
+	case st.Status == StatusDone:
+		return BatchAction{Kind: KindSettle, Why: "The batch's pull request was merged."}
 	case st.over():
-		return BatchAction{Kind: KindNone, Why: "The batch's pull request was merged or closed."}
+		return BatchAction{Kind: KindSettle, Why: "The batch's pull request was closed without a merge."}
 	case st.Complete:
 		return BatchAction{Kind: KindNone, Why: "The batch is complete."}
 	case b.Facts[st.Current].Started:
@@ -215,7 +222,7 @@ func decide(s Snapshot) Action {
 	}
 
 	if f.Cancelled && !f.stoppedFor(StopCancelled) {
-		return halt(StopCancelled, ClearNone, "The task was cancelled.", cancelled(f.PR))
+		return halt(StopCancelled, ClearNone, "The task was cancelled.", cancelled(f))
 	}
 
 	// A fix run may be open when the merge is seen; it ends, whatever it did.
@@ -231,15 +238,6 @@ func decide(s Snapshot) Action {
 
 	if f.Merged {
 		return Action{Kind: KindNone, Why: "The change was merged."}
-	}
-
-	// A verified task of a batch rests: it takes no look and no slot.
-	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
-		if b.needlessHome(b.Position - 1) {
-			return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}
-		}
-
-		return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}
 	}
 
 	if f.stoppedFor(StopUsageLimit) && s.Now.Before(f.OpenStop.ResetsAt) {
@@ -285,6 +283,15 @@ func decide(s Snapshot) Action {
 		f.OpenStop, f.Review.Halt = nil, nil
 	}
 
+	// A verified task of a batch rests, but the watcher of a complete batch, which
+	// the rules below watch; after the retries of a fault, so a failed write of
+	// the batch's text is retried as any runner fault is.
+	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
+		if a, ok := rest(f, b); ok {
+			return a
+		}
+	}
+
 	// A cancelled task is over: its pull request, open or closed, is not watched.
 	if f.OpenStop != nil && f.PR != nil && !f.Cancelled {
 		return Action{Kind: KindWatch, Why: "The task is stopped until a person acts; its pull request is watched for a merge or a close."}
@@ -296,13 +303,14 @@ func decide(s Snapshot) Action {
 
 	// Before the publish: the open run's export cannot descend from a head a retry
 	// takes back. A retry that gives the branch back takes the next look's head.
-	if pr := f.PR; pr != nil && pr.Seen != nil && !pr.TakeBack && !slices.Contains(pr.Heads, pr.Seen.Head) {
+	if pr := f.PR; pr != nil && foreign(s, pr) {
 		return halt(StopTakenOver, ClearRetry, "The task's branch holds a commit CAVU did not push.", takenOver(pr, f.RunOpen))
 	}
 
-	// The look before the push found the batch's pull request merged or closed,
-	// so the change is not in it and the task is not verified.
-	if b := s.Batch; b != nil && f.Exported && f.RunOpen && f.PR == nil && b.State.over() {
+	// The batch's pull request was merged or closed before this export was pushed
+	// to it, so the change is not in it and the batch's settle decides; an
+	// export that was pushed ends its run.
+	if b := s.Batch; b != nil && f.Exported && f.RunOpen && b.State.over() && (f.PR == nil || f.PR.Head != f.Export.HeadCommit) {
 		return Action{Kind: KindWait, Why: "The batch's pull request was merged or closed before this task's change was pushed to it."}
 	}
 
@@ -477,6 +485,55 @@ func decide(s Snapshot) Action {
 		"The task reached a state CAVU has no rule for.")
 }
 
+// rest decides for a verified task of a batch with no run open, which takes
+// no slot: a home no session of it needs goes. The newest, the watcher,
+// writes the batch's text when it is due, before any other step on the
+// batch's pull request, and until the batch is complete watches that pull
+// request for a merge or a close only, as under a stop; the others take no
+// look. ok is false for the watcher of a complete batch once its text is
+// written: a task's whole watch decides for it.
+func rest(f Facts, b *BatchFact) (a Action, ok bool) {
+	i := b.Position - 1
+	watcher := i == b.State.Watcher && !b.State.over()
+
+	switch {
+	case b.needlessHome(i):
+		return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}, true
+	case f.OpenStop != nil && watcher:
+		return Action{Kind: KindWatch, Why: "The task is stopped until a person acts; its batch's pull request is watched for a merge or a close."}, true
+	case f.OpenStop != nil:
+		return Action{Kind: KindNone, Why: "The task is stopped until a person acts."}, true
+	case watcher && b.State.textDue():
+		return Action{Kind: KindDescribe, Why: "The text of the batch's pull request does not yet say what the pull request holds."}, true
+	case watcher && b.State.Complete:
+		return Action{}, false
+	case watcher:
+		return Action{Kind: KindWatch, Why: "Until the batch is complete its pull request is watched for a merge or a close only."}, true
+	}
+
+	return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}, true
+}
+
+// foreign reports a newest look at the pull request that shows a head CAVU did
+// not push. A task of a batch judges it on every head the batch's tasks pushed
+// and the open run's export, and only on a look taken since its clock last
+// started: a look recorded while it rested, before a push or a person's
+// action it now acts on, is no takeover.
+func foreign(s Snapshot, pr *PRFact) bool {
+	if pr.Seen == nil || pr.TakeBack {
+		return false
+	}
+
+	b, head := s.Batch, pr.Seen.Head
+	if b == nil {
+		return !slices.Contains(pr.Heads, head)
+	}
+
+	exported := s.Facts.RunOpen && s.Facts.Exported && head == s.Facts.Export.HeadCommit
+
+	return pr.Looked && !exported && !slices.Contains(b.State.Heads, head)
+}
+
 // newRun opens a run. With a pull request only a person's retry after a fix
 // run's failed prepare comes here: the run starts again as it was, and a
 // comments run is given the requests that came since too.
@@ -603,10 +660,14 @@ func unanswered(pr *PRFact) []string {
 	return ids
 }
 
-// cancelled explains a cancel: a person's, which leaves the pull request
-// open, or the pull request's close.
-func cancelled(pr *PRFact) string {
+// cancelled explains a cancel: the engine's at its batch's merge or close; a
+// person's, which leaves the pull request open; or the pull request's close.
+func cancelled(f Facts) string {
+	pr := f.PR
+
 	switch {
+	case f.Cancel.Batch != "":
+		return line(fmt.Sprintf("The batch %q cancelled the task: %s", f.Cancel.Batch, f.Cancel.Why))
 	case pr == nil:
 		return "The task was cancelled."
 	case pr.Seen != nil && pr.Seen.State == PRClosed:

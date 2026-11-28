@@ -36,18 +36,22 @@ type Facts struct {
 	CostMissing                int             // sessions and reviews of the whole task that ended without a cost
 	LastHumanEventID           int64           // the newest human action's event; the task's spend counts the usage after it
 	Review                     ReviewFact
-	Role                       string    // of the task's session, strong after a fresh fix session; "" means work
-	Answers                    []string  // every answer a person gave on the task
-	Assumptions                []string  // of the open run's sessions
-	PR                         *PRFact   // the task's pull request, nil before its first publish
-	RunReason                  string    // of the newest run, kept past its end so a retry after its failed prepare starts its like
-	RunRequests                []string  // of the newest run, kept past its end: the ids of the requests a comments run was given
-	RunHead                    string    // of the open run: the pull request's head a fix run starts from
-	VerifyCommand              string    // of the newest verify_ended in the open run
-	RunEndedAt                 time.Time // of the newest run_ended
-	Verified                   bool      // a run ended after it published its export; kept until a restore
-	BatchRun                   bool      // a run started while the task was in a batch, whose base commit it set up at
-	StartCommit                string    // what the task's first run recorded as its start commit, which every later run keeps
+	Role                       string                // of the task's session, strong after a fresh fix session; "" means work
+	Answers                    []string              // every answer a person gave on the task
+	Assumptions                []string              // of the open run's sessions
+	PR                         *PRFact               // the task's pull request, nil before its first publish
+	RunReason                  string                // of the newest run, kept past its end so a retry after its failed prepare starts its like
+	RunRequests                []string              // of the newest run, kept past its end: the ids of the requests a comments run was given
+	RunHead                    string                // of the open run: the pull request's head a fix run starts from
+	VerifyCommand              string                // of the newest verify_ended in the open run
+	RunEndedAt                 time.Time             // of the newest run_ended
+	Verified                   bool                  // a run ended after it published its export; kept until a restore
+	BatchRun                   bool                  // a run started while the task was in a batch, whose base commit it set up at
+	StartCommit                string                // what the task's first run recorded as its start commit, which every later run keeps
+	Section                    string                // a task of a batch's own part of the batch's text, from its newest publish
+	Described                  DescribedPayload      // what the newest text CAVU wrote on its batch's pull request from this task covers
+	MergedHead                 string                // the head a look that saw the pull request merged showed
+	Cancel                     HumanCancelledPayload // the engine's cancel for a batch: its batch and why; empty for a person's
 
 	inBatch bool // the task joined a batch it has not left
 
@@ -169,7 +173,7 @@ func (f *Facts) apply(e store.Event) {
 			f.humanAction(e)
 		}
 	case HumanCancelled:
-		f.Cancelled = true
+		f.Cancelled, f.Cancel = true, decode[HumanCancelledPayload](e.Payload)
 		f.humanAction(e)
 	case HumanRestored:
 		f.RestorePending, f.LastHumanEventID = true, e.ID
@@ -262,10 +266,12 @@ func (f *Facts) apply(e store.Event) {
 		if f.RunOpen {
 			f.reviewEnded(p)
 		}
-	case ExportStarted, PublishStarted, ReadyStarted, ReplyStarted:
+	case ExportStarted, PublishStarted, ReadyStarted, ReplyStarted, DescribeStarted:
 		f.claimed()
 	case Replied:
 		f.Replied = true
+	case Described:
+		f.Described = decode[DescribedPayload](e.Payload)
 	case Exported:
 		f.Exported, f.Export = true, decode[ExportedPayload](e.Payload)
 	case Published:
@@ -277,7 +283,7 @@ func (f *Facts) apply(e store.Event) {
 			f.PR.MarkedReady, f.PR.Since, f.PR.Looked = true, e.At, false
 		}
 	case Merged:
-		f.Merged = true
+		f.Merged, f.OpenStop = true, nil
 	case Stopped:
 		p := decode[StoppedPayload](e.Payload)
 		f.OpenStop = &StopFact{Reason: p.Reason, Explanation: p.Explanation, Action: p.Action, ResetsAt: p.ResetsAt, At: e.At, Fault: p.Fault}
@@ -388,16 +394,21 @@ func (f *Facts) published(p PublishedPayload, at time.Time) {
 	pr.Number, pr.URL, pr.NodeID, pr.Branch, pr.Head = p.Number, p.URL, p.NodeID, p.Branch, p.Head
 	pr.Heads, pr.Since, pr.Export, pr.Seen = append(pr.Heads, p.Head), at, f.Export, nil
 	pr.Looked, pr.TakeBack = false, false
-	f.PR = pr
+	f.PR, f.Section = pr, p.Section
 }
 
 // observed records what the forge showed of the pull request, and gives CAVU
 // the head it shows when a retry owes that and the head is not one of CAVU's.
-// A merge closes the open stop: a done task has nothing left to retry.
+// A merge closes the open stop: a done task has nothing left to retry. A task
+// of a batch is made done by the batch's settle only, which knows whether the
+// merge held its change.
 func (f *Facts) observed(o Observation, at time.Time) {
 	switch o.State {
 	case PRMerged:
-		f.Merged, f.OpenStop = true, nil
+		f.MergedHead = o.Head
+		if !f.inBatch {
+			f.Merged, f.OpenStop = true, nil
+		}
 	case PRClosed:
 		f.Cancelled = true
 	}

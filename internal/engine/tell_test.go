@@ -42,6 +42,11 @@ func TestEventText(t *testing.T) {
 		{engine.HumanAnswered, engine.HumanAnsweredPayload{Text: "Use API version 2."}, []string{"Use API version 2."}},
 		{engine.HumanRetried, struct{}{}, nil},
 		{engine.HumanCancelled, struct{}{}, nil},
+		{
+			engine.HumanCancelled,
+			engine.HumanCancelledPayload{Batch: "Tab bar", Why: "Pull request https://github.com/acme/web/pull/7 was closed without a merge."},
+			[]string{"Tab bar", "https://github.com/acme/web/pull/7"},
+		},
 		{engine.HumanRestored, struct{}{}, nil},
 		{engine.PrepareStarted, engine.PrepareStartedPayload{Why: "The task has no home yet."}, []string{"The task has no home yet."}},
 		{
@@ -53,6 +58,7 @@ func TestEventText(t *testing.T) {
 		{engine.ExportStarted, engine.ExportStartedPayload{Why: "The review passed."}, []string{"The review passed."}},
 		{engine.Exported, engine.ExportedPayload{HeadCommit: head, FilesChanged: 14}, []string{short, "14"}},
 		{engine.Merged, struct{}{}, nil},
+		{engine.Merged, engine.MergedPayload{Batch: "Tab bar"}, []string{"Tab bar"}},
 		{engine.RunEnded, engine.RunEndedPayload{Outcome: engine.StopQuestion, Why: "An answer is needed."}, []string{engine.StopQuestion, "An answer is needed."}},
 		{engine.RunEnded, engine.RunEndedPayload{Outcome: "exported"}, []string{"exported"}},
 		{
@@ -96,6 +102,9 @@ func TestEventText(t *testing.T) {
 		{engine.PRReady, struct{}{}, nil},
 		{engine.ReplyStarted, engine.ReplyStartedPayload{Why: "The follow-up run is over."}, []string{"The follow-up run is over."}},
 		{engine.Replied, struct{}{}, nil},
+		{engine.DescribeStarted, engine.DescribeStartedPayload{Why: "The text leaves out a task."}, []string{"The text leaves out a task."}},
+		{engine.Described, engine.DescribedPayload{Tasks: 3}, []string{"3"}},
+		{engine.Described, engine.DescribedPayload{Tasks: 4, Complete: true}, []string{"4"}},
 		{engine.HomeRemoved, engine.HomeRemovedPayload{Why: "The task can run no more."}, nil},
 		{engine.BatchJoined, engine.BatchJoinedPayload{Name: "Tab bar"}, []string{"Tab bar"}},
 		{engine.BatchLeft, engine.BatchLeftPayload{Name: "Tab bar"}, []string{"Tab bar"}},
@@ -129,6 +138,7 @@ func TestEveryEventTypeHasASentence(t *testing.T) {
 		engine.SessionEnded, engine.SessionCut, engine.VerifyStarted, engine.VerifyEnded, engine.ReviewStarted, engine.ReviewEnded,
 		engine.ExportStarted, engine.Exported, engine.PublishStarted, engine.Published, engine.PRObserved, engine.ReadyStarted, engine.PRReady,
 		engine.ReplyStarted, engine.Replied, engine.Merged, engine.Stopped, engine.RunEnded, engine.HomeRemoved, engine.BatchJoined, engine.BatchLeft,
+		engine.DescribeStarted, engine.Described,
 	}
 
 	for _, typ := range types {
