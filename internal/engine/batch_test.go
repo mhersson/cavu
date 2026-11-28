@@ -1045,7 +1045,7 @@ func TestBatchView(t *testing.T) {
 			ID: b.ID, Project: "web", Name: "Tab bar", Status: engine.StatusBlocked, Version: b.Version, Size: 3, Verified: 1,
 			Marks:    []engine.BatchMark{engine.MarkVerified, engine.BatchMark(engine.StatusBlocked), engine.MarkWaiting},
 			NeedsYou: true, Needs: engine.ClearAnswer, NeedsYouSince: new(now.Add(2 * time.Minute)), NeedsTask: new(b.Tasks[1]), NeedsPosition: new(2),
-			StopReason: engine.StopQuestion, CreatedAt: b.CreatedAt.UTC(), StartedAt: new(now),
+			StopReason: engine.StopQuestion, TaskIDs: b.Tasks, CreatedAt: b.CreatedAt.UTC(), StartedAt: new(now),
 		}, v.BatchRow)
 		assert.False(t, v.Complete)
 		assert.Equal(t, &engine.PullRequest{
@@ -1204,7 +1204,7 @@ func TestBatchViewJSON(t *testing.T) {
 
 	row := []string{
 		"id", "project", "name", "status", "version", "size", "verified", "marks", "needs_you", "needs", "needs_you_since",
-		"needs_task", "needs_position", "stop_reason", "waiting", "pull_request_ready", "created_at", "started_at",
+		"needs_task", "needs_position", "stop_reason", "task_ids", "waiting", "pull_request_ready", "created_at", "started_at",
 	}
 	taskRow := []string{
 		"id", "project", "title", "status", "needs_you", "needs", "needs_you_since", "stop_reason", "waiting", "waiting_until",
@@ -1228,6 +1228,7 @@ func TestBatchViewJSON(t *testing.T) {
 		var fields map[string]any
 		require.NoError(t, json.Unmarshal(raw, &fields))
 		assert.Equal(t, []any{}, fields["marks"])
+		assert.Equal(t, []any{}, fields["task_ids"])
 		assert.Equal(t, []any{}, fields["tasks"])
 	})
 }

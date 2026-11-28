@@ -532,6 +532,7 @@ type BatchRow struct {
 	NeedsTask        *int64      `json:"needs_task"`     // the task the need is on
 	NeedsPosition    *int        `json:"needs_position"` // that task's place, from 1
 	StopReason       string      `json:"stop_reason"`    // of that task's open stop
+	TaskIDs          []int64     `json:"task_ids"`       // in order
 	Waiting          string      `json:"waiting"`
 	PullRequestReady bool        `json:"pull_request_ready"`
 	CreatedAt        time.Time   `json:"created_at"`
@@ -704,7 +705,7 @@ func (l *Loop) batchRow(ctx context.Context, b store.Batch, project string, wait
 
 	r := BatchRow{
 		ID: b.ID, Project: project, Name: b.Name, Status: st.Status, Version: b.Version, Size: len(b.Tasks),
-		Marks: make([]BatchMark, len(b.Tasks)), CreatedAt: b.CreatedAt.UTC(),
+		Marks: make([]BatchMark, len(b.Tasks)), TaskIDs: append([]int64{}, b.Tasks...), CreatedAt: b.CreatedAt.UTC(),
 	}
 
 	if b.StartedAt != nil {
