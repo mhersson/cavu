@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,6 +294,7 @@ func TestBatchAddStart(t *testing.T) {
 			return l.StartBatch(ctx, taskID(t, draft), storedBatch(t, dir, draft).Version)
 		})
 		cavuIn(t, dir, "batch", "delete", draft)
+		before := storedEvents(t, dir, task)
 
 		code, stdout, stderr := runCavu("batch", "add", "web", "--name", "Draft", "--tasks", task, "--start", "--data-dir", dir)
 
@@ -301,6 +303,7 @@ func TestBatchAddStart(t *testing.T) {
 		assert.Equal(t, want, stderr)
 		assert.Empty(t, storedBatches(t, dir), "a refused start makes no batch")
 		assert.Zero(t, placeOf(t, dir, task).BatchID)
+		assert.Equal(t, before, storedEvents(t, dir, task), "nor records anything on its tasks")
 	})
 }
 
@@ -404,6 +407,184 @@ func TestBatchDelete(t *testing.T) {
 	assert.Len(t, storedBatches(t, dir), 1, "the started batch stays")
 }
 
+// spreadUnderWay is underWay's batch, with tasks before it so that no task's
+// id is a count a verb's line holds.
+func spreadUnderWay(t *testing.T, dir string) (id string, tasks []string, url string) {
+	t.Helper()
+
+	for range 4 {
+		addTask(t, dir, "Elsewhere")
+	}
+
+	return underWay(t, dir)
+}
+
+func statusOf(t *testing.T, dir, id string) engine.Status {
+	t.Helper()
+
+	return engine.StatusOf(engine.Reduce(storedEvents(t, dir, id)))
+}
+
+func TestBatchSkip(t *testing.T) {
+	dir := webData(t)
+	id, tasks, _ := spreadUnderWay(t, dir)
+
+	out := cavuIn(t, dir, "batch", "skip", id)
+
+	assert.Equal(t, ids(t, tasks[0], tasks[2]), storedBatch(t, dir, id).Tasks, "the stopped task is out")
+	assert.Equal(t, engine.StatusCancelled, statusOf(t, dir, tasks[1]))
+	assert.Zero(t, placeOf(t, dir, tasks[1]).BatchID)
+	assert.True(t, names(out, tasks[1]), "the verb names the task it skipped: %s", out)
+	assert.False(t, names(out, tasks[0]) || names(out, tasks[2]), "and no task it left as it was: %s", out)
+
+	want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, _ *store.Store) error {
+		return l.SkipBatchTask(ctx, taskID(t, id), storedBatch(t, dir, id).Version)
+	})
+
+	code, stdout, stderr := runCavu("batch", "skip", id, "--data-dir", dir)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Equal(t, want, stderr, "the next task does not wait for a person")
+}
+
+func TestBatchFinish(t *testing.T) {
+	dir := webData(t)
+	id, tasks, _ := spreadUnderWay(t, dir)
+
+	out := cavuIn(t, dir, "batch", "finish", id)
+
+	b := storedBatch(t, dir, id)
+	assert.Equal(t, ids(t, tasks[0]), b.Tasks, "the batch keeps what was verified")
+	assert.NotNil(t, b.FinishedAt)
+	assert.Equal(t, engine.StatusCancelled, statusOf(t, dir, tasks[1]), "the stopped task")
+	assert.Equal(t, engine.StatusDraft, statusOf(t, dir, tasks[2]), "the task behind it")
+
+	for _, task := range tasks[1:] {
+		assert.Zero(t, placeOf(t, dir, task).BatchID)
+		assert.True(t, names(out, task), "the verb names each task it took out: %s", out)
+	}
+
+	assert.False(t, names(out, tasks[0]), "and not the one it kept: %s", out)
+	assert.True(t, names(out, "3"), "it counts the three tasks the batch held: %s", out)
+
+	want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, _ *store.Store) error {
+		return l.FinishBatch(ctx, taskID(t, id), storedBatch(t, dir, id).Version)
+	})
+
+	code, stdout, stderr := runCavu("batch", "finish", id, "--data-dir", dir)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Equal(t, want, stderr, "the batch is complete")
+}
+
+func TestBatchCancel(t *testing.T) {
+	dir := webData(t)
+	id, tasks, url := spreadUnderWay(t, dir)
+
+	out := cavuIn(t, dir, "batch", "cancel", id)
+
+	b := storedBatch(t, dir, id)
+	assert.NotNil(t, b.CancelledAt)
+	assert.NotNil(t, b.EndedAt)
+	assert.Equal(t, ids(t, tasks[0], tasks[1]), b.Tasks, "the tasks that started stay")
+	assert.Equal(t, engine.StatusCancelled, statusOf(t, dir, tasks[0]))
+	assert.Equal(t, engine.StatusCancelled, statusOf(t, dir, tasks[1]))
+	assert.Equal(t, engine.StatusDraft, statusOf(t, dir, tasks[2]))
+	assert.Zero(t, placeOf(t, dir, tasks[2]).BatchID)
+
+	assert.Contains(t, out, url, "the pull request it leaves open")
+
+	for _, task := range tasks {
+		assert.True(t, names(strings.ReplaceAll(out, url, ""), task), "the verb names each task it cancelled or left a draft: %s", out)
+	}
+
+	want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, _ *store.Store) error {
+		return l.CancelBatch(ctx, taskID(t, id), storedBatch(t, dir, id).Version)
+	})
+
+	code, stdout, stderr := runCavu("batch", "cancel", id, "--data-dir", dir)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Equal(t, want, stderr, "the batch has ended")
+}
+
+// A batch that has not started takes none of the three, and the verb writes nothing.
+func TestBatchActionsOnADraftBatch(t *testing.T) {
+	dir := webData(t)
+	id := addBatch(t, dir, "Letters", addTask(t, dir, "A"), addTask(t, dir, "B"))
+	n := taskID(t, id)
+
+	for _, tc := range []struct {
+		verb string
+		act  func(*engine.Loop, context.Context, int64, int64) error
+	}{
+		{"skip", (*engine.Loop).SkipBatchTask},
+		{"finish", (*engine.Loop).FinishBatch},
+		{"cancel", (*engine.Loop).CancelBatch},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			before := storedBatch(t, dir, id)
+			want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, _ *store.Store) error {
+				return tc.act(l, ctx, n, before.Version)
+			})
+
+			code, stdout, stderr := runCavu("batch", tc.verb, id, "--data-dir", dir)
+
+			assert.Equal(t, 1, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, want, stderr)
+			assert.Equal(t, before, storedBatch(t, dir, id))
+		})
+	}
+}
+
+// The three verbs take no lock and ask for no runtime, so they act beside a server.
+func TestBatchActionsBesideAServer(t *testing.T) {
+	dir := webData(t)
+	id, _, _ := underWay(t, dir)
+	holdLock(t, dir, "serve")
+	refuseRuntime(t)
+
+	cavuIn(t, dir, "batch", "cancel", id)
+
+	assert.NotNil(t, storedBatch(t, dir, id).EndedAt)
+}
+
+// A finish from another terminal while batch run drives a session: the verb
+// that drives cuts it at its next pass, with no word from the verb that wrote.
+func TestBatchFinishCutsARunningSession(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 3)
+
+	var works atomic.Int32
+
+	fake.runner.duringWork = func(ctx context.Context) {
+		if works.Add(1) != 2 {
+			return
+		}
+
+		// This runs on the scheduler's goroutine, where a failure must not stop it.
+		code, _, stderr := runCavu("batch", "finish", id, "--data-dir", dir)
+		assert.Equal(t, 0, code, stderr)
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(within):
+			t.Error("the session ran on after the finish")
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	out, done := batchInBackground(ctx, "run", id, "--data-dir", dir)
+
+	require.Equal(t, 0, exitCodeOf(t, done), out.String())
+	assert.Equal(t, ids(t, tasks[0]), storedBatch(t, dir, id).Tasks)
+	assert.Equal(t, engine.StatusCancelled, statusOf(t, dir, tasks[1]), "the running task")
+	assert.False(t, engine.Reduce(storedEvents(t, dir, tasks[2])).Started, "the task behind it")
+	assert.Contains(t, out.String(), prURL, "batch run ends at the complete batch")
+}
+
 // The task verbs print the engine's refusal of an action a task of a batch
 // does not take on its own.
 func TestTaskVerbsOnATaskOfABatch(t *testing.T) {
@@ -449,6 +630,10 @@ func TestBatchUsageErrors(t *testing.T) {
 		{[]string{"batch", "add", "web", "--tasks", "1,x", "--data-dir", dir}, 1},
 		{[]string{"batch", "run"}, 2},
 		{[]string{"batch", "run", "99", "--data-dir", dir}, 1},
+		{[]string{"batch", "skip"}, 2},
+		{[]string{"batch", "finish"}, 2},
+		{[]string{"batch", "cancel"}, 2},
+		{[]string{"batch", "cancel", "99", "--data-dir", dir}, 1},
 	} {
 		code, _, _ := runCavu(tc.args...)
 
@@ -597,6 +782,34 @@ func TestBatchRunToAStopAndOn(t *testing.T) {
 	assert.Equal(t, ids(t, tasks[1], tasks[2]), fake.runner.looked, "the only looks are each later task's before its publish")
 	assert.Equal(t, 3, strings.Count(fmt.Sprint(fake.runner.actions), string(engine.KindPublish)))
 	assert.NoError(t, fake.runner.releases[len(fake.runner.releases)-1].ctxErr, "the verb waits for the last release")
+}
+
+// Where the batch needs a person, batch run's last line names the batch's own
+// verbs the batch can take there, and no other.
+func TestBatchRunNamesTheBatchsWaysOut(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stops int // the task that stops, from 0
+		ways  map[string]bool
+	}{
+		{"at the first task", 0, map[string]bool{"skip": true, "finish": false, "cancel": true}},
+		{"at the last task", 1, map[string]bool{"skip": false, "finish": true, "cancel": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, id, tasks, fake := batchRunSetup(t, 2)
+			fake.runner.works = map[int64]engine.WorkResult{taskID(t, tasks[tc.stops]): {Outcome: engine.OutcomeBlocked, Questions: []string{"Which one?"}}}
+
+			code, stdout, stderr := runCavu("batch", "run", id, "--data-dir", dir)
+			require.Equal(t, 3, code, stderr)
+
+			tail := strings.Join(followed(t, dir, stdout, tasks[:tc.stops+1]), "\n")
+			assert.Contains(t, tail, "cavu task answer "+tasks[tc.stops])
+
+			for verb, can := range tc.ways {
+				assert.Equal(t, can, strings.Contains(tail, "cavu batch "+verb+" "+id), "cavu batch %s:\n%s", verb, tail)
+			}
+		})
+	}
 }
 
 // A task that joins the batch while it runs is run in its turn, and one taken

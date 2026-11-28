@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -16,7 +17,7 @@ import (
 
 func init() {
 	commands["batch"] = command{
-		summary: "batch add | list | show | edit | start | run | delete: line up a project's draft tasks as a batch, read one, change one, or run one",
+		summary: "batch add | list | show | edit | start | run | skip | finish | cancel | delete: line up a project's draft tasks as a batch, read one, change one, run one, or act on one",
 		run:     runBatch,
 	}
 }
@@ -28,6 +29,9 @@ const (
 	batchEditUsage   = "cavu batch edit ID [--name NAME] [--tasks ID[,ID]...] [--data-dir DIR]"
 	batchStartUsage  = "cavu batch start ID [--data-dir DIR]"
 	batchRunUsage    = "cavu batch run ID [--data-dir DIR]"
+	batchSkipUsage   = "cavu batch skip ID [--data-dir DIR]"
+	batchFinishUsage = "cavu batch finish ID [--data-dir DIR]"
+	batchCancelUsage = "cavu batch cancel ID [--data-dir DIR]"
 	batchDeleteUsage = "cavu batch delete ID [--data-dir DIR]"
 )
 
@@ -50,13 +54,20 @@ func runBatch(ctx context.Context, args []string, _ io.Reader, stdout, stderr io
 			})
 		case "run":
 			return batchRun(ctx, rest, stdout, stderr)
+		case "skip":
+			return batchAct(ctx, "skip", batchSkipUsage, rest, stdout, stderr, (*engine.Loop).SkipBatchTask)
+		case "finish":
+			return batchAct(ctx, "finish", batchFinishUsage, rest, stdout, stderr, (*engine.Loop).FinishBatch)
+		case "cancel":
+			return batchAct(ctx, "cancel", batchCancelUsage, rest, stdout, stderr, (*engine.Loop).CancelBatch)
 		case "delete":
 			return batchDelete(ctx, rest, stdout, stderr)
 		}
 	}
 
 	usage := strings.Join([]string{
-		batchAddUsage, batchListUsage, batchShowUsage, batchEditUsage, batchStartUsage, batchRunUsage, batchDeleteUsage,
+		batchAddUsage, batchListUsage, batchShowUsage, batchEditUsage, batchStartUsage, batchRunUsage,
+		batchSkipUsage, batchFinishUsage, batchCancelUsage, batchDeleteUsage,
 	}, "\n       ")
 
 	return newVerbFlags(usage, stderr).helpOr(args)
@@ -106,18 +117,9 @@ func batchAdd(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return fmt.Errorf("project %q: %w", project[0], err)
 	}
 
-	l := a.actions()
-
-	b, err := l.CreateBatch(ctx, p.ID, *name, list, false)
+	b, err := a.actions().CreateBatch(ctx, p.ID, *name, list, *start)
 	if err != nil {
 		return err
-	}
-
-	// A start the batch cannot take makes nothing, as a task's does.
-	if *start {
-		if err := l.StartBatch(ctx, b.ID, b.Version); err != nil {
-			return errors.Join(err, l.DeleteBatch(ctx, b.ID, b.Version))
-		}
 	}
 
 	_, err = fmt.Fprintln(stdout, b.ID)
@@ -282,6 +284,86 @@ func batchDelete(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	})
 }
 
+// batchAct writes act from the batch's version, then says in one line what it
+// did, read from the batch and the tasks it held as they are now: those
+// cancelled, those that are plain drafts again, and the pull request a cancel
+// leaves open.
+func batchAct(ctx context.Context, verb, usage string, args []string, stdout, stderr io.Writer, act func(*engine.Loop, context.Context, int64, int64) error) error {
+	return onID(ctx, "batch", newVerbFlags(usage, stderr), args, func(a *app, id int64) error {
+		l := a.actions()
+
+		var held []int64
+
+		err := fromVersion(ctx, a, id, verb, func(b store.Batch) error {
+			held = b.Tasks
+
+			return act(l, ctx, id, b.Version)
+		})
+		if err != nil {
+			return err
+		}
+
+		v, err := l.BatchView(ctx, id, nil)
+		if err != nil {
+			return err
+		}
+
+		var cancelled, drafts []string
+
+		for _, task := range held {
+			f, err := factsOf(ctx, a.store, task)
+			if err != nil {
+				return err
+			}
+
+			switch s := engine.StatusOf(f); {
+			case s == engine.StatusCancelled:
+				cancelled = append(cancelled, strconv.FormatInt(task, 10))
+			case s == engine.StatusDraft && !slices.Contains(v.TaskIDs, task):
+				drafts = append(drafts, strconv.FormatInt(task, 10))
+			}
+		}
+
+		var did []string
+
+		if len(cancelled) > 0 {
+			did = append(did, tasksAre(cancelled, "cancelled", "cancelled"))
+		}
+
+		if len(drafts) > 0 {
+			did = append(did, tasksAre(drafts, "a draft again", "drafts again"))
+		}
+
+		var head string
+
+		switch verb {
+		case "skip":
+			head = fmt.Sprintf("skipped a task of batch %d", id)
+		case "finish":
+			head = fmt.Sprintf("finished batch %d with %d of %d tasks verified", id, v.Verified, len(held))
+		case "cancel":
+			head = fmt.Sprintf("cancelled batch %d", id)
+
+			if v.PullRequest != nil {
+				did = append(did, fmt.Sprintf("its pull request %s stays open, and cavu no longer watches it", v.PullRequest.URL))
+			}
+		}
+
+		_, err = fmt.Fprintf(stdout, "%s: %s\n", head, strings.Join(did, "; "))
+
+		return err
+	})
+}
+
+// tasksAre is "task ID is " and one, or "tasks ID, ID are " and many.
+func tasksAre(ids []string, one, many string) string {
+	if len(ids) == 1 {
+		return "task " + ids[0] + " is " + one
+	}
+
+	return "tasks " + strings.Join(ids, ", ") + " are " + many
+}
+
 // batchRun starts a draft batch once something drives it, prints the events of
 // each of its tasks in turn until the batch needs a person or every task is
 // verified, then the batch and which of the two it is. Its own scheduler admits
@@ -351,15 +433,22 @@ func batchState(ctx context.Context, s engine.Store, id int64) (store.Batch, eng
 	facts := make([]engine.Facts, len(b.Tasks))
 
 	for i, task := range b.Tasks {
-		events, err := s.EventsOmitting(ctx, task, engine.ProgressTypes...)
-		if err != nil {
-			return b, engine.BatchState{}, fmt.Errorf("task %d: %w", task, err)
+		if facts[i], err = factsOf(ctx, s, task); err != nil {
+			return b, engine.BatchState{}, err
 		}
-
-		facts[i] = engine.Reduce(events)
 	}
 
 	return b, engine.BatchStateOf(b, facts), nil
+}
+
+// factsOf is what the task's events add up to.
+func factsOf(ctx context.Context, s engine.Store, task int64) (engine.Facts, error) {
+	events, err := s.EventsOmitting(ctx, task, engine.ProgressTypes...)
+	if err != nil {
+		return engine.Facts{}, fmt.Errorf("task %d: %w", task, err)
+	}
+
+	return engine.Reduce(events), nil
 }
 
 // followBatch prints the events of each task of the batch in turn as follow
@@ -455,8 +544,9 @@ func followBatch(ctx context.Context, l *engine.Loop, id int64, from int, w io.W
 
 // batchEnded prints the batch as batch show does where batch run ends, and
 // which end it is: every task verified, whose pull request cavu serve takes on
-// from there, or the task that needs a person, with its stop and the verbs that
-// clear it. A stopped or cancelled batch exits 3.
+// from there, or the task that needs a person, with its stop, the verbs that
+// clear it and the batch's own verbs it can take. A stopped or cancelled batch
+// exits 3.
 func batchEnded(ctx context.Context, w io.Writer, l *engine.Loop, id int64) error {
 	v, err := l.BatchView(ctx, id, nil)
 	if err != nil {
@@ -485,7 +575,8 @@ func batchEnded(ctx context.Context, w io.Writer, l *engine.Loop, id int64) erro
 		printStop(w, tv)
 
 		if verb := clearing(v.Needs, *v.NeedsTask); verb != "" {
-			fmt.Fprintf(w, "Task %d of %d needs you: run %s, then cavu batch run %d.\n", *v.NeedsPosition, v.Size, verb, id)
+			skip, end := waysOut(v.Can, id)
+			fmt.Fprintf(w, "Task %d of %d needs you: run %s%s, then cavu batch run %d%s.\n", *v.NeedsPosition, v.Size, verb, skip, id, end)
 		}
 	}
 
@@ -494,6 +585,30 @@ func batchEnded(ctx context.Context, w io.Writer, l *engine.Loop, id int64) erro
 	}
 
 	return nil
+}
+
+// waysOut names the batch's own verbs can allows: a skip, after which batch run
+// carries on, and a finish or a cancel, after which it has nothing to run.
+func waysOut(can engine.BatchCan, id int64) (skip, end string) {
+	if can.Skip {
+		skip = fmt.Sprintf(" or cavu batch skip %d", id)
+	}
+
+	var ends []string
+
+	if can.Finish {
+		ends = append(ends, fmt.Sprintf("cavu batch finish %d", id))
+	}
+
+	if can.Cancel {
+		ends = append(ends, fmt.Sprintf("cavu batch cancel %d", id))
+	}
+
+	if len(ends) > 0 {
+		end = "; or " + strings.Join(ends, " or ")
+	}
+
+	return skip, end
 }
 
 // clearing is the verb that clears a task's need of a person, "" for a need no verb clears.
