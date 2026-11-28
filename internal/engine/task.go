@@ -287,6 +287,8 @@ func (l *Loop) Cancel(ctx context.Context, taskID int64) error {
 		switch s := StatusOf(f); {
 		case s == StatusCancelled || s == StatusDone:
 			return false, refuse("the task is %s", s)
+		case b != nil && b.StartedAt != nil && f.Verified:
+			return false, refuse("the task is in the batch %q, which has started: cancel the batch instead", b.Name)
 		case b != nil && b.StartedAt != nil && f.Started:
 			return false, refuse("the task is in the batch %q, which has started: skip the task, finish the batch or cancel the batch instead", b.Name)
 		case b != nil && b.StartedAt != nil:

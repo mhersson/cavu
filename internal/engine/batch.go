@@ -132,7 +132,7 @@ func (l *Loop) relist(ctx context.Context, p *pass, b store.Batch, list []int64)
 	}
 
 	if BatchStateOf(b, facts).Complete {
-		return nil, refuse("every task of the batch is verified, so its list can no longer change")
+		return nil, refuse("the batch is complete, so its list can no longer change")
 	}
 
 	var appends []store.TaskAppend

@@ -818,16 +818,23 @@ func TestMemberStartAndCancelRefused(t *testing.T) {
 		})
 	}
 
-	cancels := map[string]func(b store.Batch) int64{
-		"its started task": func(b store.Batch) int64 { return b.Tasks[0] },
-		"its waiting task": func(b store.Batch) int64 { return b.Tasks[1] },
+	cancels := map[string]func(h *harness, b store.Batch) int64{
+		"its started task": func(_ *harness, b store.Batch) int64 { return b.Tasks[0] },
+		"its waiting task": func(_ *harness, b store.Batch) int64 { return b.Tasks[1] },
+		"its verified task": func(h *harness, b store.Batch) int64 {
+			h.addTo(b.Tasks[0], now, engine.Exported, engine.ExportedPayload{HeadCommit: "aaa111"})
+			h.addTo(b.Tasks[0], now, engine.Published, engine.PublishedPayload{Branch: "cavu/tab-bar", Head: "aaa111", Number: 12})
+			h.addTo(b.Tasks[0], now, engine.RunEnded, engine.RunEndedPayload{Outcome: engine.RunExported})
+
+			return b.Tasks[0]
+		},
 	}
 
 	for name, member := range cancels {
 		t.Run("a cancel of a started batch's "+name, func(t *testing.T) {
 			h := newHarness(t)
 			b := h.startedBatch()
-			id := member(b)
+			id := member(h, b)
 			before := h.recorded(id)
 
 			err := h.loop.Cancel(t.Context(), id)
