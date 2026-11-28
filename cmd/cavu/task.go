@@ -317,17 +317,7 @@ func printView(w io.Writer, v engine.View) {
 		fmt.Fprintf(w, "needs:   you: %s (since %s)\n", v.Needs, v.NeedsYouSince.Local().Format(time.DateTime))
 	}
 
-	if s := v.Stop; s != nil {
-		fmt.Fprintf(w, "stop:    %s\nwhy:     %s\naction:  %s\n", s.Reason, s.Explanation, s.Action)
-	}
-
-	for _, q := range v.Questions {
-		fmt.Fprintf(w, "asked:   %s\n", q.Question)
-
-		if q.SuggestedAnswer != "" {
-			fmt.Fprintf(w, "suggest: %s\n", q.SuggestedAnswer)
-		}
-	}
+	printStop(w, v)
 
 	if pr := v.PullRequest; pr != nil {
 		printPullRequest(w, pr)
@@ -411,6 +401,22 @@ func printView(w io.Writer, v engine.View) {
 	printCost(w, v.CostEstimateUSD, v.CostMissingSessions)
 }
 
+// printStop prints the task's open stop with every question the agent asked
+// and the answer it suggested.
+func printStop(w io.Writer, v engine.View) {
+	if s := v.Stop; s != nil {
+		fmt.Fprintf(w, "stop:    %s\nwhy:     %s\naction:  %s\n", s.Reason, s.Explanation, s.Action)
+	}
+
+	for _, q := range v.Questions {
+		fmt.Fprintf(w, "asked:   %s\n", q.Question)
+
+		if q.SuggestedAnswer != "" {
+			fmt.Fprintf(w, "suggest: %s\n", q.SuggestedAnswer)
+		}
+	}
+}
+
 func printPullRequest(w io.Writer, pr *engine.PullRequest) {
 	state := pr.State
 	if pr.Ready {
@@ -476,6 +482,7 @@ func taskDiff(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 // taskRun starts the task once something drives it, and prints its events
 // until it rests, then its state. The watch of a pull request is cavu
 // serve's: the verb ends at it, and returns at once on a task already there.
+// A task of a batch is refused: batch run drives a batch's tasks in turn.
 func taskRun(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return onTask(ctx, newVerbFlags(taskRunUsage, stderr), args, func(a *app, id int64) error {
 		t, err := a.store.Task(ctx, id)
@@ -493,6 +500,10 @@ func taskRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		snap, err := l.Snapshot(ctx, id)
 		if err != nil {
 			return err
+		}
+
+		if b := snap.Batch; b != nil {
+			return fmt.Errorf("task %d is in the batch %q, which runs its tasks in turn: cavu batch run %d", id, b.Name, b.ID)
 		}
 
 		if engine.Decide(snap).Kind == engine.KindWatch {
@@ -590,25 +601,8 @@ func follow(ctx context.Context, l *engine.Loop, taskID int64, events, waits io.
 		}
 
 		// Read after the snapshot, so the events it decided on are all printed.
-		evs, err := l.Store.Events(ctx, taskID, after, 0)
-		if err != nil {
+		if after, err = printSince(ctx, l.Store, taskID, after, events); err != nil {
 			return err
-		}
-
-		if after == 0 {
-			for i, e := range slices.Backward(evs) {
-				if e.Actor == "user" {
-					evs = evs[i:]
-
-					break
-				}
-			}
-		}
-
-		for _, e := range evs {
-			fmt.Fprintln(events, eventLine(e))
-
-			after = e.ID
 		}
 
 		switch act := engine.Decide(snap); {
@@ -627,6 +621,34 @@ func follow(ctx context.Context, l *engine.Loop, taskID int64, events, waits io.
 		case <-tick.C:
 		}
 	}
+}
+
+// printSince prints each event of the task after the event after as one line
+// on w, and returns the newest event id printed. From 0 it begins at the
+// newest action of a person, which is what a run carries on from.
+func printSince(ctx context.Context, s engine.Store, taskID, after int64, w io.Writer) (int64, error) {
+	evs, err := s.Events(ctx, taskID, after, 0)
+	if err != nil {
+		return after, err
+	}
+
+	if after == 0 {
+		for i, e := range slices.Backward(evs) {
+			if e.Actor == "user" {
+				evs = evs[i:]
+
+				break
+			}
+		}
+	}
+
+	for _, e := range evs {
+		fmt.Fprintln(w, eventLine(e))
+
+		after = e.ID
+	}
+
+	return after, nil
 }
 
 // waitText is a wait's reason, with its end when a clock ends it.

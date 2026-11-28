@@ -2,11 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/store"
@@ -370,6 +376,7 @@ func TestBatchStart(t *testing.T) {
 
 func TestBatchDelete(t *testing.T) {
 	dir := webData(t)
+	addTask(t, dir, "Elsewhere") // so no task's id is the batch's
 	tasks := []string{addTask(t, dir, "A"), addTask(t, dir, "B")}
 	id := addBatch(t, dir, "Letters", tasks...)
 
@@ -440,13 +447,15 @@ func TestBatchUsageErrors(t *testing.T) {
 		{[]string{"batch", "show", "1", "extra", "--data-dir", dir}, 2},
 		{[]string{"batch", "show", "x", "--data-dir", dir}, 1},
 		{[]string{"batch", "add", "web", "--tasks", "1,x", "--data-dir", dir}, 1},
+		{[]string{"batch", "run"}, 2},
+		{[]string{"batch", "run", "99", "--data-dir", dir}, 1},
 	} {
 		code, _, _ := runCavu(tc.args...)
 
 		assert.Equal(t, tc.code, code, tc.args)
 	}
 
-	for _, args := range [][]string{{"batch", "-h"}, {"batch", "show", "-h"}} {
+	for _, args := range [][]string{{"batch", "-h"}, {"batch", "show", "-h"}, {"batch", "run", "-h"}} {
 		code, stdout, stderr := runCavu(args...)
 
 		assert.Equal(t, 0, code, args)
@@ -463,4 +472,321 @@ func usageOf() string {
 	usage(&b)
 
 	return b.String()
+}
+
+// prURL is the batch's pull request the fake runner opens.
+const prURL = "https://github.com/acme/web/pull/7"
+
+// batchRunSetup is a data directory whose project web has a passed baseline
+// and publishes, n of its draft tasks in a draft batch, and a fake runtime
+// whose runner finishes each session with a change, opens the batch's pull
+// request and sees it open at the batch's head.
+func batchRunSetup(t *testing.T, n int) (dir, id string, tasks []string, fake *fakeRuntime) {
+	t.Helper()
+
+	dir, fake = checkSetup(t, "--verify", "make test")
+	storeBaseline(t, dir, "web")
+	// The fake answers every session alike, so the readiness turn is off.
+	cavuIn(t, dir, "project", "set", "web", "--switch", "readiness=off")
+
+	fake.runner.work = engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head456", Title: "Fix the login"}
+	fake.runner.published = engine.PublishResult{Branch: "cavu/login-fixes", Head: "head456", Number: 7, URL: prURL, NodeID: "PR_7"}
+	fake.runner.observed = &engine.Observation{State: engine.PROpen, Draft: true, Head: "head456"}
+
+	addTask(t, dir, "Elsewhere") // a plain draft, and no task's id is its place
+
+	for i := range n {
+		tasks = append(tasks, addTask(t, dir, fmt.Sprintf("Step %c of the login", 'A'+i)))
+	}
+
+	return dir, addBatch(t, dir, "Login fixes", tasks...), tasks, fake
+}
+
+// batchInBackground runs the batch verb with args until it returns or ctx ends.
+func batchInBackground(ctx context.Context, args ...string) (*syncBuffer, <-chan error) {
+	out, done := &syncBuffer{}, make(chan error, 1)
+
+	go func() { done <- runBatch(ctx, args, nil, out, io.Discard) }()
+
+	return out, done
+}
+
+// followed checks that out begins with each task in turn: a line naming its
+// title, then its events from the newest action of a person on, as task run
+// prints them, at least up to the first that ends its run or stops it. It
+// returns the lines after them.
+func followed(t *testing.T, dir, out string, tasks []string) (tail []string) {
+	t.Helper()
+
+	lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(out), "\n"), func(l string) bool {
+		f := strings.Fields(l)
+
+		return len(f) > 1 && f[1] == "wait"
+	})
+
+	for _, task := range tasks {
+		require.NotEmpty(t, lines, out)
+		require.Contains(t, lines[0], storedTask(t, dir, task).Title, "a line names the task the batch moves to")
+
+		lines = lines[1:]
+		events := storedEvents(t, dir, task)
+
+		for i, e := range slices.Backward(events) {
+			if e.Actor == "user" {
+				events = events[i:]
+
+				break
+			}
+		}
+
+		rests := slices.IndexFunc(events, func(e store.Event) bool { return e.Type == engine.RunEnded || e.Type == engine.Stopped })
+		require.GreaterOrEqual(t, rests, 0, "task %s ran", task)
+
+		printed := 0
+		for printed < len(events) && printed < len(lines) && lines[printed] == eventLine(events[printed]) {
+			printed++
+		}
+
+		require.Greater(t, printed, rests, "task %s's events are printed as they are stored:\n%s", task, out)
+
+		lines = lines[printed:]
+	}
+
+	return lines
+}
+
+func TestBatchRunToAStopAndOn(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 3)
+	question := "Which API version?"
+	fake.runner.works = map[int64]engine.WorkResult{taskID(t, tasks[1]): {Outcome: engine.OutcomeBlocked, Questions: []string{question}}}
+
+	code, stdout, stderr := runCavu("batch", "run", id, "--data-dir", dir)
+
+	require.Equal(t, 3, code, stderr)
+	assert.NotNil(t, storedBatch(t, dir, id).StartedAt, "the verb starts a draft batch")
+
+	tail := strings.Join(followed(t, dir, stdout, tasks[:2]), "\n")
+	assert.Equal(t, []string{string(engine.StatusBlocked)}, labelled(tail, "status:"))
+	assert.Equal(t, []string{engine.StopQuestion}, labelled(tail, "stop:"), "the stopped task's stop")
+	assert.Equal(t, []string{question}, labelled(tail, "asked:"))
+	assert.Contains(t, tail, "cavu task answer "+tasks[1], "the verb that clears the stop")
+	assert.Contains(t, tail, "cavu batch run "+id, "and the verb that carries on")
+	assert.True(t, engine.Reduce(storedEvents(t, dir, tasks[0])).Verified)
+	assert.False(t, engine.Reduce(storedEvents(t, dir, tasks[2])).Started, "the batch holds at its stop")
+	assert.Empty(t, fake.runner.looked, "no look at the pull request while the first task rests and the second runs")
+
+	fake.runner.works = nil
+
+	code, _, stderr = withStdin("The second.", "task", "answer", tasks[1], "--data-dir", dir)
+	require.Equal(t, 0, code, stderr)
+
+	code, stdout, stderr = runCavu("batch", "run", id, "--data-dir", dir)
+
+	require.Equal(t, 0, code, stderr)
+
+	tail = strings.Join(followed(t, dir, stdout, tasks[1:]), "\n")
+	assert.Contains(t, tail, prURL)
+	assert.Len(t, labelled(tail, "wait:"), 1, "the batch waits for what its watcher's watch waits for")
+	assert.Contains(t, tail, "cavu serve", "the server takes the pull request from here")
+	assert.Equal(t, []string{"3", "3"}, numbers.FindAllString(strings.Join(labelled(tail, "holds:"), ""), -1))
+
+	for _, task := range tasks {
+		assert.True(t, engine.Reduce(storedEvents(t, dir, task)).Verified, "task %s", task)
+	}
+
+	assert.Equal(t, ids(t, tasks[1], tasks[2]), fake.runner.looked, "the only looks are each later task's before its publish")
+	assert.Equal(t, 3, strings.Count(fmt.Sprint(fake.runner.actions), string(engine.KindPublish)))
+	assert.NoError(t, fake.runner.releases[len(fake.runner.releases)-1].ctxErr, "the verb waits for the last release")
+}
+
+// A task that joins the batch while it runs is run in its turn, and one taken
+// out is not.
+func TestBatchRunFollowsTheList(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 2)
+	joins := addTask(t, dir, "Joins while it runs")
+
+	var once sync.Once
+
+	fake.runner.duringWork = func(context.Context) {
+		once.Do(func() {
+			// This runs on the scheduler's goroutine, where a failure must not stop it.
+			code, _, stderr := runCavu("batch", "edit", id, "--tasks", tasks[0]+","+joins, "--data-dir", dir)
+			assert.Equal(t, 0, code, stderr)
+		})
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	out, done := batchInBackground(ctx, "run", id, "--data-dir", dir)
+
+	require.Equal(t, 0, exitCodeOf(t, done), out.String())
+	followed(t, dir, out.String(), []string{tasks[0], joins})
+	assert.True(t, engine.Reduce(storedEvents(t, dir, joins)).Verified)
+	assert.False(t, engine.Reduce(storedEvents(t, dir, tasks[1])).Started, "a task taken out is not run")
+}
+
+// The verb's scheduler runs no task but the batch's: neither a plain task that
+// waits for a slot nor another started batch's.
+func TestBatchRunRunsOnlyItsTasks(t *testing.T) {
+	dir, id, tasks, _ := batchRunSetup(t, 1)
+	plain := strings.TrimSpace(cavuIn(t, dir, "task", "add", "web", "--title", "Plain", "--start"))
+	other := addTask(t, dir, "Another batch's")
+	cavuIn(t, dir, "batch", "add", "web", "--name", "Another", "--tasks", other, "--start")
+
+	cavuIn(t, dir, "batch", "run", id)
+
+	assert.True(t, engine.Reduce(storedEvents(t, dir, tasks[0])).Verified)
+	assert.False(t, slices.ContainsFunc(storedEvents(t, dir, plain), func(e store.Event) bool { return e.Type == engine.RunStarted }),
+		"the plain task is not run")
+	assert.False(t, engine.Reduce(storedEvents(t, dir, other)).Started, "the other batch's task is not started")
+}
+
+// A look before a publish that fails, as with GitHub down, is a stop the
+// engine retries by itself: the verb says why it waits and does not end.
+func TestBatchRunOutlivesAFailedLook(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 2)
+	fake.runner.observed = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	out, done := batchInBackground(ctx, "run", id, "--data-dir", dir)
+
+	require.Eventually(t, func() bool { return len(waitReasons(out.String())) > 0 }, within, time.Millisecond, out.String())
+
+	s, ok := newest[engine.StoppedPayload](storedEvents(t, dir, tasks[1]), engine.Stopped)
+	require.True(t, ok, "the second task stopped at its look")
+	assert.Equal(t, engine.StopSandbox, s.Reason)
+
+	select {
+	case err := <-done:
+		require.FailNow(t, "the verb ended at a stop the engine retries", "%v\n%s", err, out.String())
+	case <-time.After(10 * pollEvery):
+	}
+
+	cancel()
+	assert.Equal(t, 130, exitCodeOf(t, done))
+}
+
+// The server drives and the verb follows. The tasks' runs land at once, so the
+// verb meets a task that was current and verified between two of its reads.
+func TestBatchRunFollowsUnderAServer(t *testing.T) {
+	dir, id, tasks, _ := batchRunSetup(t, 3)
+	server := holdLock(t, dir, "serve")
+	refuseRuntime(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	out, done := batchInBackground(ctx, "run", id, "--data-dir", dir)
+
+	require.Eventually(t, func() bool {
+		b, err := server.store.Batch(ctx, taskID(t, id))
+
+		return err == nil && b.StartedAt != nil
+	}, within, time.Millisecond, "the verb starts the batch")
+
+	for _, task := range tasks {
+		_, err := server.store.Append(ctx, taskID(t, task), -1, []store.Event{
+			event(engine.TaskStarted, "engine", engine.TaskStartedPayload{Batch: "Login fixes"}),
+			event(engine.RunStarted, "engine", engine.RunStartedPayload{Reason: "initial"}),
+			event(engine.Exported, "runner", engine.ExportedPayload{HeadCommit: "head456"}),
+			event(engine.Published, "runner", engine.PublishedPayload{Branch: "cavu/login-fixes", Head: "head456", Number: 7, URL: prURL, NodeID: "PR_7"}),
+			event(engine.RunEnded, "engine", engine.RunEndedPayload{Outcome: "exported", KeptHome: true}),
+		}, nil)
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, 0, exitCodeOf(t, done), out.String())
+	assert.Contains(t, strings.Join(followed(t, dir, out.String(), tasks), "\n"), prURL)
+}
+
+// On a batch whose tasks are all verified the verb returns at once: it takes
+// no lock, asks for no runtime and records nothing.
+func TestBatchRunReturnsAtACompleteBatch(t *testing.T) {
+	dir, id, tasks, _ := batchRunSetup(t, 1)
+	cavuIn(t, dir, "batch", "start", id)
+	seedEvents(t, dir, tasks[0], nil, event(engine.TaskStarted, "engine", engine.TaskStartedPayload{Batch: "Login fixes"}),
+		event(engine.RunStarted, "engine", engine.RunStartedPayload{Reason: "initial"}),
+		event(engine.Exported, "runner", engine.ExportedPayload{HeadCommit: "head456"}),
+		event(engine.Published, "runner", engine.PublishedPayload{Branch: "cavu/login-fixes", Head: "head456", Number: 7, URL: prURL, NodeID: "PR_7"}),
+		event(engine.RunEnded, "engine", engine.RunEndedPayload{Outcome: "exported", KeptHome: true}))
+
+	refuseRuntime(t)
+	before := storedEvents(t, dir, tasks[0])
+
+	code, stdout, stderr := runCavu("batch", "run", id, "--data-dir", dir)
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, prURL)
+	assert.Equal(t, before, storedEvents(t, dir, tasks[0]), "no event is recorded")
+	assert.NoFileExists(t, filepath.Join(dir, "lock"), "no lock is taken")
+}
+
+func TestBatchRunRefusesAStartTheBatchCannotTake(t *testing.T) {
+	dir, id, _, fake := batchRunSetup(t, 2)
+	cavuIn(t, dir, "project", "set", "web", "--switch", "publish=off")
+
+	want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, _ *store.Store) error {
+		return l.StartBatch(ctx, taskID(t, id), storedBatch(t, dir, id).Version)
+	})
+
+	code, stdout, stderr := runCavu("batch", "run", id, "--data-dir", dir)
+
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Equal(t, want, stderr)
+	assert.Nil(t, storedBatch(t, dir, id).StartedAt)
+	assert.Empty(t, fake.runner.actions, "no container starts")
+}
+
+func TestBatchRunInterruptExits130(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	fake.runner.duringWork = func(context.Context) { cancel() } // as Ctrl-C cancels run's context
+
+	var errOut strings.Builder
+
+	err := runBatch(ctx, []string{"run", id, "--data-dir", dir}, nil, io.Discard, &errOut)
+
+	ee, ok := errors.AsType[exitError](err)
+	require.True(t, ok, err)
+	assert.Equal(t, 130, ee.code)
+	assert.Contains(t, errOut.String(), "cavu batch run "+id, "the verb that carries on")
+
+	facts := engine.Reduce(storedEvents(t, dir, tasks[0]))
+	assert.Nil(t, facts.OpenStop, "an interrupt is no stop: the cut session is redone")
+	assert.True(t, facts.RunOpen)
+}
+
+func TestTaskRunRefusesATaskOfABatch(t *testing.T) {
+	dir, id, tasks, fake := batchRunSetup(t, 2)
+
+	assert.Contains(t, refusedRun(t, dir, tasks[0], fake), "cavu batch run "+id, "a draft batch's task")
+
+	cavuIn(t, dir, "batch", "start", id)
+	seedEvents(t, dir, tasks[0], nil, event(engine.TaskStarted, "engine", engine.TaskStartedPayload{Batch: "Login fixes"}))
+
+	assert.Contains(t, refusedRun(t, dir, tasks[0], fake), "cavu batch run "+id, "a started task of a started batch")
+}
+
+// A scheduler that admits one plain task starts no task of a batch.
+func TestUnrelatedTaskRunStartsNoTaskOfABatch(t *testing.T) {
+	dir, id, tasks, _ := batchRunSetup(t, 2)
+	cavuIn(t, dir, "batch", "start", id)
+	// The plain task rests at its export; a started batch's tasks publish whatever the switch says.
+	cavuIn(t, dir, "project", "set", "web", "--switch", "publish=off")
+
+	plain := addTask(t, dir, "Plain")
+	cavuIn(t, dir, "task", "run", plain)
+
+	assert.True(t, engine.Reduce(storedEvents(t, dir, plain)).Exported)
+
+	for _, task := range tasks {
+		assert.False(t, engine.Reduce(storedEvents(t, dir, task)).Started, "task %s", task)
+	}
 }
