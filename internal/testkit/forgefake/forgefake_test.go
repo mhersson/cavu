@@ -256,6 +256,37 @@ func TestNoDrafts(t *testing.T) {
 	assert.Equal(t, false, field(t, pr, "draft"))
 }
 
+// An edit changes the fields it names and keeps the others, and a body over
+// 65536 characters is refused.
+func TestEditPull(t *testing.T) {
+	fx := newFixture(t)
+	fx.open(true)
+
+	const pull = "/api/v3/repos/o/n/pulls/1"
+
+	status, _, got := fx.call(http.MethodPatch, pull, map[string]any{"title": "New title"})
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "New title", field(t, got, "title"))
+	assert.Equal(t, "B", field(t, got, "body"))
+
+	status, _, _ = fx.call(http.MethodPatch, pull, map[string]any{"body": "New body"})
+	require.Equal(t, http.StatusOK, status)
+
+	status, _, _ = fx.call(http.MethodPatch, pull, map[string]any{"body": strings.Repeat("é", 65537)})
+	assert.Equal(t, http.StatusUnprocessableEntity, status)
+
+	status, _, _ = fx.call(http.MethodPatch, pull, map[string]any{"body": strings.Repeat("é", 65536)})
+	require.Equal(t, http.StatusOK, status, "the limit counts characters")
+
+	pulls := fx.fake.Pulls()
+	require.Len(t, pulls, 1)
+	assert.Equal(t, "New title", pulls[0].Title)
+	assert.Equal(t, strings.Repeat("é", 65536), pulls[0].Body)
+
+	status, _, _ = fx.call(http.MethodPatch, "/api/v3/repos/o/n/pulls/2", map[string]any{"body": "x"})
+	assert.Equal(t, http.StatusNotFound, status)
+}
+
 func TestFailAndLimit(t *testing.T) {
 	fx := newFixture(t)
 	graphQL := map[string]any{"query": "query Draft($id: ID!) { node(id: $id) { ... on PullRequest { isDraft } } }"}

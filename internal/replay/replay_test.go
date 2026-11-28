@@ -102,7 +102,7 @@ func (r *fakeRunner) Publish(context.Context, engine.RunConfig, engine.PublishRe
 
 var errNoPullRequest = errors.New("fake: no pull request")
 
-// Observe, Ready and Reply are not scripted: a shadow never publishes, so it has no pull request.
+// Observe, Ready, Reply and Describe are not scripted: a shadow never publishes, so it has no pull request.
 func (r *fakeRunner) Observe(context.Context, engine.RunConfig, int) (engine.Observation, error) {
 	return engine.Observation{}, errNoPullRequest
 }
@@ -110,6 +110,10 @@ func (r *fakeRunner) Observe(context.Context, engine.RunConfig, int) (engine.Obs
 func (r *fakeRunner) Ready(context.Context, engine.RunConfig, string) error { return errNoPullRequest }
 
 func (r *fakeRunner) Reply(context.Context, engine.RunConfig, int, string) error {
+	return errNoPullRequest
+}
+
+func (r *fakeRunner) Describe(context.Context, engine.RunConfig, int, string) error {
 	return errNoPullRequest
 }
 

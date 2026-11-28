@@ -20,11 +20,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhersson/cavu/internal/testkit/gitrepo"
 )
 
-const graphQLPath = "/api/graphql"
+const (
+	graphQLPath = "/api/graphql"
+	maxPullBody = 65536 // the most characters GitHub's refusal of a longer pull request body names
+)
 
 var appKey = sync.OnceValue(func() string {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -149,6 +153,7 @@ func New(t *testing.T, bareDir string) *Fake {
 	f.mux.HandleFunc("GET "+repo+"/pulls", f.listPulls)
 	f.mux.HandleFunc("POST "+repo+"/pulls", f.createPull)
 	f.mux.HandleFunc("GET "+repo+"/pulls/{number}", f.getPull)
+	f.mux.HandleFunc("PATCH "+repo+"/pulls/{number}", f.editPull)
 	f.mux.HandleFunc("POST "+repo+"/issues/{number}/comments", f.issueComment)
 	f.mux.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", f.needs("checks", f.checkRuns))
 	f.mux.HandleFunc("GET "+repo+"/commits/{sha}/status", f.needs("statuses", f.status))
@@ -539,6 +544,37 @@ func (f *Fake) getPull(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, message("Not Found"))
 
 		return
+	}
+
+	writeJSON(w, http.StatusOK, f.pullJSON(r, p))
+}
+
+// editPull changes the title and body the request names and keeps the rest,
+// and refuses a body longer than GitHub takes.
+func (f *Fake) editPull(w http.ResponseWriter, r *http.Request) {
+	p := f.findPull(func(p *pull) bool { return strconv.Itoa(p.Number) == r.PathValue("number") })
+	if p == nil {
+		writeJSON(w, http.StatusNotFound, message("Not Found"))
+
+		return
+	}
+
+	var in struct{ Title, Body *string }
+
+	_ = json.NewDecoder(r.Body).Decode(&in)
+
+	if in.Body != nil && utf8.RuneCountInString(*in.Body) > maxPullBody {
+		writeJSON(w, http.StatusUnprocessableEntity, message("Validation Failed"))
+
+		return
+	}
+
+	if in.Title != nil {
+		p.Title = *in.Title
+	}
+
+	if in.Body != nil {
+		p.Body = *in.Body
 	}
 
 	writeJSON(w, http.StatusOK, f.pullJSON(r, p))

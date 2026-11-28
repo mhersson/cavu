@@ -175,6 +175,7 @@ func TestObserveReportsARateLimit(t *testing.T) {
 		}},
 		{"ready", func(ctx context.Context, w *watchFixture) error { return w.r.Ready(ctx, w.c, "PR_1") }},
 		{"reply", func(ctx context.Context, w *watchFixture) error { return w.r.Reply(ctx, w.c, 1, "Done.") }},
+		{"describe", func(ctx context.Context, w *watchFixture) error { return w.r.Describe(ctx, w.c, 1, "Holds task 1.") }},
 	}
 
 	for _, tc := range calls {
@@ -228,5 +229,18 @@ func TestReplyPostsOneComment(t *testing.T) {
 	require.Len(t, comments, 1)
 	assert.Equal(t, masker(w.c)(body), comments[0])
 	assert.NotContains(t, comments[0], plantedSetup)
+	assert.Empty(t, w.sb.opened, "no sandbox")
+}
+
+func TestDescribeReplacesTheText(t *testing.T) {
+	w := newWatch(t)
+	body := "Holds tasks 1 to 3 of 10. The test reads " + plantedSetup + " from the environment."
+
+	require.NoError(t, w.r.Describe(t.Context(), w.c, 1, body))
+
+	pull := w.gh.Pulls()[0]
+	assert.Equal(t, masker(w.c)(body), pull.Body)
+	assert.NotContains(t, pull.Body, plantedSetup)
+	assert.Equal(t, "Fix login", pull.Title)
 	assert.Empty(t, w.sb.opened, "no sandbox")
 }

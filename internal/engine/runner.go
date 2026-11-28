@@ -164,9 +164,9 @@ type Runner interface {
 	// instance, image and project id, with run and task id 0; a volume that
 	// does not exist is no error, one a container holds is.
 	RemoveProject(ctx context.Context, ref RunRef) error
-	// Observe reads pull request number from the forge. Observe,
-	// Ready and Reply start no container, and return a *RateLimited while the
-	// forge limits their requests.
+	// Observe reads pull request number from the forge. Observe, Ready,
+	// Reply and Describe start no container, and return a *RateLimited while
+	// the forge limits their requests.
 	Observe(ctx context.Context, c RunConfig, number int) (Observation, error)
 	// Ready marks the pull request with node id nodeID ready for review; one
 	// that is ready already is no change.
@@ -174,6 +174,9 @@ type Runner interface {
 	// Reply posts body as one comment on pull request number, never in a
 	// review thread, with the run's secrets masked.
 	Reply(ctx context.Context, c RunConfig, number int, body string) error
+	// Describe replaces the text of pull request number with body, with the
+	// run's secrets masked, and keeps its title. It is safe to repeat.
+	Describe(ctx context.Context, c RunConfig, number int, body string) error
 	// CheckEnvironment prepares a project as a run does, under run and task id
 	// 0 and never reusing a baseline, then releases it with its volumes. It
 	// also returns the verify command the repository suggests, or "".

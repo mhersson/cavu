@@ -173,7 +173,7 @@ func (r *fakeRunner) Publish(context.Context, engine.RunConfig, engine.PublishRe
 
 var errNoPullRequest = errors.New("fake: no pull request")
 
-// Observe, Ready and Reply are not scripted: each fails, as with GitHub down.
+// Observe, Ready, Reply and Describe are not scripted: each fails, as with GitHub down.
 func (r *fakeRunner) Observe(ctx context.Context, _ engine.RunConfig, _ int) (engine.Observation, error) {
 	if r.duringLook != nil {
 		r.duringLook(ctx)
@@ -185,6 +185,10 @@ func (r *fakeRunner) Observe(ctx context.Context, _ engine.RunConfig, _ int) (en
 func (r *fakeRunner) Ready(context.Context, engine.RunConfig, string) error { return errNoPullRequest }
 
 func (r *fakeRunner) Reply(context.Context, engine.RunConfig, int, string) error {
+	return errNoPullRequest
+}
+
+func (r *fakeRunner) Describe(context.Context, engine.RunConfig, int, string) error {
 	return errNoPullRequest
 }
 

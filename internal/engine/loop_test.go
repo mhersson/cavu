@@ -69,9 +69,9 @@ type call struct {
 	remove engine.Remove
 	commit string // the commit an export was given
 	pub    engine.PublishRequest
-	number int    // the pull request an observe or a reply was given
+	number int    // the pull request an observe, a reply or a describe was given
 	nodeID string // the pull request a ready was given
-	body   string // a reply's
+	body   string // a reply's or a describe's
 	ref    engine.RunRef
 	eco    []string         // the config's ecosystems
 	cfg    engine.RunConfig // the config of every call but a release
@@ -105,6 +105,7 @@ type fakeRunner struct {
 	observes   []step[engine.Observation]
 	readies    []step[struct{}]
 	replies    []step[struct{}]
+	describes  []step[struct{}]
 	releaseErr error
 	removeErr  error                                   // RemoveProject's
 	suggestion string                                  // every check's verify suggestion
@@ -257,6 +258,19 @@ func (r *fakeRunner) Reply(ctx context.Context, c engine.RunConfig, number int, 
 	defer r.mu.Unlock()
 
 	_, err := pop(&r.replies, struct{}{})
+
+	return err
+}
+
+func (r *fakeRunner) Describe(ctx context.Context, c engine.RunConfig, number int, body string) error {
+	if err := r.begin(ctx, call{method: "describe", task: c.TaskID, runID: c.RunID, number: number, body: body, cfg: c}); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	_, err := pop(&r.describes, struct{}{})
 
 	return err
 }

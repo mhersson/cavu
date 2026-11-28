@@ -42,6 +42,13 @@ func (r *Runner) Reply(ctx context.Context, c engine.RunConfig, number int, body
 	return forgeCall(c, func(repo forge.Repo, a forge.Access) error { return r.forge.Comment(ctx, repo, a, number, body) })
 }
 
+// Describe replaces the text of pull request number with body, its secrets masked.
+func (r *Runner) Describe(ctx context.Context, c engine.RunConfig, number int, body string) error {
+	body = masker(c)(body)
+
+	return forgeCall(c, func(repo forge.Repo, a forge.Access) error { return r.forge.EditBody(ctx, repo, a, number, body) })
+}
+
 // forgeCall calls the forge for the run's repository with its access. A rate
 // limit becomes the engine's, and every error is masked.
 func forgeCall(c engine.RunConfig, call func(forge.Repo, forge.Access) error) error {

@@ -3,6 +3,7 @@ package forge
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,6 +109,63 @@ func TestCommentIsPosted(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, he.status)
 	assert.Contains(t, err.Error(), "https://ghe.example/api/v3/repos/o/n/issues/2/comments")
 	assert.Equal(t, []string{"Done."}, f.Comments(second.Number))
+}
+
+func TestEditBodyKeepsTheTitle(t *testing.T) {
+	bare, _ := newBareRepo(t)
+	f, c := newFake(t, bare, nil)
+	pr := openPR(t, c)
+
+	for range 2 {
+		require.NoError(t, c.EditBody(t.Context(), fakeRepo, fakeAccess, pr.Number, "Holds tasks 1 to 3 of 10."))
+	}
+
+	assert.Equal(t, []forgefake.Pull{{
+		Number: 1, NodeID: pr.NodeID, Title: "T", Body: "Holds tasks 1 to 3 of 10.", Base: "main", Head: "cavu/x", Draft: true, State: "open",
+	}}, f.Pulls())
+	assert.Equal(t, 2, sent(f, http.MethodPatch, pullsPath+"/1"))
+
+	// The test's transport fails any request to a host but the API's.
+	for _, req := range f.Requests() {
+		assert.Equal(t, "Bearer "+testToken, req.Header.Get("Authorization"), req.Path)
+	}
+}
+
+func TestEditBodyNamesARefusalForSize(t *testing.T) {
+	bare, _ := newBareRepo(t)
+	long := strings.Repeat("é", maxBodyChars+1)
+
+	t.Run("refused", func(t *testing.T) {
+		f, c := newFake(t, bare, nil)
+		openPR(t, c)
+
+		err := c.EditBody(t.Context(), fakeRepo, fakeAccess, 1, long)
+		require.ErrorIs(t, err, ErrBodyTooLong)
+		assert.Equal(t, "B", f.Pulls()[0].Body)
+
+		require.NoError(t, c.EditBody(t.Context(), fakeRepo, fakeAccess, 1, long[:len(long)-len("é")]), "at the limit")
+	})
+
+	t.Run("another refusal", func(t *testing.T) {
+		f, c := newFake(t, bare, nil)
+		openPR(t, c)
+		f.Fail(1)
+
+		err := c.EditBody(t.Context(), fakeRepo, fakeAccess, 1, long)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrBodyTooLong)
+	})
+
+	t.Run("a 422 for a body within the limit", func(t *testing.T) {
+		spammed := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		})
+		c := newTestClient(t, nil, fakeRepo.Host, spammed, nil)
+
+		err := c.EditBody(t.Context(), fakeRepo, fakeAccess, 1, "Short.")
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrBodyTooLong)
+	})
 }
 
 func TestObserveStates(t *testing.T) {
