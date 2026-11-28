@@ -43,7 +43,8 @@ type Snapshot struct {
 	Caps        Caps
 	Limits      Limits
 	Spent       Spent
-	LastEventID int64 // for the loop; Decide does not read it
+	LastEventID int64      // for the loop; Decide does not read it
+	Batch       *BatchFact // the batch the task is in, nil for none
 
 	// Watch is the project's CI as the watch of its pull request reads it: none
 	// at all, and how long its checks may stay unfinished, 0 for no limit.

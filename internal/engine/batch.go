@@ -1,0 +1,318 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mhersson/cavu/internal/store"
+)
+
+// MaxBatchTasks is the most tasks a batch holds.
+const MaxBatchTasks = 50
+
+// BatchEdit is what a person changes of a batch: a nil field keeps what is
+// there, and Tasks is the whole list in order.
+type BatchEdit struct {
+	Name  *string
+	Tasks *[]int64
+}
+
+// CreateBatch makes a draft batch called name of the project's tasks, in
+// order. Only free drafts join: a task of the project that has not started,
+// is in no batch and depends on no task. Each gets an event that it joined,
+// in the write that makes the batch, which a start of it in between makes lose.
+func (l *Loop) CreateBatch(ctx context.Context, projectID int64, name string, tasks []int64) (store.Batch, error) {
+	if err := checkLine("name", name); err != nil {
+		return store.Batch{}, err
+	}
+
+	if len(tasks) == 0 {
+		return store.Batch{}, refuse("a batch needs a task")
+	}
+
+	if err := checkList(tasks); err != nil {
+		return store.Batch{}, err
+	}
+
+	pr, err := l.Store.Project(ctx, projectID)
+	if err != nil {
+		return store.Batch{}, fmt.Errorf("project %d: %w", projectID, err)
+	}
+
+	if pr.RemovedAt != nil {
+		return store.Batch{}, refuse("project %q has been removed", pr.Name)
+	}
+
+	p, err := l.newPass(ctx, 0)
+	if err != nil {
+		return store.Batch{}, err
+	}
+
+	var b store.Batch
+
+	for range maxConflicts {
+		appends := make([]store.TaskAppend, len(tasks))
+
+		for i, id := range tasks {
+			if appends[i], err = l.join(ctx, p, projectID, 0, name, id); err != nil {
+				return store.Batch{}, err
+			}
+		}
+
+		// The time as the store keeps it, so the batch given back is the one read later.
+		created := time.UnixMilli(l.Now().UnixMilli())
+
+		b, err = l.Store.CreateBatch(ctx, store.Batch{ProjectID: projectID, Name: name, Tasks: tasks, CreatedAt: created}, appends)
+		if !errors.Is(err, store.ErrConflict) {
+			break
+		}
+	}
+
+	if err != nil {
+		return store.Batch{}, fmt.Errorf("create batch: %w", err)
+	}
+
+	return b, nil
+}
+
+// EditBatch renames the batch or gives it a new list of tasks, from the
+// version the caller read: another version is store.ErrConflict. The name is
+// fixed from the start. A task that has started keeps its place; the others
+// may be moved or taken out, and free drafts join, but a started batch keeps
+// a task to verify and a complete one takes no change to its list.
+func (l *Loop) EditBatch(ctx context.Context, id, version int64, e BatchEdit) error {
+	if e.Name != nil {
+		if err := checkLine("name", *e.Name); err != nil {
+			return err
+		}
+	}
+
+	if e.Tasks != nil {
+		if err := checkList(*e.Tasks); err != nil {
+			return err
+		}
+	}
+
+	return l.writeBatch(ctx, id, version, func(p *pass, b store.Batch) (store.BatchWrite, error) {
+		w := store.BatchWrite{Version: b.Version, Name: e.Name}
+
+		switch {
+		case b.EndedAt != nil:
+			return w, refuse("the batch has ended")
+		case e.Name != nil && *e.Name != b.Name && b.StartedAt != nil:
+			return w, refuse("the batch has started, and its name is fixed: it names its pull request and its branch")
+		case e.Tasks == nil || slices.Equal(*e.Tasks, b.Tasks):
+			return w, nil
+		}
+
+		var err error
+
+		w.Tasks = e.Tasks
+		w.Appends, err = l.relist(ctx, p, b, *e.Tasks)
+
+		return w, err
+	})
+}
+
+// relist checks the batch's new list of tasks and gives the write's appends:
+// a check of every task that has not started, with an event on each that
+// joins or leaves.
+func (l *Loop) relist(ctx context.Context, p *pass, b store.Batch, list []int64) ([]store.TaskAppend, error) {
+	facts := make([]Facts, len(b.Tasks))
+	last := make([]int64, len(b.Tasks))
+
+	for i, id := range b.Tasks {
+		var err error
+		if last[i], facts[i], err = l.factsOf(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+
+	if BatchStateOf(b, facts).Complete {
+		return nil, refuse("the batch is complete, so its list can no longer change")
+	}
+
+	var appends []store.TaskAppend
+
+	for i, id := range b.Tasks {
+		switch {
+		case facts[i].Started && (i >= len(list) || list[i] != id):
+			return nil, refuse("task %d has started and keeps its place in the batch", id)
+		case facts[i].Started:
+		case slices.Contains(list, id):
+			appends = append(appends, store.TaskAppend{TaskID: id, ExpectLast: last[i]})
+		default:
+			a, err := l.leave(p, b.Name, id, last[i])
+			if err != nil {
+				return nil, err
+			}
+
+			appends = append(appends, a)
+		}
+	}
+
+	open := false
+
+	for _, id := range list {
+		if i := slices.Index(b.Tasks, id); i >= 0 {
+			open = open || !facts[i].Verified
+
+			continue
+		}
+
+		a, err := l.join(ctx, p, b.ProjectID, b.ID, b.Name, id)
+		if err != nil {
+			return nil, err
+		}
+
+		appends, open = append(appends, a), true
+	}
+
+	if b.StartedAt != nil && !open {
+		return nil, refuse("the batch has started and needs a task to verify; finish the batch there instead")
+	}
+
+	return appends, nil
+}
+
+// DeleteBatch deletes a batch that has not started, from the version the
+// caller read. Its tasks stay, as plain drafts.
+func (l *Loop) DeleteBatch(ctx context.Context, id, version int64) error {
+	return l.writeBatch(ctx, id, version, func(p *pass, b store.Batch) (store.BatchWrite, error) {
+		w := store.BatchWrite{Version: b.Version, Delete: true}
+		if b.StartedAt != nil {
+			return w, refuse("the batch has started; cancel it instead")
+		}
+
+		for _, task := range b.Tasks {
+			last, err := l.Store.LastEventID(ctx, task)
+			if err != nil {
+				return w, fmt.Errorf("task %d: %w", task, err)
+			}
+
+			a, err := l.leave(p, b.Name, task, last)
+			if err != nil {
+				return w, err
+			}
+
+			w.Appends = append(w.Appends, a)
+		}
+
+		return w, nil
+	})
+}
+
+// writeBatch reads the batch and writes what build makes of it, all or nothing,
+// while the batch is at the version the caller read and every task build
+// checks is at the event it read. Anything else is store.ErrConflict.
+func (l *Loop) writeBatch(ctx context.Context, id, version int64, build func(*pass, store.Batch) (store.BatchWrite, error)) error {
+	b, err := l.Store.Batch(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	if b.Version != version {
+		return fmt.Errorf("batch %d is at version %d, not %d: %w", id, b.Version, version, store.ErrConflict)
+	}
+
+	p, err := l.newPass(ctx, 0)
+	if err != nil {
+		return err
+	}
+
+	w, err := build(p, b)
+	if err != nil {
+		return err
+	}
+
+	_, err = l.Store.WriteBatch(ctx, id, w)
+
+	return err
+}
+
+// join checks that the task may join the batch batchID (0 for a new one) of
+// the project, and gives the append that records it: a task of the project
+// that has not started, is in no other batch and depends on no task. The
+// task's newest event is read first, so the write loses to anything after it.
+func (l *Loop) join(ctx context.Context, p *pass, projectID, batchID int64, name string, taskID int64) (store.TaskAppend, error) {
+	t, err := l.Store.Task(ctx, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.TaskAppend{}, refuse("task %d does not exist", taskID)
+	}
+
+	if err != nil {
+		return store.TaskAppend{}, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	last, f, err := l.factsOf(ctx, taskID)
+	if err != nil {
+		return store.TaskAppend{}, err
+	}
+
+	place, err := l.Store.TaskBatch(ctx, taskID)
+	if err != nil {
+		return store.TaskAppend{}, err
+	}
+
+	deps, err := l.Store.TaskDeps(ctx, taskID)
+	if err != nil {
+		return store.TaskAppend{}, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	switch s := StatusOf(f); {
+	case t.ProjectID != projectID:
+		return store.TaskAppend{}, refuse("task %d is a task of another project", taskID)
+	case s != StatusDraft:
+		return store.TaskAppend{}, refuse("task %d is %s, and only a draft joins a batch", taskID, s)
+	case place.BatchID != 0 && place.BatchID != batchID:
+		return store.TaskAppend{}, refuse("task %d is in the batch %q", taskID, place.Name)
+	case len(deps) > 0:
+		return store.TaskAppend{}, refuse("task %d depends on other tasks, and a task of a batch runs in the batch's order", taskID)
+	}
+
+	events, err := p.events(taskID, 0, draft{BatchJoined, actorUser, BatchJoinedPayload{Name: name}})
+
+	return store.TaskAppend{TaskID: taskID, ExpectLast: last, Events: events}, err
+}
+
+// leave is the append that records the task leaving the batch called name,
+// written only while last is its newest event.
+func (l *Loop) leave(p *pass, name string, taskID, last int64) (store.TaskAppend, error) {
+	events, err := p.events(taskID, 0, draft{BatchLeft, actorUser, BatchLeftPayload{Name: name}})
+
+	return store.TaskAppend{TaskID: taskID, ExpectLast: last, Events: events}, err
+}
+
+// factsOf reads the task's newest event, then its facts, which cover every
+// event up to it.
+func (l *Loop) factsOf(ctx context.Context, taskID int64) (int64, Facts, error) {
+	last, err := l.Store.LastEventID(ctx, taskID)
+	if err != nil {
+		return 0, Facts{}, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	events, err := l.Store.EventsOmitting(ctx, taskID, ProgressTypes...)
+	if err != nil {
+		return 0, Facts{}, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	return last, Reduce(events), nil
+}
+
+// checkList refuses a list of tasks over MaxBatchTasks or with a task twice.
+func checkList(tasks []int64) error {
+	if len(tasks) > MaxBatchTasks {
+		return refuse("a batch holds at most %d tasks", MaxBatchTasks)
+	}
+
+	for i, id := range tasks {
+		if slices.Contains(tasks[:i], id) {
+			return refuse("task %d is in the list twice", id)
+		}
+	}
+
+	return nil
+}

@@ -56,6 +56,11 @@ type Store interface {
 	TaskImages(ctx context.Context, taskID int64) ([]store.Image, error)
 	OpenImage(ctx context.Context, taskID, id int64) (store.Image, *os.File, error)
 	EditTask(ctx context.Context, taskID int64, e store.TaskEdit, expectLast int64) error
+	CreateBatch(ctx context.Context, b store.Batch, appends []store.TaskAppend) (store.Batch, error)
+	WriteBatch(ctx context.Context, id int64, w store.BatchWrite) (int64, error)
+	Batch(ctx context.Context, id int64) (store.Batch, error)
+	Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error)
+	TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error)
 }
 
 // Loop carries out the actions Decide chooses, through a Runner.
@@ -223,14 +228,19 @@ type draft struct {
 
 // Snapshot reads the task as Decide sees it now.
 func (l *Loop) Snapshot(ctx context.Context, taskID int64) (Snapshot, error) {
-	s, _, err := l.snapshot(ctx, taskID)
+	s, _, err := l.snapshot(ctx, taskID, nil)
 
 	return s, err
 }
 
+// batchReads keeps the batches one call read, by id, so that the tasks of a
+// batch share one read of it and of its tasks' facts.
+type batchReads map[int64]*BatchFact
+
 // snapshot also returns the events it reduced. The newest event id is read
-// first, so an event that lands after it makes the claim lose and be decided again.
-func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Event, error) {
+// first, so an event that lands after it makes the claim lose and be decided
+// again. The task's batch comes from reads when it holds it, nil for none.
+func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Snapshot, []store.Event, error) {
 	last, err := l.Store.LastEventID(ctx, taskID)
 	if err != nil {
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
@@ -302,11 +312,69 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Ev
 		s.Pause = l.Paused(taskID)
 	}
 
+	if s.Batch, err = l.batchFact(ctx, taskID, s.Facts, reads); err != nil {
+		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
 	return s, events, nil
 }
 
+// batchFact is the task's batch, nil for none, with the task's own facts f.
+func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batchReads) (*BatchFact, error) {
+	place, err := l.Store.TaskBatch(ctx, taskID)
+	if err != nil || place.BatchID == 0 {
+		return nil, err
+	}
+
+	read := reads[place.BatchID]
+	if read == nil {
+		row, err := l.Store.Batch(ctx, place.BatchID)
+		if err != nil {
+			return nil, err
+		}
+
+		if read, err = l.batchFacts(ctx, row); err != nil {
+			return nil, err
+		}
+
+		if reads != nil {
+			reads[place.BatchID] = read
+		}
+	}
+
+	// The batch read may be older or newer than the place.
+	i := slices.Index(read.Tasks, taskID)
+	if i < 0 {
+		return nil, nil
+	}
+
+	b := *read
+	b.Position, b.Facts = i+1, slices.Clone(read.Facts)
+	b.Facts[i] = f
+	b.State = BatchStateOf(b.Batch, b.Facts)
+
+	return &b, nil
+}
+
+// batchFacts reads the batch's tasks' facts.
+func (l *Loop) batchFacts(ctx context.Context, row store.Batch) (*BatchFact, error) {
+	var err error
+
+	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks))}
+
+	for i, task := range row.Tasks {
+		if _, b.Facts[i], err = l.factsOf(ctx, task); err != nil {
+			return nil, err
+		}
+	}
+
+	b.State = BatchStateOf(row, b.Facts)
+
+	return b, nil
+}
+
 func (p *pass) view(ctx context.Context) (view, error) {
-	s, events, err := p.snapshot(ctx, p.taskID)
+	s, events, err := p.snapshot(ctx, p.taskID, nil)
 	if err != nil {
 		return view{}, err
 	}
@@ -1091,15 +1159,9 @@ func recording(ctx context.Context) (context.Context, context.CancelFunc) {
 // write appends drafts as one Append. Every event goes through here, so every
 // payload is masked before it reaches the record.
 func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store.Usage, drafts ...draft) error {
-	events := make([]store.Event, len(drafts))
-
-	for i, d := range drafts {
-		payload, err := p.encode(d.payload)
-		if err != nil {
-			return fmt.Errorf("task %d: encode %s: %w", p.taskID, d.typ, err)
-		}
-
-		events[i] = store.Event{TaskID: p.taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	events, err := p.events(p.taskID, runID, drafts...)
+	if err != nil {
+		return err
 	}
 
 	if _, err := p.Store.Append(ctx, p.taskID, expectLast, events, usage); err != nil {
@@ -1107,6 +1169,23 @@ func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store
 	}
 
 	return nil
+}
+
+// events stamps, encodes and masks drafts as events of the task, for an
+// Append or a write to a batch.
+func (p *pass) events(taskID, runID int64, drafts ...draft) ([]store.Event, error) {
+	events := make([]store.Event, len(drafts))
+
+	for i, d := range drafts {
+		payload, err := p.encode(d.payload)
+		if err != nil {
+			return nil, fmt.Errorf("task %d: encode %s: %w", taskID, d.typ, err)
+		}
+
+		events[i] = store.Event{TaskID: taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	}
+
+	return events, nil
 }
 
 // encode marshals a payload and masks every string in it, map keys included.

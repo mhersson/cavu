@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mhersson/cavu/internal/engine"
+	"github.com/mhersson/cavu/internal/replay"
 	"github.com/mhersson/cavu/internal/store"
 )
 
@@ -674,13 +675,6 @@ func taskMark(ctx context.Context, args []string, stderr io.Writer) error {
 	unmark := f.Bool("unmark", false, "clear the mark")
 
 	return onTask(ctx, f, args, func(a *app, id int64) error {
-		t, err := a.store.Task(ctx, id)
-		if err != nil {
-			return fmt.Errorf("task %d: %w", id, err)
-		}
-
-		t.Reference = !*unmark
-
-		return a.store.UpdateTask(ctx, t)
+		return replay.Mark(ctx, a.store, id, !*unmark)
 	})
 }

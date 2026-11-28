@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/mhersson/cavu/internal/store"
 )
 
 // View is what a person reads about a task, which the API and MCP serve as it
@@ -19,6 +22,7 @@ type View struct {
 	Requester           string       `json:"requester"`
 	CreatedAt           time.Time    `json:"created_at"`
 	Status              Status       `json:"status"`
+	Batch               *Place       `json:"batch"`
 	Restore             string       `json:"restore,omitempty"`
 	LastEventID         int64        `json:"last_event_id,omitempty"`
 	NeedsYou            bool         `json:"needs_you"`
@@ -38,6 +42,14 @@ type View struct {
 	CostMissingSessions int          `json:"cost_missing_sessions"`
 	Usage               []UsageRow   `json:"usage"`
 	Budget              Budget       `json:"budget"`
+}
+
+// Place is a task's place in its batch as a person sees it.
+type Place struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Position int    `json:"position"` // from 1
+	Size     int    `json:"size"`
 }
 
 // Image is one image of a task as a person sees it.
@@ -121,12 +133,18 @@ type Row struct {
 	WaitingUntil     *time.Time `json:"waiting_until"`
 	PullRequestReady bool       `json:"pull_request_ready"`
 	CreatedAt        time.Time  `json:"created_at"`
+	Batch            *Place     `json:"batch"`
+	Excerpt          string     `json:"excerpt"`     // the body's first line that is not blank, cut to excerptRunes
+	ImageCount       int        `json:"image_count"` // of the task's images
 }
+
+// excerptRunes is the most a row's excerpt holds.
+const excerptRunes = 160
 
 // View reads the task as a person sees it now. waiting is the scheduler's
 // reason a task does not act, "" for none; nil off a server.
 func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) string) (View, error) {
-	s, events, err := l.snapshot(ctx, taskID)
+	s, events, err := l.snapshot(ctx, taskID, nil)
 	if err != nil {
 		return View{}, err
 	}
@@ -151,7 +169,7 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 	turns, d := TurnsAndDuration(events)
 	v := View{
 		ID: t.ID, Project: p.Name, Title: t.Title, Body: t.Body, Images: make([]Image, len(images)), Requester: t.Requester,
-		CreatedAt: t.CreatedAt.UTC(), Status: StatusOf(f), Dependencies: s.Deps, Questions: []Question{},
+		CreatedAt: t.CreatedAt.UTC(), Status: StatusOf(f), Batch: placeOf(s.Batch), Dependencies: s.Deps, Questions: []Question{},
 		Turns: turns, DurationMS: d.Milliseconds(), CostMissingSessions: f.CostMissing,
 		Usage: make([]UsageRow, len(usage)), Budget: budgetOf(s),
 	}
@@ -198,7 +216,7 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 		}
 	}
 
-	if pr := PullRequestOf(f, s.Watch.NoCI); pr != nil {
+	if pr := shownPullRequest(s); pr != nil {
 		pr.Failed = append([]string{}, pr.Failed...)
 		v.PullRequest = pr
 	}
@@ -234,6 +252,7 @@ type ListQuery struct {
 	ProjectID int64
 	Statuses  []Status
 	NeedsYou  bool
+	NoBatch   bool // leaves out the tasks of batches
 	Newest    bool
 	Limit     int
 }
@@ -244,6 +263,21 @@ func (l *Loop) List(ctx context.Context, q ListQuery, waiting func(int64) string
 	names, err := l.Store.ProjectNames(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	members := map[int64]bool{}
+
+	if q.NoBatch {
+		bs, err := l.Store.Batches(ctx, store.BatchFilter{})
+		if err != nil {
+			return nil, err
+		}
+
+		for _, b := range bs {
+			for _, id := range b.Tasks {
+				members[id] = true
+			}
+		}
 	}
 
 	ts, err := l.Store.Tasks(ctx, false)
@@ -260,18 +294,18 @@ func (l *Loop) List(ctx context.Context, q ListQuery, waiting func(int64) string
 		return nil, err
 	}
 
-	rows := []Row{}
+	rows, reads := []Row{}, batchReads{}
 
 	for _, t := range ts {
 		if q.Limit > 0 && len(rows) == q.Limit {
 			break
 		}
 
-		if q.ProjectID != 0 && t.ProjectID != q.ProjectID {
+		if q.ProjectID != 0 && t.ProjectID != q.ProjectID || members[t.ID] {
 			continue
 		}
 
-		r, err := l.row(ctx, t.ID, names[t.ProjectID], latest[t.ID], waiting)
+		r, err := l.row(ctx, t.ID, names[t.ProjectID], latest[t.ID], waiting, reads)
 		if err != nil {
 			return nil, err
 		}
@@ -291,8 +325,10 @@ type finishedRow struct {
 	lastEventID int64
 }
 
-// A cancelled row can be restored by another process. Its newest event identifies the cached state.
-func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int64, waiting func(int64) string) (Row, error) {
+// A cancelled row can be restored by another process. Its newest event
+// identifies the cached state. A task of a batch that has not ended is read
+// anew each time: its batch changes with no event of its own.
+func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int64, waiting func(int64) string, reads batchReads) (Row, error) {
 	if kept, ok := l.finished.Load(taskID); ok {
 		r := kept.(finishedRow)
 		if r.Status == StatusDone || latest == r.lastEventID {
@@ -302,12 +338,35 @@ func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int
 		l.finished.CompareAndDelete(taskID, r)
 	}
 
-	s, err := l.Snapshot(ctx, taskID)
+	s, _, err := l.snapshot(ctx, taskID, reads)
 	if err != nil {
 		return Row{}, err
 	}
 
-	r := Row{ID: taskID, Project: project, Title: s.Task.Title, Status: StatusOf(s.Facts), CreatedAt: s.Task.CreatedAt.UTC()}
+	r, err := l.rowOf(ctx, s, project, waiting)
+	if err != nil {
+		return Row{}, err
+	}
+
+	if (s.Batch == nil || s.Batch.EndedAt != nil) && (r.Status == StatusDone || r.Status == StatusCancelled) && r.Waiting == "" &&
+		Decide(s).Kind == KindNone {
+		l.finished.Store(taskID, finishedRow{Row: r, lastEventID: s.LastEventID})
+	}
+
+	return r, nil
+}
+
+// rowOf is the snapshot's task as a list shows it.
+func (l *Loop) rowOf(ctx context.Context, s Snapshot, project string, waiting func(int64) string) (Row, error) {
+	images, err := l.Store.TaskImages(ctx, s.Task.ID)
+	if err != nil {
+		return Row{}, fmt.Errorf("task %d: %w", s.Task.ID, err)
+	}
+
+	r := Row{
+		ID: s.Task.ID, Project: project, Title: s.Task.Title, Status: StatusOf(s.Facts), CreatedAt: s.Task.CreatedAt.UTC(),
+		Batch: placeOf(s.Batch), Excerpt: excerptOf(s.Task.Body), ImageCount: len(images),
+	}
 	r.Needs, r.NeedsYouSince = needsOf(s)
 	r.NeedsYou = r.Needs != ""
 	r.Waiting, r.WaitingUntil = waitingOf(s, waiting)
@@ -316,15 +375,75 @@ func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int
 		r.StopReason = st.Reason
 	}
 
-	if pr := PullRequestOf(s.Facts, s.Watch.NoCI); pr != nil {
+	if pr := shownPullRequest(s); pr != nil {
 		r.PullRequestReady = pr.Ready
 	}
 
-	if (r.Status == StatusDone || r.Status == StatusCancelled) && r.Waiting == "" && Decide(s).Kind == KindNone {
-		l.finished.Store(taskID, finishedRow{Row: r, lastEventID: s.LastEventID})
+	return r, nil
+}
+
+// excerptOf is the body's first line that is not blank, trimmed and cut to excerptRunes.
+func excerptOf(body string) string {
+	for line := range strings.Lines(body) {
+		if line = strings.TrimSpace(line); line != "" {
+			if r := []rune(line); len(r) > excerptRunes {
+				line = string(r[:excerptRunes])
+			}
+
+			return line
+		}
 	}
 
-	return r, nil
+	return ""
+}
+
+func placeOf(b *BatchFact) *Place {
+	if b == nil {
+		return nil
+	}
+
+	return &Place{ID: b.ID, Name: b.Name, Position: b.Position, Size: len(b.Tasks)}
+}
+
+// shownPullRequest is the task's pull request as its views show it: for a
+// task of a batch the batch's, with only the head the task's own.
+func shownPullRequest(s Snapshot) *PullRequest {
+	if s.Batch == nil {
+		return PullRequestOf(s.Facts, s.Watch.NoCI)
+	}
+
+	pr := batchPullRequest(s.Batch, s.Watch.NoCI)
+	if pr != nil {
+		pr.Head = ""
+		if s.Facts.PR != nil {
+			pr.Head = s.Facts.PR.Head
+		}
+	}
+
+	return pr
+}
+
+// batchPullRequest is the batch's pull request as a person sees it, nil before
+// its first publish: the watcher's, or before any task is verified the first
+// that published, ready only once the batch is complete, merged once it is done.
+func batchPullRequest(b *BatchFact, noCI bool) *PullRequest {
+	i := b.State.Watcher
+	if i < 0 {
+		i = slices.IndexFunc(b.Facts, func(f Facts) bool { return f.PR != nil })
+	}
+
+	if i < 0 || b.Facts[i].PR == nil {
+		return nil
+	}
+
+	pr := PullRequestOf(b.Facts[i], noCI)
+	pr.Ready, pr.Failed = pr.Ready && b.State.Complete, append([]string{}, pr.Failed...)
+
+	if b.State.Status == StatusDone {
+		pr.State, pr.Ready = PRMerged, false
+	}
+
+	return pr
 }
 
 // needsOf is Needs with its time as a view carries it: UTC, nil for no need.
@@ -384,3 +503,287 @@ func budgetOf(s Snapshot) Budget {
 }
 
 func usd(microUSD int64) *float64 { return new(float64(microUSD) / 1e6) }
+
+// BatchMark is a task's mark in its batch's views: MarkVerified for a
+// verified task that is neither done nor cancelled, MarkWaiting for a draft of
+// a started batch, else the task's status.
+type BatchMark string
+
+// The marks that are no status.
+const (
+	MarkVerified BatchMark = "verified"
+	MarkWaiting  BatchMark = "waiting"
+)
+
+// BatchRow is a batch in a list. Its need is the one of the task the batch
+// waits on: the current task, or the watcher once the batch is complete.
+type BatchRow struct {
+	ID               int64       `json:"id"`
+	Project          string      `json:"project"`
+	Name             string      `json:"name"`
+	Status           Status      `json:"status"`
+	Version          int64       `json:"version"`
+	Size             int         `json:"size"`
+	Verified         int         `json:"verified"`
+	Marks            []BatchMark `json:"marks"`
+	NeedsYou         bool        `json:"needs_you"`
+	Needs            string      `json:"needs"`
+	NeedsYouSince    *time.Time  `json:"needs_you_since"`
+	NeedsTask        *int64      `json:"needs_task"`     // the task the need is on
+	NeedsPosition    *int        `json:"needs_position"` // that task's place, from 1
+	StopReason       string      `json:"stop_reason"`    // of that task's open stop
+	TaskIDs          []int64     `json:"task_ids"`       // in order
+	Waiting          string      `json:"waiting"`
+	PullRequestReady bool        `json:"pull_request_ready"`
+	CreatedAt        time.Time   `json:"created_at"`
+	StartedAt        *time.Time  `json:"started_at"`
+}
+
+// BatchView is what a person reads about a batch.
+type BatchView struct {
+	BatchRow
+
+	Tasks               []BatchTask  `json:"tasks"`
+	Complete            bool         `json:"complete"`
+	PullRequest         *PullRequest `json:"pull_request"`
+	Branch              string       `json:"branch"`
+	Can                 BatchCan     `json:"can"`
+	DurationMS          int64        `json:"duration_ms"`
+	CostEstimateUSD     float64      `json:"cost_estimate_usd"`
+	CostMissingSessions int          `json:"cost_missing_sessions"`
+}
+
+// BatchTask is a task of a batch in the batch's view.
+type BatchTask struct {
+	Row
+
+	Mark       BatchMark `json:"mark"`
+	DurationMS int64     `json:"duration_ms"`
+}
+
+// BatchCan is what a person can do with a batch now.
+type BatchCan struct {
+	Edit   bool `json:"edit"`
+	Rename bool `json:"rename"`
+	Start  bool `json:"start"`
+	Skip   bool `json:"skip"`
+	Finish bool `json:"finish"`
+	Cancel bool `json:"cancel"`
+	Delete bool `json:"delete"`
+}
+
+// BatchQuery narrows a list of batches as ListQuery narrows one of tasks.
+type BatchQuery struct {
+	ProjectID int64
+	Statuses  []Status
+	Newest    bool
+	Limit     int
+}
+
+// BatchView reads the batch as a person sees it now, its tasks as a list
+// shows them. Its time runs from its start to its tasks' newest event, as a
+// task's runs from its start. waiting is as View takes it.
+func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) string) (BatchView, error) {
+	b, err := l.Store.Batch(ctx, id)
+	if err != nil {
+		return BatchView{}, err
+	}
+
+	p, err := l.Store.Project(ctx, b.ProjectID)
+	if err != nil {
+		return BatchView{}, fmt.Errorf("batch %d: project %d: %w", id, b.ProjectID, err)
+	}
+
+	reads := batchReads{}
+
+	row, read, pr, err := l.batchRow(ctx, b, p.Name, waiting, reads)
+	if err != nil {
+		return BatchView{}, err
+	}
+
+	v := BatchView{
+		BatchRow: row, Tasks: make([]BatchTask, len(b.Tasks)), Complete: read.State.Complete, PullRequest: pr,
+		Branch: BranchName(b.Name), Can: canOf(read, row),
+	}
+
+	if pr != nil {
+		v.Branch = pr.Branch
+	}
+
+	var newest time.Time
+
+	for i, task := range b.Tasks {
+		s, events, err := l.snapshot(ctx, task, reads)
+		if err != nil {
+			return BatchView{}, err
+		}
+
+		r, err := l.rowOf(ctx, s, p.Name, waiting)
+		if err != nil {
+			return BatchView{}, err
+		}
+
+		usage, err := l.Store.UsageTotals(ctx, task)
+		if err != nil {
+			return BatchView{}, fmt.Errorf("task %d: %w", task, err)
+		}
+
+		_, d := TurnsAndDuration(events)
+		v.Tasks[i] = BatchTask{Row: r, Mark: row.Marks[i], DurationMS: d.Milliseconds()}
+		v.CostMissingSessions += s.Facts.CostMissing
+
+		for _, u := range usage {
+			v.CostEstimateUSD += u.CostEstimateUSD
+		}
+
+		if len(events) > 0 && events[len(events)-1].At.After(newest) {
+			newest = events[len(events)-1].At
+		}
+	}
+
+	if b.StartedAt != nil && newest.After(*b.StartedAt) {
+		v.DurationMS = newest.Sub(*b.StartedAt).Milliseconds()
+	}
+
+	return v, nil
+}
+
+// Batches lists the batches q keeps, oldest first unless q says newest.
+func (l *Loop) Batches(ctx context.Context, q BatchQuery, waiting func(int64) string) ([]BatchRow, error) {
+	names, err := l.Store.ProjectNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	f := store.BatchFilter{ProjectID: q.ProjectID}
+
+	// A batch that ended is done or cancelled, so a list of neither reads none.
+	if len(q.Statuses) > 0 && !slices.Contains(q.Statuses, StatusDone) && !slices.Contains(q.Statuses, StatusCancelled) {
+		f.Ended = new(false)
+	}
+
+	bs, err := l.Store.Batches(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+
+	if q.Newest {
+		slices.Reverse(bs)
+	}
+
+	rows := []BatchRow{}
+
+	for _, b := range bs {
+		if q.Limit > 0 && len(rows) == q.Limit {
+			break
+		}
+
+		r, _, _, err := l.batchRow(ctx, b, names[b.ProjectID], waiting, batchReads{})
+		if err != nil {
+			return nil, err
+		}
+
+		if len(q.Statuses) == 0 || slices.Contains(q.Statuses, r.Status) {
+			rows = append(rows, r)
+		}
+	}
+
+	return rows, nil
+}
+
+// batchRow is the batch as a list shows it, with its tasks' facts, kept in
+// reads, and its pull request. Its need, its wait and its stop are those of
+// the task it waits on: the current task, or the watcher once it is complete.
+func (l *Loop) batchRow(ctx context.Context, b store.Batch, project string, waiting func(int64) string, reads batchReads) (BatchRow, *BatchFact, *PullRequest, error) {
+	read, err := l.batchFacts(ctx, b)
+	if err != nil {
+		return BatchRow{}, nil, nil, err
+	}
+
+	reads[b.ID] = read
+	st := read.State
+
+	r := BatchRow{
+		ID: b.ID, Project: project, Name: b.Name, Status: st.Status, Version: b.Version, Size: len(b.Tasks),
+		Marks: make([]BatchMark, len(b.Tasks)), TaskIDs: append([]int64{}, b.Tasks...), CreatedAt: b.CreatedAt.UTC(),
+	}
+
+	if b.StartedAt != nil {
+		r.StartedAt = new(b.StartedAt.UTC())
+	}
+
+	for i := range b.Tasks {
+		r.Marks[i] = markOf(read, i)
+		if st.Verified[i] {
+			r.Verified++
+		}
+	}
+
+	at := st.Current
+	if at < 0 {
+		at = st.Watcher
+	}
+
+	if at < 0 {
+		return r, read, nil, nil
+	}
+
+	s, _, err := l.snapshot(ctx, b.Tasks[at], reads)
+	if err != nil {
+		return BatchRow{}, nil, nil, err
+	}
+
+	r.Waiting, _ = waitingOf(s, waiting)
+
+	if r.Needs, r.NeedsYouSince = needsOf(s); r.Needs != "" {
+		r.NeedsYou, r.NeedsTask, r.NeedsPosition = true, new(b.Tasks[at]), new(at+1)
+
+		if stop := s.Facts.OpenStop; stop != nil {
+			r.StopReason = stop.Reason
+		}
+	}
+
+	var pr *PullRequest
+
+	if s.Batch != nil {
+		pr = batchPullRequest(s.Batch, s.Watch.NoCI)
+		r.PullRequestReady = pr != nil && pr.Ready
+	}
+
+	return r, read, pr, nil
+}
+
+// markOf is the mark of the batch's task at i.
+func markOf(b *BatchFact, i int) BatchMark {
+	f := b.Facts[i]
+
+	switch s := StatusOf(f); {
+	case s == StatusDone || s == StatusCancelled:
+		return BatchMark(s)
+	case f.Verified:
+		return MarkVerified
+	case s == StatusDraft && b.StartedAt != nil:
+		return MarkWaiting
+	default:
+		return BatchMark(s)
+	}
+}
+
+// canOf is what a person can do with the batch: change its list until it is
+// complete; rename, start or delete it until it starts; skip a stopped current
+// task that is not the last to verify; finish it with a task verified; and
+// cancel it until it ends.
+func canOf(b *BatchFact, r BatchRow) BatchCan {
+	st, started := b.State, b.StartedAt != nil
+	live := started && b.EndedAt == nil && st.Status != StatusDone && st.Status != StatusCancelled
+
+	return BatchCan{
+		Edit:   b.EndedAt == nil && !st.Complete,
+		Rename: !started,
+		Start:  !started && len(b.Tasks) > 0,
+		Skip:   live && !st.Complete && r.NeedsYou && st.Current < len(b.Tasks)-1,
+		Finish: live && !st.Complete && st.Watcher >= 0,
+		Cancel: live,
+		Delete: !started,
+	}
+}

@@ -1,6 +1,7 @@
 // Package engine holds the task lifecycle: a task's state is what its
 // append-only events add up to, and each next action is decided from that
-// state alone. It also gives what a person reads about a task.
+// state alone. A batch's state follows from its tasks' in the same way. It
+// also gives what a person reads about a task and a batch.
 package engine
 
 import "time"
@@ -41,6 +42,8 @@ const (
 	Stopped        = "stopped"         // engine
 	RunEnded       = "run_ended"       // engine
 	HomeRemoved    = "home_removed"    // engine
+	BatchJoined    = "batch_joined"    // user
+	BatchLeft      = "batch_left"      // user or engine
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
@@ -274,4 +277,11 @@ type (
 	HomeRemovedPayload struct {
 		Why string `json:"why"`
 	}
+
+	// BatchJoinedPayload names the batch the task joined, as it was named then.
+	BatchJoinedPayload struct {
+		Name string `json:"name"`
+	}
+
+	BatchLeftPayload = BatchJoinedPayload
 )

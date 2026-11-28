@@ -842,3 +842,41 @@ func TestShadowCancelledFromOutsideEndsTheReplay(t *testing.T) {
 	assert.Empty(t, items)
 	assert.Len(t, e.shadows(t), 1, "the second source never starts")
 }
+
+// A task of a batch ran from its batch's commits, which a replay of it alone
+// would not have, so it is not marked.
+func TestMarkRefusesAMember(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	member, plain := e.draft(t), e.draft(t)
+
+	_, err := e.loop.CreateBatch(ctx, e.project.ID, "Tab bar", []int64{member})
+	require.NoError(t, err)
+
+	require.ErrorIs(t, replay.Mark(ctx, e.store, member, true), engine.ErrRefused)
+	assert.False(t, e.stored(t, member).Reference)
+	require.NoError(t, replay.Mark(ctx, e.store, member, false), "a mark is always cleared")
+
+	require.NoError(t, replay.Mark(ctx, e.store, plain, true))
+	assert.True(t, e.stored(t, plain).Reference)
+	require.NoError(t, replay.Mark(ctx, e.store, plain, false))
+	assert.False(t, e.stored(t, plain).Reference)
+}
+
+func (e *env) draft(t *testing.T) int64 {
+	t.Helper()
+
+	d, err := e.store.CreateTask(t.Context(), store.Task{ProjectID: e.project.ID, Title: "Draft"})
+	require.NoError(t, err)
+
+	return d.ID
+}
+
+func (e *env) stored(t *testing.T, id int64) store.Task {
+	t.Helper()
+
+	got, err := e.store.Task(t.Context(), id)
+	require.NoError(t, err)
+
+	return got
+}
