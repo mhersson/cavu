@@ -3,13 +3,16 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/store"
@@ -2054,6 +2057,7 @@ func TestRestingTaskNeedsNoPerson(t *testing.T) {
 		h.sawPR(id, engine.Observation{State: engine.PROpen, Head: head, Checks: engine.ChecksPassed})
 	}
 
+	h.addTo(b.ID, now, engine.Described, engine.DescribedPayload{Tasks: 2}) // the text holds both
 	h.startBatch(got.ID)
 
 	for _, id := range []int64{a.ID, b.ID} {
@@ -2062,4 +2066,434 @@ func TestRestingTaskNeedsNoPerson(t *testing.T) {
 		assert.False(t, engine.NeedsYou(snap), "task %d", id)
 		assert.Equal(t, engine.KindNone, engine.Decide(snap).Kind, "task %d takes no look", id)
 	}
+}
+
+// plantRuns has the batch's runs push the heads, each session saying its own
+// summary and assumption, summary-1 and assumption-1 for the first, and each
+// later push find the pull request at the head before it.
+func (h *harness) plantRuns(heads ...string) {
+	h.t.Helper()
+	h.scriptBatchPublishes("cavu/tab-bar", heads...)
+
+	for i := range heads {
+		w := &h.runner.works[i].res
+		w.Summary, w.Assumptions = "summary-"+strconv.Itoa(i+1), []string{"assumption-" + strconv.Itoa(i+1)}
+	}
+
+	for _, head := range heads[:len(heads)-1] {
+		h.runner.observes = append(h.runner.observes, step[engine.Observation]{res: engine.Observation{State: engine.PROpen, Draft: true, Head: head}})
+	}
+}
+
+// described is what each text recorded on the task covers; it may run outside
+// the test's goroutine.
+func (h *harness) described(id int64) []engine.DescribedPayload {
+	es, err := h.store.Events(context.Background(), id, 0, 0)
+	if err != nil {
+		return nil
+	}
+
+	var out []engine.DescribedPayload
+
+	for _, e := range es {
+		if e.Type == engine.Described {
+			var p engine.DescribedPayload
+
+			_ = json.Unmarshal(e.Payload, &p)
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// covers asserts that body holds the planted summaries and assumptions of the
+// first n of size tasks, in order, and none of the others'.
+func covers(t *testing.T, body string, n, size int) {
+	t.Helper()
+
+	at := -1
+
+	for i := 1; i <= size; i++ {
+		summary, assumption := "summary-"+strconv.Itoa(i), "assumption-"+strconv.Itoa(i)
+		if i > n {
+			assert.NotContains(t, body, summary)
+
+			continue
+		}
+
+		assert.Contains(t, body, assumption)
+
+		j := strings.Index(body, summary)
+		require.Greater(t, j, at, "task %d's section, after the one before", i)
+		at = j
+	}
+}
+
+func TestDecideWritesTheBatchText(t *testing.T) {
+	text := func(f engine.Facts, tasks int, complete bool) engine.Facts {
+		return withFacts(f, func(f *engine.Facts) { f.Described = engine.DescribedPayload{Tasks: tasks, Complete: complete} })
+	}
+	failed := func(f engine.Facts, faults int) engine.Facts {
+		return withFacts(f, func(f *engine.Facts) {
+			f.OpenStop, f.Faults = &engine.StopFact{Reason: engine.StopSandbox, Action: engine.ClearRetry, At: now}, faults
+		})
+	}
+	ready := func(f engine.Facts) engine.Facts { // a pull request a plain task would mark ready
+		return withFacts(f, func(f *engine.Facts) {
+			f.PR.Seen, f.PR.Looked = &engine.Observation{State: engine.PROpen, Draft: true, Head: f.PR.Head, Checks: engine.ChecksPassed}, true
+		})
+	}
+	finished := func(b *store.Batch) { started(b); b.FinishedAt = new(now) }
+	v1, v2, v3 := text(verifiedFacts("aaa111"), 1, false), verifiedFacts("bbb222"), verifiedFacts("ccc333")
+	merged := withFacts(v1, func(f *engine.Facts) { f.Merged = true })
+
+	for _, tc := range []struct {
+		name     string
+		batch    store.Batch
+		facts    []engine.Facts
+		position int
+		after    time.Duration // from the stop
+		want     engine.ActionKind
+	}{
+		{"the newest verified task, its text covering fewer", batchOf(3, started), []engine.Facts{v1, v2, queuedFacts}, 2, 0, engine.KindDescribe},
+		{"its text covering every verified task", batchOf(3, started), []engine.Facts{v1, text(v2, 2, false), queuedFacts}, 2, 0, engine.KindNone},
+		{"a verified task before the newest", batchOf(3, started), []engine.Facts{v1, v2, queuedFacts}, 1, 0, engine.KindNone},
+		{"complete by its last task", batchOf(3, started), []engine.Facts{v1, text(v2, 2, false), v3}, 3, 0, engine.KindDescribe},
+		{"complete, its text covering all but saying in progress", batchOf(2, started), []engine.Facts{v1, ready(text(v2, 2, false))}, 2, 0, engine.KindDescribe},
+		{"finished early, before any ready-marking", batchOf(3, finished), []engine.Facts{v1, ready(text(v2, 2, false)), waitingFacts}, 2, 0, engine.KindDescribe},
+		{"its text said complete", batchOf(3, finished), []engine.Facts{v1, ready(text(v2, 2, true)), waitingFacts}, 2, 0, engine.KindNone},
+		{"its text said complete and covers fewer", batchOf(2, started), []engine.Facts{v1, text(v2, 1, true)}, 2, 0, engine.KindNone},
+		{"its batch merged", batchOf(3, started), []engine.Facts{merged, v2, queuedFacts}, 2, 0, engine.KindNone},
+		{"its write failed, in the pause", batchOf(3, started), []engine.Facts{v1, failed(v2, 1), queuedFacts}, 2, 0, engine.KindWait},
+		{"its write failed, after the pause", batchOf(3, started), []engine.Facts{v1, failed(v2, 1), queuedFacts}, 2, time.Minute, engine.KindDescribe},
+		{"its write failed past its retries", batchOf(3, started), []engine.Facts{v1, failed(v2, 3), queuedFacts}, 2, time.Hour, engine.KindNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := batchFact(tc.batch, tc.facts)
+			b.Position = tc.position
+
+			s := engine.Snapshot{
+				Task: store.Task{ID: tc.batch.Tasks[tc.position-1]}, Facts: tc.facts[tc.position-1], Batch: &b, Now: now.Add(tc.after),
+				Caps: engine.Caps{FaultRetries: 2}, Switches: engine.Switches{Publish: true},
+			}
+
+			a := engine.Decide(s)
+			assert.Equal(t, tc.want, a.Kind, a.Why)
+			assert.NotEmpty(t, a.Why)
+		})
+	}
+}
+
+// The first publish opens the pull request with the batch's text, its header
+// and the first task's section; each later write holds every verified task's
+// section, in order, kept in each task's record at its publish, since the
+// run's end clears what it is made of. A write cut in the middle and done
+// again after a restart writes the same text.
+func TestBatchTextFromTheRecord(t *testing.T) {
+	t.Run("the sections in order", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(3)
+		h.plantRuns("aaa111", "bbb222", "ccc333")
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
+		require.NoError(t, s.stop())
+
+		first := h.runner.callsOf("publish")[0].pub
+		assert.Contains(t, first.Body, payloadOf[engine.PublishedPayload](t, h.recordedOf(b.Tasks[0], engine.Published)[0]).Section, "the batch's text")
+		covers(t, first.Body, 1, 3)
+
+		for i, id := range b.Tasks {
+			pubs := h.recordedOf(id, engine.Published)
+			require.Len(t, pubs, 1)
+
+			section := payloadOf[engine.PublishedPayload](t, pubs[0]).Section
+			for j := 1; j <= 3; j++ {
+				assert.Equal(t, j == i+1, strings.Contains(section, "summary-"+strconv.Itoa(j)), "task %d's section, task %d's summary", i+1, j)
+			}
+		}
+
+		writes := h.runner.callsOf("describe")
+		require.Len(t, writes, 2)
+
+		for i, w := range writes {
+			assert.Equal(t, publishedOK.Number, w.number)
+			covers(t, w.body, i+2, 3)
+			assert.Contains(t, w.body, "Step "+strconv.Itoa(i+2))
+		}
+
+		assert.NotEqual(t, first.Body, writes[0].body)
+	})
+
+	t.Run("a restart in the middle", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		h.plantRuns("aaa111", "bbb222")
+		g := h.gate("describe")
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return len(g.held("describe")) == 1 })
+		require.NoError(t, s.stop())
+		require.Equal(t, []int64{b.Tasks[1]}, g.cutOf("describe"))
+		require.Empty(t, h.described(b.Tasks[1]), "the cut write is not recorded")
+
+		h.schedule(nil)
+		h.eventually(func() bool { return len(g.held("describe")) == 1 })
+		g.let(t, "describe", b.Tasks[1])
+		h.eventually(func() bool { return len(h.described(b.Tasks[1])) == 1 })
+
+		writes := h.runner.callsOf("describe")
+		require.Len(t, writes, 2)
+		assert.Equal(t, writes[0].body, writes[1].body)
+		covers(t, writes[1].body, 2, 2)
+	})
+}
+
+// The text a write gives is the same every time, from the same record.
+func TestBatchTextIsPure(t *testing.T) {
+	facts := []engine.Facts{verifiedFacts("aaa111"), verifiedFacts("bbb222"), queuedFacts}
+	facts[0].Section, facts[1].Section = "section-1", "section-2"
+
+	first, err := engine.BatchText(batchFact(batchOf(3, started), facts))
+	require.NoError(t, err)
+	assert.Contains(t, first, "section-2")
+
+	for range 100 {
+		again, err := engine.BatchText(batchFact(batchOf(3, started), facts))
+		require.NoError(t, err)
+		require.Equal(t, first, again)
+	}
+}
+
+// The text is written once a task is verified that the text written last does
+// not cover: never for the first, whose publish wrote it, and by the newest
+// verified task, at the batch's pull request.
+func TestBatchTextIsWrittenWhenATaskIsVerified(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(3)
+	h.plantRuns("aaa111", "bbb222", "ccc333")
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
+	s.passes(t, 3)
+	require.NoError(t, s.stop())
+
+	assert.Equal(t, []engine.DescribedPayload{{Tasks: 1}}, h.described(b.Tasks[0]), "the first publish's text")
+	assert.Equal(t, []engine.DescribedPayload{{Tasks: 2}}, h.described(b.Tasks[1]))
+	assert.Equal(t, []engine.DescribedPayload{{Tasks: 3, Complete: true}}, h.described(b.Tasks[2]))
+
+	writes := h.runner.callsOf("describe")
+	require.Len(t, writes, 2)
+
+	for i, w := range writes {
+		id := b.Tasks[i+1]
+		assert.Equal(t, id, w.task, "written by the newest verified task")
+		assert.Len(t, h.recordedOf(id, engine.DescribeStarted), 1, "claimed")
+
+		calls := h.runner.callsFor(id)
+		assert.Less(t, slices.Index(calls, "publish"), slices.Index(calls, "describe"), "once its change is on the pull request")
+	}
+
+	assert.Empty(t, s.errs())
+}
+
+// A batch that becomes complete has its text written once more, saying so,
+// and never again after that.
+func TestBatchTextWrittenOnceMoreAtCompletion(t *testing.T) {
+	t.Run("by its last task", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		h.plantRuns("aaa111", "bbb222")
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return len(h.described(b.Tasks[1])) == 1 })
+		s.passes(t, 5)
+
+		assert.Equal(t, []engine.DescribedPayload{{Tasks: 2, Complete: true}}, h.described(b.Tasks[1]))
+		assert.Len(t, h.runner.callsOf("describe"), 1, "never again")
+		assert.Empty(t, s.errs())
+	})
+
+	t.Run("finished early", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(3)
+		h.plantRuns("aaa111", "bbb222", "ccc333")
+		h.runner.prepares = []step[engine.PrepareResult]{{res: preparedOK}, {res: preparedOK}, {res: engine.PrepareResult{BaseCommit: preparedOK.BaseCommit, FailedStep: "setup"}}}
+
+		s := h.schedule(nil)
+		h.eventually(func() bool {
+			return h.statusOf(b.Tasks[2]) == engine.StatusBlocked && len(h.described(b.Tasks[1])) == 1
+		})
+		require.NoError(t, s.stop())
+
+		_, err := h.store.WriteBatch(t.Context(), b.ID, store.BatchWrite{Version: -1, FinishedAt: new(now)})
+		require.NoError(t, err)
+
+		s = h.schedule(nil)
+		h.eventually(func() bool { return len(h.described(b.Tasks[1])) == 2 })
+		s.passes(t, 5)
+
+		assert.Equal(t, []engine.DescribedPayload{{Tasks: 2}, {Tasks: 2, Complete: true}}, h.described(b.Tasks[1]))
+
+		writes := h.runner.callsOf("describe")
+		require.Len(t, writes, 2, "never again")
+		covers(t, writes[1].body, 2, 3)
+		assert.NotEqual(t, writes[0].body, writes[1].body, "it says the batch is complete")
+		assert.Empty(t, s.errs())
+	})
+}
+
+// A write that fails stops the newest verified task, and holds nothing else
+// back: the current task starts, runs and publishes while that stop is open.
+// A retry writes the text; a retry of a task that is no longer the newest
+// verified one only rests it.
+func TestFailedTextWriteHoldsNothingBack(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(3)
+	h.plantRuns("aaa111", "bbb222", "ccc333")
+	h.runner.describes = []step[struct{}]{{err: errors.New("forge-502")}, {err: errors.New("forge-503")}}
+
+	var third atomic.Bool
+
+	s := h.schedule(func(s *engine.Scheduler) {
+		s.Only = func(t store.Task) bool { return t.ID != b.Tasks[2] || third.Load() }
+	})
+	h.eventually(func() bool { return h.statusOf(b.Tasks[1]) == engine.StatusBlocked })
+
+	stop := h.lastStopOf(b.Tasks[1])
+	assert.Equal(t, engine.StopSandbox, stop.Reason)
+	assert.Equal(t, engine.ClearRetry, stop.Action)
+	assert.Contains(t, stop.Explanation, "forge-502")
+
+	third.Store(true)
+	s.Nudge()
+	h.eventually(func() bool { return h.verified(b.Tasks...) && h.statusOf(b.Tasks[2]) == engine.StatusBlocked })
+
+	assert.Equal(t, engine.StatusBlocked, h.statusOf(b.Tasks[1]), "its stop stayed open")
+	assert.Len(t, h.runner.callsOf("publish"), 3, "the third task published")
+	assert.Contains(t, h.lastStopOf(b.Tasks[2]).Explanation, "forge-503")
+
+	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[2]))
+	s.Nudge()
+	h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
+	assert.Equal(t, []engine.DescribedPayload{{Tasks: 3, Complete: true}}, h.described(b.Tasks[2]))
+
+	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[1]))
+	s.Nudge()
+	h.eventually(func() bool { return h.statusOf(b.Tasks[1]) == engine.StatusInReview })
+	s.passes(t, 3)
+
+	writes := h.runner.callsOf("describe")
+	require.Len(t, writes, 3, "the second task's retry writes nothing")
+	assert.Empty(t, h.described(b.Tasks[1]))
+	assert.Empty(t, s.errs())
+}
+
+// The text's write starts no container, so it takes no slot: a retry of a
+// failed one writes while the batch's current task holds the only slot.
+func TestBatchTextWriteTakesNoSlot(t *testing.T) {
+	h := newHarness(t)
+	h.set("concurrency", "1")
+	b := h.batchUnderWay(3)
+	h.plantRuns("aaa111", "bbb222", "ccc333")
+	h.runner.describes = []step[struct{}]{{err: errors.New("forge-502")}}
+	g := h.gate()
+
+	var third atomic.Bool
+
+	s := h.schedule(func(s *engine.Scheduler) {
+		s.Only = func(t store.Task) bool { return t.ID != b.Tasks[2] || third.Load() }
+	})
+	h.eventually(func() bool { return h.statusOf(b.Tasks[1]) == engine.StatusBlocked })
+
+	g.holdOn("work")
+	third.Store(true)
+	s.Nudge()
+	h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[2]}) })
+
+	var slotWaits atomic.Int64
+
+	s.watchEach(func() {
+		if s.Waiting(b.Tasks[1]) == engine.WaitingForSlot {
+			slotWaits.Add(1)
+		}
+	})
+
+	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[1]))
+	s.Nudge()
+	h.eventually(func() bool { return len(h.described(b.Tasks[1])) == 1 }, "written while the slot is taken")
+	assert.Equal(t, []int64{b.Tasks[2]}, g.held("work"), "the current task still holds the slot")
+	assert.Zero(t, slotWaits.Load())
+}
+
+// A section and the whole text each have a bound: a section past it is cut
+// at its publish, and a text whose sections pass the whole's has its longest
+// cut to one length, each ending with a line that says so.
+func TestBatchTextIsBounded(t *testing.T) {
+	const under = 60000 // what the whole must stay well below
+
+	t.Run("a section", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(1)
+		h.plantRuns("aaa111")
+
+		summary := strings.Repeat("a long summary\n", 5000) + "summary-tail"
+		h.runner.works[0].res.Summary = summary
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return h.verified(b.Tasks...) })
+		require.NoError(t, s.stop())
+
+		section := payloadOf[engine.PublishedPayload](t, h.recordedOf(b.Tasks[0], engine.Published)[0]).Section
+		assert.Contains(t, section, "Step 1")
+		assert.NotContains(t, section, "summary-tail")
+		assert.True(t, strings.HasSuffix(section, engine.CutLine), "it says it was cut")
+		assert.Less(t, len(section), len(summary))
+
+		body := h.runner.callsOf("publish")[0].pub.Body
+		assert.Contains(t, body, section)
+		assert.Less(t, utf8.RuneCountInString(body), under)
+	})
+
+	t.Run("the whole", func(t *testing.T) {
+		// Ten short sections, twenty of a middle length that one even share each
+		// would cut, and twenty long ones.
+		facts := make([]engine.Facts, engine.MaxBatchTasks)
+		long := func(i int) bool { return i >= 30 }
+
+		for i := range facts {
+			facts[i] = verifiedFacts("aaa111")
+
+			switch n := strconv.Itoa(i); {
+			case i < 10:
+				facts[i].Section = "short-" + n + strings.Repeat(" word", 18)
+			case !long(i):
+				facts[i].Section = "middle-" + n + strings.Repeat(" word", 215)
+			default:
+				facts[i].Section = "long-" + n + strings.Repeat("\nline of a long section", 300) + "\ntail-" + n + "!"
+			}
+		}
+
+		body, err := engine.BatchText(batchFact(batchOf(len(facts), started), facts))
+		require.NoError(t, err)
+		assert.Less(t, utf8.RuneCountInString(body), under)
+		assert.Equal(t, 20, strings.Count(body, engine.CutLine), "each long section is cut, and only those")
+
+		for i, f := range facts {
+			if !long(i) {
+				assert.Contains(t, body, f.Section, "a shorter section is whole")
+
+				continue
+			}
+
+			assert.Contains(t, body, "long-"+strconv.Itoa(i)+"\n")
+			assert.NotContains(t, body, "tail-"+strconv.Itoa(i)+"!")
+		}
+
+		facts = facts[:3]
+		body, err = engine.BatchText(batchFact(batchOf(len(facts), started), facts))
+		require.NoError(t, err)
+		assert.Zero(t, strings.Count(body, engine.CutLine), "nothing is cut when all fits")
+	})
 }

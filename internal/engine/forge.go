@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mhersson/cavu/internal/prompts"
@@ -79,18 +80,31 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 		return p.fault(ctx, o, 0, nil, fmt.Errorf("read the exported change's bundle: %w", err))
 	}
 
-	// The title and the text are written once: a person may edit them on the pull request.
-	req := PublishRequest{Bundle: bundle, Head: f.Export.HeadCommit, Branch: o.cfg.Repo.Branch}
-	if pr != nil {
-		req.Branch, req.Prev, req.Number = pr.Branch, pr.Head, pr.Number
-	} else {
-		if req.Title, req.Body, err = p.pullRequestText(v, o); err != nil {
+	// A task of a batch keeps its section of the batch's text in the record,
+	// rendered now: its run's end clears what the section is made of.
+	var section string
+	if v.Batch != nil {
+		if section, err = batchSection(v, o); err != nil {
 			return fmt.Errorf("task %d: publish: %w", p.taskID, err)
 		}
+	}
 
-		if b := v.Batch; b != nil {
-			req.Branch, req.Title = BranchName(b.Name), b.Name
-		}
+	// A plain task's title and text are written once, and a person may edit them
+	// on the pull request; a batch's text is written again until it is complete.
+	req := PublishRequest{Bundle: bundle, Head: f.Export.HeadCommit, Branch: o.cfg.Repo.Branch}
+
+	switch b := v.Batch; {
+	case pr != nil:
+		req.Branch, req.Prev, req.Number = pr.Branch, pr.Head, pr.Number
+	case b != nil: // the batch's first verified task opens its pull request
+		req.Branch, req.Title = BranchName(b.Name), b.Name
+		req.Body, err = batchText(BatchTextData{Name: b.Name, Tasks: 1, Size: len(b.Tasks), Sections: []string{section}})
+	default:
+		req.Title, req.Body, err = PullRequestText(pullRequestData(v, o))
+	}
+
+	if err != nil {
+		return fmt.Errorf("task %d: publish: %w", p.taskID, err)
 	}
 
 	res, err := p.Runner.Publish(ctx, o.cfg, req)
@@ -105,9 +119,13 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 		}, nil)
 	}
 
-	pub := PublishedPayload{Branch: res.Branch, Head: res.Head, Number: res.Number, URL: res.URL, NodeID: res.NodeID}
+	pub := PublishedPayload{Branch: res.Branch, Head: res.Head, Number: res.Number, URL: res.URL, NodeID: res.NodeID, Section: section}
 	if pr != nil {
 		pub.Number, pub.URL, pub.NodeID = pr.Number, pr.URL, pr.NodeID
+	}
+
+	if pr == nil && v.Batch != nil {
+		return p.result(ctx, o, nil, draft{Published, actorRunner, pub}, draft{Described, actorRunner, DescribedPayload{Tasks: 1}})
 	}
 
 	return p.result(ctx, o, nil, draft{Published, actorRunner, pub})
@@ -283,13 +301,41 @@ func (p *pass) reply(ctx context.Context, v view, a Action) error {
 	return p.result(ctx, o, nil, draft{Replied, actorRunner, struct{}{}})
 }
 
-// pullRequestText writes the title and the text of the task's pull request
-// from the record alone, so a retried publish writes the same.
-func (p *pass) pullRequestText(v view, o openRun) (title, body string, err error) {
+// describe writes the text of the batch's pull request as its newest verified
+// task, from the record alone. It runs with no run open, as a ready-marking does.
+func (p *pass) describe(ctx context.Context, v view, a Action) error {
+	body, covers, err := v.Batch.text()
+	if err != nil {
+		return fmt.Errorf("task %d: describe: %w", p.taskID, err)
+	}
+
+	pr := v.Facts.PR
+
+	cfg, err := p.forgeConfig(ctx, v.Task, 0, pr)
+	if err != nil {
+		return p.unconfigured(ctx, v, a, nil, err)
+	}
+
+	o := openRun{task: v.Task, cfg: cfg}
+
+	if err := p.claim(ctx, v, o, draft{DescribeStarted, actorEngine, DescribeStartedPayload{Why: a.Why}}); err != nil {
+		return err
+	}
+
+	if err := p.Runner.Describe(ctx, o.cfg, pr.Number, body); err != nil {
+		return p.fault(ctx, o, 0, nil, err)
+	}
+
+	return p.result(ctx, o, nil, draft{Described, actorRunner, covers})
+}
+
+// pullRequestData is what the text of the task's pull request says, from the
+// record alone, so a retried publish writes the same.
+func pullRequestData(v view, o openRun) PullRequestData {
 	// Decide publishes only an export, which follows an ended session.
 	f, s := v.Facts, v.Facts.Session
 
-	return PullRequestText(PullRequestData{
+	return PullRequestData{
 		TaskID: v.Task.ID, TaskTitle: v.Task.Title, TaskBody: v.Task.Body,
 		Title: s.Title, Summary: s.Summary, WhereToLook: s.WhereToLook, Assumptions: f.Assumptions, Flagged: f.Export.Flagged,
 		VerifyCommand: f.VerifyCommand, VerifyWaived: f.Verify == ResultWaived,
@@ -297,7 +343,7 @@ func (p *pass) pullRequestText(v view, o openRun) (title, body string, err error
 		ReviewFailed: f.Review.Failed, Open: f.Review.Open, Minor: f.Review.Minor,
 		Model: o.cfg.Agent.Model, Effort: o.cfg.Agent.Effort,
 		Duration: untilExport(v.events),
-	})
+	}
 }
 
 // untilExport is the time from the task's start to its newest export.
@@ -310,4 +356,114 @@ func untilExport(events []store.Event) time.Duration {
 	_, d := TurnsAndDuration(events[:i])
 
 	return d
+}
+
+// The bounds of a batch's pull request text, in bytes, which are never fewer
+// than its characters: each task's section, and the whole, well under the
+// 65,536 characters past which GitHub is known to refuse a text.
+const (
+	maxSection = 6000
+	maxText    = 50000
+)
+
+// cutLine ends a section cut for length.
+const cutLine = "\n\n*CAVU cut the rest of this section for its length.*"
+
+// BatchSectionData is what a task's section of its batch's text says: its
+// place in the batch, and of what a plain task's pull request text says the
+// task's title and id, the session's account of the change and the checks.
+type BatchSectionData struct {
+	Position int
+	PullRequestData
+}
+
+// BatchTextData is what the text of a batch's pull request says: the batch's
+// name, that it holds its first Tasks of Size tasks, whether the batch is
+// complete, and those tasks' sections in order.
+type BatchTextData struct {
+	Name        string
+	Tasks, Size int
+	Complete    bool
+	Sections    []string
+}
+
+// batchSection renders the task's section of its batch's text, cut to maxSection.
+func batchSection(v view, o openRun) (string, error) {
+	s, err := prompts.Render(prompts.BatchSection, BatchSectionData{Position: v.Batch.Position, PullRequestData: pullRequestData(v, o)})
+
+	return cut(strings.TrimSpace(s), maxSection), err
+}
+
+// text is the text of the batch's pull request from its row and its verified
+// tasks' sections alone, and what it covers.
+func (b *BatchFact) text() (string, DescribedPayload, error) {
+	covers := DescribedPayload{Tasks: b.State.Watcher + 1, Complete: b.State.Complete}
+	d := BatchTextData{Name: b.Name, Tasks: covers.Tasks, Size: len(b.Tasks), Complete: covers.Complete}
+
+	for _, f := range b.Facts[:covers.Tasks] {
+		d.Sections = append(d.Sections, f.Section)
+	}
+
+	body, err := batchText(d)
+
+	return body, covers, err
+}
+
+// batchText renders the text of a batch's pull request. When its sections
+// would take it past maxText, the longest are cut to one length, the most at
+// which the whole fits.
+func batchText(d BatchTextData) (string, error) {
+	body, err := prompts.Render(prompts.BatchPullRequest, d)
+	if err != nil || len(body) <= maxText {
+		return body, err
+	}
+
+	room := maxText - len(body)
+	for _, s := range d.Sections {
+		room += len(s)
+	}
+
+	d.Sections = fit(d.Sections, room)
+
+	return prompts.Render(prompts.BatchPullRequest, d)
+}
+
+// fit cuts the longest sections to one length, the most at which all of them
+// take at most room bytes.
+func fit(sections []string, room int) []string {
+	lens := make([]int, len(sections))
+	for i, s := range sections {
+		lens[i] = len(s)
+	}
+
+	slices.Sort(lens)
+
+	level := 0
+
+	for i, n := range lens {
+		if left := len(lens) - i; n*left > room {
+			level = room / left
+
+			break
+		}
+
+		room, level = room-n, n
+	}
+
+	out := make([]string, len(sections))
+	for i, s := range sections {
+		out[i] = cut(s, level)
+	}
+
+	return out
+}
+
+// cut keeps text that fits in n bytes, and else cuts it so that with cutLine
+// after it, it does.
+func cut(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+
+	return clip(text, max(0, n-len(cutLine))) + cutLine
 }

@@ -395,7 +395,9 @@ func (s *Scheduler) advance(ctx context.Context, r *round) {
 }
 
 // slotless reports whether an action starts no container, so its drive takes no slot.
-func slotless(k ActionKind) bool { return k == KindStop || k == KindReady || k == KindClean }
+func slotless(k ActionKind) bool {
+	return k == KindStop || k == KindReady || k == KindClean || k == KindDescribe
+}
 
 // busy counts the slots taken: one per drive that starts a container, and one
 // for a running check.

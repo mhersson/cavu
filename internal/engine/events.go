@@ -9,41 +9,43 @@ import "time"
 // Event types, each with the actor that records it. A type with a payload
 // encodes it as the struct named after the type with a Payload suffix.
 const (
-	TaskStarted    = "task_started"    // user, or engine in a batch's turn
-	HumanAnswered  = "human_answered"  // user
-	HumanRetried   = "human_retried"   // user
-	HumanCancelled = "human_cancelled" // user
-	HumanRestored  = "human_restored"  // user
-	RunStarted     = "run_started"     // engine
-	PrepareStarted = "prepare_started" // engine
-	Prepared       = "prepared"        // runner
-	PrepareFailed  = "prepare_failed"  // runner
-	SessionStarted = "session_started" // engine
-	AgentText      = "agent_text"      // agent
-	AgentTool      = "agent_tool"      // agent
-	RateLimit      = "rate_limit"      // agent
-	EgressDenied   = "egress_denied"   // runner
-	SessionEnded   = "session_ended"   // runner
-	SessionCut     = "session_cut"     // runner
-	VerifyStarted  = "verify_started"  // engine
-	VerifyEnded    = "verify_ended"    // runner
-	ReviewStarted  = "review_started"  // engine
-	ReviewEnded    = "review_ended"    // runner
-	ExportStarted  = "export_started"  // engine
-	Exported       = "exported"        // runner
-	PublishStarted = "publish_started" // engine
-	Published      = "published"       // runner
-	PRObserved     = "pr_observed"     // runner
-	ReadyStarted   = "ready_started"   // engine
-	PRReady        = "pr_ready"        // runner
-	ReplyStarted   = "reply_started"   // engine
-	Replied        = "replied"         // runner
-	Merged         = "merged"          // user
-	Stopped        = "stopped"         // engine
-	RunEnded       = "run_ended"       // engine
-	HomeRemoved    = "home_removed"    // engine
-	BatchJoined    = "batch_joined"    // user
-	BatchLeft      = "batch_left"      // user or engine
+	TaskStarted     = "task_started"     // user, or engine in a batch's turn
+	HumanAnswered   = "human_answered"   // user
+	HumanRetried    = "human_retried"    // user
+	HumanCancelled  = "human_cancelled"  // user
+	HumanRestored   = "human_restored"   // user
+	RunStarted      = "run_started"      // engine
+	PrepareStarted  = "prepare_started"  // engine
+	Prepared        = "prepared"         // runner
+	PrepareFailed   = "prepare_failed"   // runner
+	SessionStarted  = "session_started"  // engine
+	AgentText       = "agent_text"       // agent
+	AgentTool       = "agent_tool"       // agent
+	RateLimit       = "rate_limit"       // agent
+	EgressDenied    = "egress_denied"    // runner
+	SessionEnded    = "session_ended"    // runner
+	SessionCut      = "session_cut"      // runner
+	VerifyStarted   = "verify_started"   // engine
+	VerifyEnded     = "verify_ended"     // runner
+	ReviewStarted   = "review_started"   // engine
+	ReviewEnded     = "review_ended"     // runner
+	ExportStarted   = "export_started"   // engine
+	Exported        = "exported"         // runner
+	PublishStarted  = "publish_started"  // engine
+	Published       = "published"        // runner
+	PRObserved      = "pr_observed"      // runner
+	ReadyStarted    = "ready_started"    // engine
+	PRReady         = "pr_ready"         // runner
+	ReplyStarted    = "reply_started"    // engine
+	Replied         = "replied"          // runner
+	DescribeStarted = "describe_started" // engine
+	Described       = "described"        // runner
+	Merged          = "merged"           // user
+	Stopped         = "stopped"          // engine
+	RunEnded        = "run_ended"        // engine
+	HomeRemoved     = "home_removed"     // engine
+	BatchJoined     = "batch_joined"     // user
+	BatchLeft       = "batch_left"       // user or engine
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
@@ -251,6 +253,9 @@ type (
 		Number int    `json:"number"`
 		URL    string `json:"url"`
 		NodeID string `json:"node_id"`
+		// Section is a task of a batch's own part of the batch's text, rendered
+		// at the publish from facts its run's end clears.
+		Section string `json:"section,omitempty"`
 	}
 
 	PRObservedPayload = Observation
@@ -261,6 +266,17 @@ type (
 
 	ReplyStartedPayload struct {
 		Why string `json:"why"`
+	}
+
+	DescribeStartedPayload struct {
+		Why string `json:"why"`
+	}
+
+	// DescribedPayload is what a text CAVU wrote on a batch's pull request
+	// covers: the batch's first Tasks tasks, and whether it said the batch is complete.
+	DescribedPayload struct {
+		Tasks    int  `json:"tasks"`
+		Complete bool `json:"complete,omitempty"`
 	}
 
 	StoppedPayload struct {

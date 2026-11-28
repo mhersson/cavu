@@ -76,6 +76,8 @@ const (
 	KindWait    ActionKind = "wait"
 	KindStop    ActionKind = "stop"
 	KindStart   ActionKind = "start" // a batch's: start its current task
+
+	KindDescribe ActionKind = "describe" // write the text of the batch's pull request
 )
 
 // Stop reasons.
@@ -233,15 +235,6 @@ func decide(s Snapshot) Action {
 		return Action{Kind: KindNone, Why: "The change was merged."}
 	}
 
-	// A verified task of a batch rests: it takes no look and no slot.
-	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
-		if b.needlessHome(b.Position - 1) {
-			return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}
-		}
-
-		return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}
-	}
-
 	if f.stoppedFor(StopUsageLimit) && s.Now.Before(f.OpenStop.ResetsAt) {
 		return Action{Kind: KindWait, Why: "The usage limit has not reset yet.", Until: f.OpenStop.ResetsAt}
 	}
@@ -283,6 +276,12 @@ func decide(s Snapshot) Action {
 
 		// The claim of the action decided below closes the stop and a review's halt.
 		f.OpenStop, f.Review.Halt = nil, nil
+	}
+
+	// A verified task of a batch rests; after the retries of a fault, so a failed
+	// write of the batch's text is retried as any runner fault is.
+	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
+		return rest(f, b)
 	}
 
 	// A cancelled task is over: its pull request, open or closed, is not watched.
@@ -475,6 +474,23 @@ func decide(s Snapshot) Action {
 
 	return halt(StopAgentError, ClearRetry, "No rule matches the task's facts.",
 		"The task reached a state CAVU has no rule for.")
+}
+
+// rest decides for a verified task of a batch with no run open, which takes
+// no look and no slot: a home no session of it needs goes, and the newest
+// writes the batch's text when it is due, before any other step on the
+// batch's pull request, unless a stop waits for a person.
+func rest(f Facts, b *BatchFact) Action {
+	switch i := b.Position - 1; {
+	case b.needlessHome(i):
+		return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}
+	case f.OpenStop != nil:
+		return Action{Kind: KindNone, Why: "The task is stopped until a person acts."}
+	case i == b.State.Watcher && b.State.textDue():
+		return Action{Kind: KindDescribe, Why: "The text of the batch's pull request does not yet say what the pull request holds."}
+	}
+
+	return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}
 }
 
 // newRun opens a run. With a pull request only a person's retry after a fix

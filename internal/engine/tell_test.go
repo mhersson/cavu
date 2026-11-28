@@ -96,6 +96,9 @@ func TestEventText(t *testing.T) {
 		{engine.PRReady, struct{}{}, nil},
 		{engine.ReplyStarted, engine.ReplyStartedPayload{Why: "The follow-up run is over."}, []string{"The follow-up run is over."}},
 		{engine.Replied, struct{}{}, nil},
+		{engine.DescribeStarted, engine.DescribeStartedPayload{Why: "The text leaves out a task."}, []string{"The text leaves out a task."}},
+		{engine.Described, engine.DescribedPayload{Tasks: 3}, []string{"3"}},
+		{engine.Described, engine.DescribedPayload{Tasks: 4, Complete: true}, []string{"4"}},
 		{engine.HomeRemoved, engine.HomeRemovedPayload{Why: "The task can run no more."}, nil},
 		{engine.BatchJoined, engine.BatchJoinedPayload{Name: "Tab bar"}, []string{"Tab bar"}},
 		{engine.BatchLeft, engine.BatchLeftPayload{Name: "Tab bar"}, []string{"Tab bar"}},
@@ -129,6 +132,7 @@ func TestEveryEventTypeHasASentence(t *testing.T) {
 		engine.SessionEnded, engine.SessionCut, engine.VerifyStarted, engine.VerifyEnded, engine.ReviewStarted, engine.ReviewEnded,
 		engine.ExportStarted, engine.Exported, engine.PublishStarted, engine.Published, engine.PRObserved, engine.ReadyStarted, engine.PRReady,
 		engine.ReplyStarted, engine.Replied, engine.Merged, engine.Stopped, engine.RunEnded, engine.HomeRemoved, engine.BatchJoined, engine.BatchLeft,
+		engine.DescribeStarted, engine.Described,
 	}
 
 	for _, typ := range types {

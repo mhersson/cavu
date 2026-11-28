@@ -32,6 +32,9 @@ const (
 	Comments       = "comments"         // a reviewer's requests on the pull request, to the session that did the work; takes CommentsData
 	PullRequest    = "pull_request"     // the text of the pull request CAVU opens, not a prompt; takes the engine's PullRequestData
 	Reply          = "reply"            // CAVU's comment on its pull request after a follow-up run, not a prompt; takes ReplyData
+
+	BatchPullRequest = "batch_pull_request" // the text of a batch's pull request, not a prompt; takes the engine's BatchTextData
+	BatchSection     = "batch_section"      // one task's part of that text, not a prompt; takes the engine's BatchSectionData
 )
 
 // WorkData fills the work and readiness prompts. Images, here and in the

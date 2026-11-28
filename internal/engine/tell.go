@@ -108,7 +108,7 @@ func EventText(e store.Event) string {
 		return runText(decode[RunStartedPayload](e.Payload))
 	case SessionCut:
 		return "cut after " + counted(decode[SessionCutPayload](e.Payload).Turns, "turn")
-	case PublishStarted, ReadyStarted, ReplyStarted:
+	case PublishStarted, ReadyStarted, ReplyStarted, DescribeStarted:
 		return decode[struct{ Why string }](e.Payload).Why
 	case Published:
 		p := decode[PublishedPayload](e.Payload)
@@ -120,6 +120,13 @@ func EventText(e store.Event) string {
 		return "the pull request is marked ready for review"
 	case Replied:
 		return "the reviewers have CAVU's answer in a comment on the pull request"
+	case Described:
+		p := decode[DescribedPayload](e.Payload)
+		if p.Complete {
+			return fmt.Sprintf("the batch's pull request has its text, which holds %s and says the batch is complete", counted(p.Tasks, "task"))
+		}
+
+		return fmt.Sprintf("the batch's pull request has its text, which holds %s so far", counted(p.Tasks, "task"))
 	case HomeRemoved:
 		return "the task's home was removed after the run ended"
 	case BatchJoined:

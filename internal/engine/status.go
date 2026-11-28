@@ -172,10 +172,21 @@ type BatchState struct {
 	PR       *PRFact  // the batch's pull request, its head the watcher's; nil before the first publish
 	Heads    []string // every head its tasks published or took back
 	Status   Status
+
+	Described DescribedPayload // what the newest text CAVU wrote on the batch's pull request covers
 }
 
 // over reports a batch that is done or cancelled.
 func (s BatchState) over() bool { return s.Status == StatusDone || s.Status == StatusCancelled }
+
+// textDue reports whether the newest text written on the batch's pull request
+// leaves out a verified task, or does not say the batch is complete once it
+// is. Once a text said so, none is due again: a person may edit it from there.
+func (s BatchState) textDue() bool {
+	d := s.Described
+
+	return s.Watcher >= 0 && !s.over() && !d.Complete && (d.Tasks != s.Watcher+1 || s.Complete)
+}
 
 // needlessHome reports whether the batch's task at i is verified and keeps a
 // home that no session of it needs once a later task is verified.
@@ -206,6 +217,7 @@ func BatchStateOf(b store.Batch, facts []Facts) BatchState {
 		}
 
 		merged, closed = merged || f.Merged, closed || f.Cancelled
+		s.Described.Tasks, s.Described.Complete = max(s.Described.Tasks, f.Described.Tasks), s.Described.Complete || f.Described.Complete
 	}
 
 	if b.StartedAt != nil && (s.Current < 0 || b.FinishedAt != nil) {
