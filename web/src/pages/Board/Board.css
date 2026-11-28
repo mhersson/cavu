@@ -162,6 +162,8 @@
 /* A batch: one row whose opener covers it, and its tasks below it when opened. */
 .batch-row { position: relative }
 .batch-row .row-id .ic { margin: 0; color: var(--grey1) }
+/* The name leads to the batch's page, so it sits above the opener that covers the row. */
+.batch-row a.row-title { position: relative; z-index: 1; justify-self: start; color: var(--fg) }
 .batch-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12.5px; color: var(--grey2) }
 
 /* The group heads draw a status as an icon; a batch's marks keep their squares, its own status in lower case. */

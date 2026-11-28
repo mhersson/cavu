@@ -168,6 +168,8 @@ export type BatchRow = {
   needs_task: number | null
   needs_position: number | null
   stop_reason: StopReason | ''
+  // The batch's tasks in order.
+  task_ids: number[]
   waiting: string
   pull_request_ready: boolean
   created_at: string

@@ -1,0 +1,54 @@
+/* The list of drafts scrolls and the buttons under it stay in view. */
+.dialog.new-batch-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  max-height: calc(100dvh - 108px);
+}
+
+.new-batch-dialog > .new-batch {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.new-batch-dialog .drafts {
+  flex: 0 1 auto;
+  min-height: 180px;
+}
+
+.new-batch-dialog .pick-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.new-batch .field-name {
+  margin-bottom: 4px;
+  color: var(--grey2);
+  font-size: 12.5px;
+}
+
+.new-batch .new-task-hint {
+  margin: 0 0 8px;
+}
+
+.new-batch .picked {
+  margin: 8px 0 12px;
+}
+
+.new-batch .btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* On its own page the button stays at the foot of the screen while the drafts scroll under it. */
+.new-batch .new-task-create {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 0 12px;
+  background: var(--bg-dim);
+}
+
+.new-batch .new-task-create:empty {
+  display: none;
+}

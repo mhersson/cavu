@@ -46,6 +46,20 @@ export const ROWS: Row[] = plain([
   { id: 43, project: 'cavu', title: 'Add a login page', status: 'queued', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: 'Task 42, which this task depends on, is not done.', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:22:00Z' },
   { id: 44, project: 'cavu', title: 'Write the web app into the README', status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:30:00Z' },
 ]);
+// More drafts of cavu, in no batch: what New batch and Add a task offer.
+const free = (id: number, title: string, excerpt: string, image_count = 0): Row =>
+  ({ id, project: 'cavu', title, status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null,
+    pull_request_ready: false, created_at: '2026-11-19T20:00:00Z', batch: null, excerpt, image_count })
+ROWS.push(
+  free(80, 'Add a dark favicon', 'Use the outline logo, so the tab reads on a dark tab bar.'),
+  free(81, "Explain the board's filters in the README", 'One short section: the search, the project picker and Done and cancelled.'),
+  free(82, 'Resize large images before they are stored', 'Scale anything wider than 2560 pixels down, keeping its type, before it reaches the table.', 2),
+  free(83, 'Add the attachments table', 'Add a table for the images of a note: the note, the file name, the type, the size and the bytes. A note keeps at most ten.'),
+  free(84, 'Add the upload route', 'POST /api/notes/{id}/images takes one image and stores it in the attachments table. It answers 201 with the image.'),
+  free(85, 'Check the type and size of an upload', 'Keep PNG, JPEG, GIF and WebP of at most 10 MiB. Refuse anything else with a message a person can act on.', 1),
+  free(86, 'Serve an image with its own content type', 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with.', 2),
+  free(87, 'Show the images under a note', "List a note's images as thumbnails under its text, in the order they were added."),
+)
 
 const usage = (model: string, input: number, output: number, cache_read: number, cache_write: number, cost: number): Usage => ({ source: 'agent', model, input, output, cache_read, cache_write, cost_estimate_usd: cost });
 const base = (id: number, more: Partial<Task>): Task => {
@@ -289,8 +303,8 @@ VIEWS[44] = base(44, {
 
 // GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
 // member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
-type Member = [number, string, BatchMark, number?, Partial<Row>?]
-const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
+export type Member = [number, string, BatchMark, number?, Partial<Row>?]
+export const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
   const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
     id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
     needs_you_since: null, stop_reason: '' as const, waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T10:00:00Z',
@@ -298,7 +312,7 @@ const batch = (id: number, project: string, name: string, status: Batch['status'
   }))
   return {
     id, project, name, status, version: 3, size: tasks.length, verified: tasks.filter((t) => t.mark === 'verified' || t.mark === 'done').length, marks: tasks.map((t) => t.mark),
-    needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', waiting: '', pull_request_ready: false,
+    needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', task_ids: tasks.map((t) => t.id), waiting: '', pull_request_ready: false,
     created_at: '2026-11-19T10:00:00Z', started_at: started, tasks, complete: false, pull_request: null,
     branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), duration_ms: tasks.reduce((sum, t) => sum + t.duration_ms, 0), cost_estimate_usd: 0, cost_missing_sessions: 0,
     can: { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }, ...more,

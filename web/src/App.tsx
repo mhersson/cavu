@@ -12,6 +12,7 @@ import Board from './pages/Board/Board.tsx'
 import Login from './pages/Login/Login.tsx'
 import More from './pages/More/More.tsx'
 import NeedsYou from './pages/NeedsYou/NeedsYou.tsx'
+import NewBatch from './pages/NewBatch/NewBatch.tsx'
 import NewTask from './pages/NewTask/NewTask.tsx'
 import Projects from './pages/Projects/Projects.tsx'
 import Settings from './pages/Settings/Settings.tsx'
@@ -89,6 +90,7 @@ export default function App() {
           <Route path="/projects/:name" element={<Projects />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/new" element={<NewTask />} />
+          <Route path="/batches/new" element={<NewBatch />} />
           <Route path="/status" element={<Board title="Status" />} />
           <Route path="/more" element={<More />} />
         </Route>

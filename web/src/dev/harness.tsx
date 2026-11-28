@@ -8,7 +8,8 @@ import App from '../App.tsx'
 import { api } from '../api/client.ts'
 import { useLook } from '../theme/theme.ts'
 import type { Look } from '../theme/theme.ts'
-import { BATCHES, EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS } from './fixtures.ts'
+import type { Batch } from '../api/types.ts'
+import { BATCHES, batch as makeBatch, EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS, type Member } from './fixtures.ts'
 
 const query = new URLSearchParams(window.location.search)
 // empty=1 serves no task that needs a person.
@@ -36,6 +37,23 @@ const json = (body: unknown, status = 200) =>
 // order=newest and limit, as the server pages a list; a limit of 0 is all of it.
 function page<T>(list: T[], q: URLSearchParams): T[] {
   return (q.get('order') === 'newest' ? [...list].reverse() : list).slice(0, Number(q.get('limit')) || undefined)
+}
+
+// A batch with the tasks of ids in that order and the name, at the next version: a task it held keeps its run, and a
+// draft it takes in waits in a started batch. A task it no longer holds is a plain draft again.
+const inBatch = new Set<number>()
+function rebuilt(b: Batch, ids: number[], name = b.name): Batch {
+  const members = ids.map((id): Member => {
+    const t = b.tasks.find((x) => x.id === id)
+    if (t) return [id, t.title, t.mark, Math.round(t.duration_ms / 60000), { needs_you: t.needs_you, needs: t.needs, needs_you_since: t.needs_you_since, stop_reason: t.stop_reason, waiting: t.waiting }]
+    return [id, ROWS.find((r) => r.id === id)!.title, b.started_at ? 'waiting' : 'draft']
+  })
+  b.task_ids.forEach((id) => inBatch.delete(id))
+  ids.forEach((id) => inBatch.add(id))
+  const { complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd } = b
+  return makeBatch(b.id, b.project, name, b.status, b.started_at, members, {
+    complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, version: b.version + 1,
+  })
 }
 
 function answer(method: string, url: URL, body: string): Response | undefined {
@@ -68,6 +86,28 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     return json({ ...view, title: e.title ?? view.title, body: e.body ?? view.body, dependencies: dependencies ?? view.dependencies })
   }
 
+  // A new batch is a draft; an edit or an action sent with an older version is refused as the server refuses it; an action
+  // other than a delete leaves the batch as it was.
+  if (method === 'POST' && path === '/api/batches') {
+    const b = JSON.parse(body) as { project: string; name: string; tasks: number[] }
+    const draft = makeBatch(BATCHES.length + 1, b.project, b.name, 'draft', null, [], { can: { edit: true, rename: true, start: true, skip: false, finish: false, cancel: false, delete: true } })
+    BATCHES.push(rebuilt(draft, b.tasks))
+    return json(BATCHES.at(-1), 201)
+  }
+  const at = BATCHES.findIndex((b) => path.startsWith(`/api/batches/${b.id}`))
+  if (method !== 'GET' && at >= 0) {
+    const sent = JSON.parse(body) as { version: number; name?: string; tasks?: number[]; action?: string }
+    const b = BATCHES[at]
+    if (sent.version !== b.version) return json({ error: 'the batch has changed since it was read' }, 409)
+    if (sent.action === 'delete') {
+      b.task_ids.forEach((id) => inBatch.delete(id))
+      BATCHES.splice(at, 1)
+      return new Response(null, { status: 204 })
+    }
+    if (method === 'PATCH') BATCHES[at] = rebuilt(b, sent.tasks ?? b.task_ids, sent.name)
+    return json(BATCHES[at])
+  }
+
   if (method !== 'GET') return json({ error: 'not found' }, 404)
   if (path === '/api/health') return json(HEALTH)
   if (path === '/api/settings') return json(SETTINGS)
@@ -77,13 +117,14 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     const p = PROJECTS.find((x) => String(x.id) === project[1] || x.name === project[1])
     return p ? json(p) : json({ error: 'not found' }, 404)
   }
-  // A batch's tasks are in none of these rows, so batch=none leaves nothing out.
+  // The fixtures' batches hold none of these rows; batch=none leaves out those a batch made here holds.
   if (path === '/api/tasks') {
     const statuses = q.get('status')?.split(',')
     const kept = rows.filter(
       (r) =>
         (q.get('needs_you') !== 'true' || r.needs_you) &&
         (!q.get('project') || r.project === q.get('project')) &&
+        (q.get('batch') !== 'none' || !inBatch.has(r.id)) &&
         (!statuses || statuses.includes(r.status)),
     )
     return json({ tasks: page(kept, q) })
@@ -152,15 +193,16 @@ export function Apply() {
   return null
 }
 
-// click=TEXT[|TEXT] clicks in turn the first button, link or summary whose text, or label when it has no text, starts
-// with each TEXT, once the page shows it; each waits a second first, for what fill=, attach= or the one before brought.
+// click=TEXT[|TEXT] clicks in turn the first button, link, summary or label whose text, or label when it has no text,
+// starts with each TEXT, once the page shows it; each waits a second first, for what fill=, attach= or the one before
+// brought. An open dialog is searched first, and a label ticks its checkbox: click=New batch|#83 ticks draft 83.
 const clicks = query.get('click')?.split('|') ?? []
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 void (async () => {
   for (const text of clicks) {
     await wait(1000)
     for (let tries = 0; tries < 20; tries++) {
-      const target = [...document.querySelectorAll<HTMLElement>('button, a, summary')].find((e) => (e.textContent || e.getAttribute('aria-label'))?.startsWith(text))
+      const target = [...(document.querySelector('[role=dialog]') ?? document).querySelectorAll<HTMLElement>('button, a, summary, label')].find((e) => (e.textContent || e.getAttribute('aria-label'))?.startsWith(text))
       if (target) {
         target.click()
         target.scrollIntoView()
@@ -171,8 +213,10 @@ void (async () => {
   }
 })()
 
-// fill=1 writes a task into the new-task form's title and details once it shows, as a person types.
-if (query.get('fill') === '1') {
+// fill=1 writes a task into the new-task form's title and details once it shows, as a person types, or a name into the
+// new-batch form; find=TEXT types TEXT into that form's search of the drafts.
+const find = query.get('find')
+if (query.get('fill') === '1' || find) {
   const typed = (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
     if (!el) return
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value)
@@ -181,11 +225,15 @@ if (query.get('fill') === '1') {
   let tries = 0
   const timer = setInterval(() => {
     const form = document.querySelector('form.new-task')
-    if (form) {
+    if (form?.matches('.new-batch')) {
+      if (query.get('fill') === '1') typed(form.querySelector('input:not([type])'), 'Image attachments')
+      if (find) typed(form.querySelector<HTMLInputElement>('input[type=search]'), find)
+    } else if (form) {
       typed(form.querySelector('input:not([type])'), 'Fix the Save button hidden under its label')
       typed(form.querySelector('textarea'), 'On the profile page the Saved label sits on top of the Save button, so a click on the button lands on the label and nothing is saved. The first image shows it.')
     }
-    if (form || ++tries === 40) clearInterval(timer)
+    // The drafts' search shows once they are read.
+    if ((form && (!find || form.querySelector('input[type=search]'))) || ++tries === 40) clearInterval(timer)
   }, 100)
 }
 

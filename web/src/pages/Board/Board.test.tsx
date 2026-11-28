@@ -37,7 +37,7 @@ function batch(id: number, status: Status, tasks: [number, BatchMark][], more: P
   const b: BatchRow = {
     id, project: 'web', name, status, version: 1, size: tasks.length, verified: tasks.filter(([, m]) => m === 'verified').length,
     marks: tasks.map(([, m]) => m), needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null,
-    stop_reason: '', waiting: '', pull_request_ready: false, created_at: '2030-01-02T03:00:00Z',
+    stop_reason: '', task_ids: tasks.map(([t]) => t), waiting: '', pull_request_ready: false, created_at: '2030-01-02T03:00:00Z',
     started_at: status === 'draft' ? null : '2030-01-02T04:00:00Z', ...more,
   }
   return {
@@ -89,7 +89,8 @@ async function show(path = '/board') {
 }
 
 const group = (name: string) => screen.getByRole('region', { name })
-const titles = (name: string) => within(group(name)).queryAllByRole('link').map((l) => within(l).getByText(/^Task \d+$/).textContent)
+const taskLinks = (name: string) => within(group(name)).queryAllByRole('link').filter((l) => l.getAttribute('href')!.startsWith('/tasks/'))
+const titles = (name: string) => taskLinks(name).map((l) => within(l).getByText(/^Task \d+$/).textContent)
 
 test('each task is in the group of its status as served', async () => {
   serve({
@@ -123,7 +124,11 @@ test('the board asks for finished tasks and batches only when ticked', async () 
     '/api/tasks?status=done&order=newest&limit=30&batch=none',
     '/api/tasks?status=cancelled&order=newest&limit=30&batch=none',
   ])
-  expect(batchReads(calls).slice(1).map((c) => c.path)).toEqual(['/api/batches?status=draft,queued,running,blocked,in_review,done,cancelled'])
+  expect(batchReads(calls).slice(1).map((c) => c.path)).toEqual([
+    '/api/batches?status=draft,queued,running,blocked,in_review',
+    '/api/batches?status=done&order=newest&limit=30',
+    '/api/batches?status=cancelled&order=newest&limit=30',
+  ])
   expect(titles('done')).toEqual(['Task 2'])
   expect(titles('cancelled')).toEqual(['Task 3'])
   expect(within(group('done')).getByRole('button', { name: /Batch 8/ })).toBeInTheDocument()
@@ -212,6 +217,15 @@ test('a full finished group says it shows the newest', async () => {
   serve({ tasks: [...done, row(31, 'cancelled'), row(32, 'cancelled')] })
   await show('/board?finished=1')
   expect(within(group('done')).getByRole('heading')).toHaveTextContent('newest 30')
+  expect(within(group('cancelled')).getByRole('heading')).not.toHaveTextContent('newest')
+  expect(within(group('cancelled')).getByRole('heading')).toHaveTextContent('2')
+})
+
+test('a finished group whose batches reach the limit says it shows the newest too', async () => {
+  const done = Array.from({ length: 30 }, (_, i) => batch(i + 100, 'done', [[i + 200, 'done']]))
+  serve({ tasks: [row(1, 'done'), row(2, 'cancelled')], batches: [...done, batch(9, 'cancelled', [[91, 'verified']])] })
+  await show('/board?finished=1')
+  expect(within(group('done')).getByRole('heading')).toHaveTextContent('newest 31')
   expect(within(group('cancelled')).getByRole('heading')).not.toHaveTextContent('newest')
   expect(within(group('cancelled')).getByRole('heading')).toHaveTextContent('2')
 })
@@ -318,7 +332,7 @@ test('a batch is one row in the list of its status, and its tasks are in no list
   expect(names('draft')).toEqual(['Batch 7'])
   expect(titles('running')).toEqual(['Task 1'])
   expect(titles('blocked')).toEqual(['Task 2'])
-  expect(within(group('draft')).queryAllByRole('link')).toHaveLength(0)
+  expect(taskLinks('draft')).toHaveLength(0)
   expect(within(group('running')).getByRole('heading')).toHaveTextContent('2')
   expect(batchRow('Batch 5')).toHaveTextContent('1 of 3')
   expect(batchRow('Batch 5')).toHaveTextContent('the wait as served')
@@ -333,13 +347,13 @@ test('a batch opens to its tasks in order, each a link to its page, and closes a
   await show()
   const opener = within(group('running')).getByRole('button', { name: /Batch 5/ })
   expect(opener).toHaveAttribute('aria-expanded', 'false')
-  expect(within(group('running')).queryAllByRole('link')).toHaveLength(0)
+  expect(taskLinks('running')).toHaveLength(0)
   expect(batchReads(calls).map((c) => c.path)).not.toContain('/api/batches/5')
 
   fireEvent.click(opener)
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(opener).toHaveAttribute('aria-expanded', 'true')
-  const links = within(group('running')).getAllByRole('link')
+  const links = taskLinks('running')
   expect(links.map((l) => l.getAttribute('href'))).toEqual(['/tasks/53', '/tasks/51', '/tasks/52'])
   expect(links.map((l) => l.getAttribute('aria-current'))).toEqual([null, 'step', null])
   expect(links[0]).toHaveTextContent(duration(60000))
@@ -347,7 +361,7 @@ test('a batch opens to its tasks in order, each a link to its page, and closes a
 
   fireEvent.click(opener)
   expect(opener).toHaveAttribute('aria-expanded', 'false')
-  expect(within(group('running')).queryAllByRole('link')).toHaveLength(0)
+  expect(taskLinks('running')).toHaveLength(0)
 })
 
 test('the head counts tasks and batches, and the search and the project filter batches as they filter tasks', async () => {
@@ -368,6 +382,16 @@ test('the head counts tasks and batches, and the search and the project filter b
   expect(screen.queryByText('Parser rewrite')).toBeNull()
   expect(screen.queryByText('Follow-up to #1')).toBeNull()
   expect(counts()).toEqual(['1', '1'])
+  // A task's number finds the batch that holds it; a batch's own number is no task's.
+  fireEvent.change(search, { target: { value: '#61' } })
+  expect(within(group('draft')).getByText('Parser rewrite')).toBeInTheDocument()
+  expect(screen.queryByText('Follow-up to #1')).toBeNull()
+  expect(counts()).toEqual(['1', '1'])
+  fireEvent.change(search, { target: { value: '51' } })
+  expect(within(group('running')).getByText('Follow-up to #1')).toBeInTheDocument()
+  expect(screen.queryByText('Parser rewrite')).toBeNull()
+  fireEvent.change(search, { target: { value: '#6' } })
+  expect(screen.queryAllByRole('region')).toHaveLength(0)
   fireEvent.change(search, { target: { value: '' } })
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: 'api' } })
@@ -405,7 +429,7 @@ test('an event refetches the batches and the tasks of an opened row', async () =
   await show()
   fireEvent.click(screen.getByRole('button', { name: /Batch 5/ }))
   await act(() => vi.advanceTimersByTimeAsync(0))
-  expect(within(group('running')).getAllByRole('link')).toHaveLength(2)
+  expect(taskLinks('running')).toHaveLength(2)
 
   world.batches = [batch(5, 'blocked', [[51, 'verified'], [52, 'blocked']])]
   act(() => FakeEventSource.all[0].send(1, { task_id: 52 }))
@@ -459,4 +483,27 @@ test('an opened row keeps its tasks when a read of them fails, and a batch gone 
   expect(within(group('running')).queryByText('the server is restarting')).toBeNull()
   expect(batchReads(calls).filter((c) => c.path === '/api/batches/6')).toHaveLength(2)
   expect(batchReads(calls).filter((c) => c.path === '/api/batches/5')).toHaveLength(3)
+})
+
+test("a batch's name links to its page above the row's opener", async () => {
+  serve({ tasks: [], batches: [batch(5, 'running', [[51, 'running']])] })
+  await show()
+  const name = within(group('running')).getByRole('link', { name: 'Batch 5' })
+  expect(name).toHaveAttribute('href', '/batches/5')
+  expect(name.closest('.batch-row')).toContainElement(within(group('running')).getByRole('button', { name: /Batch 5/ }))
+})
+
+test('New batch opens its dialog with the project the board shows, and hands a project with no free draft to New task', async () => {
+  const calls = serve({ tasks: [row(1, 'draft', { project: 'web' })] })
+  await show('/board?project=api')
+  fireEvent.click(screen.getByRole('button', { name: 'New batch' }))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  const dialog = screen.getByRole('dialog', { name: 'New batch' })
+  expect(within(dialog).getByRole('combobox', { name: 'Project' })).toHaveValue('api')
+  expect(calls.map((c) => c.path)).toContain('/api/tasks?status=draft&batch=none&project=api')
+  expect(within(dialog).queryByRole('button', { name: 'Create' })).toBeNull()
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'New task' }))
+  expect(screen.queryByRole('dialog', { name: 'New batch' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument()
 })

@@ -4,6 +4,7 @@ import { api, ApiError, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchRow, Needs, Project, Row, Status, StopReason } from '../../api/types.ts'
 import { count, finishedLimit, readLists } from '../../components/lists.ts'
+import { NewBatchDialog } from '../../components/NewBatchDialog.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import StatusMark, { Marks } from '../../components/StatusMark.tsx'
@@ -28,7 +29,7 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
   const intended = useRef(params)
   const navigation = useNavigationType()
   const [projects, setProjects] = useState<Project[]>([])
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState<'' | 'task' | 'batch'>('')
   const input = useRef<HTMLInputElement>(null)
   const finished = params.get('finished') === '1'
   const project = params.get('project') ?? ''
@@ -92,7 +93,12 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
   return (
     <div className="page board-page">
       <PageHead title={title}>
-        {narrow ? picker : <button className="btn primary" onClick={() => setCreating(true)}>New task</button>}
+        {narrow ? picker : (
+          <>
+            <button className="btn" onClick={() => setCreating('batch')}>New batch</button>
+            <button className="btn primary" onClick={() => setCreating('task')}>New task</button>
+          </>
+        )}
       </PageHead>
       <div className="board-filters">
         <div className="board-control board-search">
@@ -126,7 +132,8 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
         </button>
       )}
       <Groups key={`${finished}/${project}`} project={project} finished={finished} search={search} clearFilters={clearFilters} />
-      {creating && <NewTaskDialog onClose={() => setCreating(false)} />}
+      {creating === 'task' && <NewTaskDialog onClose={() => setCreating('')} />}
+      {creating === 'batch' && <NewBatchDialog project={project} onClose={() => setCreating('')} onNewTask={() => setCreating('task')} />}
     </div>
   )
 }
@@ -189,8 +196,9 @@ function Groups({ project, finished, search, clearFilters }: {
     if (exactId) return query === '#' + r.id
     return query === String(r.id) || normalize(r.title).includes(query)
   })
-  // A batch has no number of its own to search for.
-  const shownBatches = batches.filter((b) => !query || (!exactId && normalize(b.name).includes(query)))
+  // A task's number finds the batch that holds it; a batch has no number of its own to search for.
+  const holds = (b: BatchRow) => b.task_ids.some((id) => (exactId ? '#' + id : String(id)) === query)
+  const shownBatches = batches.filter((b) => !query || holds(b) || (!exactId && normalize(b.name).includes(query)))
   const n = shown.length
   const m = shownBatches.length
   const unit = query
@@ -290,7 +298,7 @@ function BatchItem({ batch: b, showProject, open, view, toggle }: {
     <>
       <div className="board-row batch-row">
         <span className="row-id"><BoardIcon name="list" /></span>
-        <span className="row-title">{b.name}</span>
+        <Link className="row-title" to={`/batches/${b.id}`}>{b.name}</Link>
         {showProject && <span className="row-project"><BoardIcon name="project" />{b.project}</span>}
         <span className="row-notes">
           <span className="batch-progress">

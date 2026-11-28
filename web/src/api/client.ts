@@ -58,9 +58,10 @@ export async function api<T>(method: string, path: string, body?: unknown, optio
   return (await res.json()) as T
 }
 
-// The batches with any of the statuses, of one project or of all.
-export const listBatches = (statuses: Status[], project = '') =>
-  api<{ batches: BatchRow[] }>('GET', '/batches?status=' + statuses.join(',') + (project ? '&project=' + encodeURIComponent(project) : ''))
+// The batches with any of the statuses, of one project or of all; with a limit, only that many of the newest.
+export const listBatches = (statuses: Status[], project = '', limit = 0) =>
+  api<{ batches: BatchRow[] }>('GET', '/batches?status=' + statuses.join(',') + (limit ? `&order=newest&limit=${limit}` : '') +
+    (project ? '&project=' + encodeURIComponent(project) : ''))
     .then((r) => r.batches)
 
 export const getBatch = (id: number) => api<Batch>('GET', `/batches/${id}`)
