@@ -781,19 +781,18 @@ func markOf(b *BatchFact, i int) BatchMark {
 
 // canOf is what a person can do with the batch: change its list until it is
 // complete; rename or delete it until it starts, and start it on a project
-// that publishes; skip a stopped current task that is not the last to verify;
-// finish it with a task verified; and cancel it until it ends.
+// that publishes; and skip, finish or cancel it by the rules the engine's
+// actions refuse by.
 func canOf(b *BatchFact, r BatchRow, publish bool) BatchCan {
-	st, started := b.State, b.StartedAt != nil
-	live := started && b.EndedAt == nil && st.Status != StatusDone && st.Status != StatusCancelled
+	started := b.StartedAt != nil
 
 	return BatchCan{
-		Edit:   b.EndedAt == nil && !st.Complete,
+		Edit:   b.EndedAt == nil && !b.State.Complete,
 		Rename: !started,
 		Start:  !started && len(b.Tasks) > 0 && publish,
-		Skip:   live && !st.Complete && r.NeedsYou && st.Current < len(b.Tasks)-1,
-		Finish: live && !st.Complete && st.Watcher >= 0,
-		Cancel: live,
+		Skip:   cannotSkip(b, r.NeedsYou) == "",
+		Finish: cannotFinish(b) == "",
+		Cancel: cannotCancel(b) == "",
 		Delete: !started,
 	}
 }

@@ -850,7 +850,7 @@ func TestMarkRefusesAMember(t *testing.T) {
 	ctx := t.Context()
 	member, plain := e.draft(t), e.draft(t)
 
-	_, err := e.loop.CreateBatch(ctx, e.project.ID, "Tab bar", []int64{member})
+	_, err := e.loop.CreateBatch(ctx, e.project.ID, "Tab bar", []int64{member}, false)
 	require.NoError(t, err)
 
 	require.ErrorIs(t, replay.Mark(ctx, e.store, member, true), engine.ErrRefused)

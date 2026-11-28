@@ -93,8 +93,13 @@ func (n *Notifier) pass(ctx context.Context) {
 // names a subscription by its id, since its endpoint is a capability.
 func (n *Notifier) send(ctx context.Context, r engine.Row, subs []store.PushSubscription) []store.PushSubscription {
 	id := strconv.FormatInt(r.ID, 10)
-	m := Message{Title: titles[r.Needs] + " · " + r.Project, Body: r.Title, URL: "/tasks/" + id, Tag: "task-" + id}
+	m := Message{Title: titles[r.Needs] + " · " + r.Project, Body: bodyOf(r), URL: "/tasks/" + id, Tag: "task-" + id}
 	kept := subs[:0]
+
+	// The ready pull request of a complete batch is the batch's.
+	if r.Batch != nil && r.Needs == engine.NeedsReview {
+		m.URL = "/batches/" + strconv.FormatInt(r.Batch.ID, 10)
+	}
 
 	for _, sub := range subs {
 		if n.Focus.Looking(sub.ID) {
@@ -118,6 +123,22 @@ func (n *Notifier) send(ctx context.Context, r engine.Row, subs []store.PushSubs
 	}
 
 	return kept
+}
+
+// bodyOf is a push's text: the task's title, for a task of a batch with the
+// batch's name and the task's place, and for the ready pull request of a
+// complete batch, which is the batch's, the batch's name alone.
+func bodyOf(r engine.Row) string {
+	b := r.Batch
+
+	switch {
+	case b == nil:
+		return r.Title
+	case r.Needs == engine.NeedsReview:
+		return b.Name
+	}
+
+	return fmt.Sprintf("%s, task %d of %d: %s", b.Name, b.Position, b.Size, r.Title)
 }
 
 // report passes err to OnError unless ctx has ended.

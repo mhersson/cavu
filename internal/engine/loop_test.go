@@ -106,6 +106,7 @@ type fakeRunner struct {
 	readies    []step[struct{}]
 	replies    []step[struct{}]
 	describes  []step[struct{}]
+	forge      *fakeForge // when set, answers a look once observes is empty
 	releaseErr error
 	removeErr  error                                   // RemoveProject's
 	suggestion string                                  // every check's verify suggestion
@@ -131,6 +132,31 @@ var (
 	}
 	observedOK = engine.Observation{State: engine.PROpen, Draft: true, Head: "head456", Checks: engine.ChecksPassed}
 )
+
+// fakeForge is one pull request as GitHub keeps it, for tests whose looks come
+// in any order: a push moves its head while it is open, a ready-marking ends
+// its draft, and a test sets the rest.
+type fakeForge struct {
+	mu sync.Mutex
+	o  engine.Observation
+}
+
+func (f *fakeForge) set(edit func(o *engine.Observation)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	edit(&f.o)
+}
+
+func (f *fakeForge) seen() engine.Observation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	o := f.o
+	o.Failed, o.Comments = slices.Clone(o.Failed), slices.Clone(o.Comments)
+
+	return o
+}
 
 func (r *fakeRunner) begin(ctx context.Context, c call) error {
 	r.mu.Lock()
@@ -222,7 +248,16 @@ func (r *fakeRunner) Publish(ctx context.Context, c engine.RunConfig, p engine.P
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return pop(&r.publishes, publishedOK)
+	res, err := pop(&r.publishes, publishedOK)
+	if r.forge != nil && err == nil && res.Rejected == "" {
+		r.forge.set(func(o *engine.Observation) {
+			if o.State == engine.PROpen {
+				o.Head = res.Head
+			}
+		})
+	}
+
+	return res, err
 }
 
 func (r *fakeRunner) Observe(ctx context.Context, c engine.RunConfig, number int) (engine.Observation, error) {
@@ -232,6 +267,10 @@ func (r *fakeRunner) Observe(ctx context.Context, c engine.RunConfig, number int
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.forge != nil && len(r.observes) == 0 {
+		return r.forge.seen(), nil
+	}
 
 	return pop(&r.observes, observedOK)
 }
@@ -245,6 +284,9 @@ func (r *fakeRunner) Ready(ctx context.Context, c engine.RunConfig, nodeID strin
 	defer r.mu.Unlock()
 
 	_, err := pop(&r.readies, struct{}{})
+	if r.forge != nil && err == nil {
+		r.forge.set(func(o *engine.Observation) { o.Draft = false })
+	}
 
 	return err
 }

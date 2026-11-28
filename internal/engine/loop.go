@@ -468,7 +468,7 @@ func (p *pass) repair(ctx context.Context) error {
 func (p *pass) act(ctx context.Context, v view, a Action) error {
 	// A stop, a finish and a clean build no run config, so a broken setting
 	// cannot keep a person's cancel, or the ends that follow it, out of the
-	// record. A ready-marking and a reply run on a forge call's config.
+	// record. A ready-marking, a reply and a text's write run on a forge call's config.
 	switch a.Kind {
 	case KindStop:
 		var run *store.Run
@@ -506,6 +506,8 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 		return p.ready(ctx, v, a)
 	case KindReply:
 		return p.reply(ctx, v, a)
+	case KindDescribe:
+		return p.describe(ctx, v, a)
 	}
 
 	row := v.run
@@ -621,8 +623,13 @@ func (p *pass) unconfigured(ctx context.Context, v view, a Action, run *store.Ru
 	}
 
 	if full, ok := errors.AsType[imagesFull](cause); ok {
+		way := "Cancel the task"
+		if v.Batch != nil {
+			way = "Skip the task in its batch, or finish or cancel the batch"
+		}
+
 		sp = StoppedPayload{Reason: StopImages, Action: ClearRetry, Explanation: "The task's images " + full.hold() +
-			". Cancel the task, restore it to a draft, remove images and start it again."}
+			". " + way + ", then restore it to a draft, remove images and start it again."}
 	}
 
 	if a.NewRun {
@@ -1187,11 +1194,11 @@ func (p *pass) claim(ctx context.Context, v view, o openRun, drafts ...draft) er
 	return p.write(ctx, v.LastEventID, o.row.ID, nil, drafts...)
 }
 
-func (p *pass) result(ctx context.Context, o openRun, usage []store.Usage, d draft) error {
+func (p *pass) result(ctx context.Context, o openRun, usage []store.Usage, drafts ...draft) error {
 	ctx, cancel := recording(ctx)
 	defer cancel()
 
-	return p.write(ctx, -1, o.row.ID, usage, d)
+	return p.write(ctx, -1, o.row.ID, usage, drafts...)
 }
 
 // recording returns a context for recording a runner call's result. It ignores

@@ -80,7 +80,7 @@ func (s *server) addBatch(ctx context.Context, in newBatch) (int64, error) {
 		return 0, err
 	}
 
-	b, err := s.Loop.CreateBatch(ctx, project, in.Name, in.Tasks)
+	b, err := s.Loop.CreateBatch(ctx, project, in.Name, in.Tasks, false)
 	if err != nil {
 		return 0, err
 	}
