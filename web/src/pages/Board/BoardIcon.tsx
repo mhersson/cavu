@@ -13,7 +13,6 @@ const shapes = {
   project: <path d="M3.5 4c0-1 .7-2 2-2H13v12H5.5a1.5 1.5 0 0 1 0-3H13M3.5 4v8.5" />,
   chevron: <path d="m4 6 4 4 4-4" />,
   person: <><circle cx="8" cy="5" r="2" /><path d="M3.5 14v-1.5a4.5 4.5 0 0 1 9 0V14" /></>,
-  list: <path d="M6.5 4H14M6.5 8H14M6.5 12H14M2.2 3.2h1.6v1.6H2.2zm0 4h1.6v1.6H2.2zm0 4h1.6v1.6H2.2z" />,
 }
 
 export default function BoardIcon({ name }: { name: keyof typeof shapes }) {

@@ -11,7 +11,7 @@ import PageHead from '../../components/PageHead.tsx'
 import StatusMark, { Marks } from '../../components/StatusMark.tsx'
 import { clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
-import { XIcon } from '../../components/icons.tsx'
+import { ListIcon, XIcon } from '../../components/icons.tsx'
 import BoardIcon from './BoardIcon.tsx'
 import './Board.css'
 
@@ -298,7 +298,7 @@ function BatchItem({ batch: b, showProject, open, view, toggle }: {
   return (
     <>
       <div className="board-row batch-row">
-        <span className="row-id"><BoardIcon name="list" /></span>
+        <span className="row-id"><ListIcon /></span>
         <Link className="row-title" to={`/batches/${b.id}`}>{b.name}</Link>
         {showProject && <span className="row-project"><BoardIcon name="project" />{b.project}</span>}
         <span className="row-notes">
