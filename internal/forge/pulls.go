@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"unicode/utf8"
 )
 
 const (
@@ -144,6 +145,35 @@ func (c *Client) Comment(ctx context.Context, r Repo, a Access, number int, body
 	}
 
 	_, err = c.rest(ctx, r, token, http.MethodPost, fmt.Sprintf("%s/issues/%d/comments", r.path(), number), map[string]string{"body": body})
+
+	return err
+}
+
+// maxBodyChars is the most characters GitHub's refusal of a longer pull
+// request body names.
+const maxBodyChars = 65536
+
+// ErrBodyTooLong is what EditBody's error matches when GitHub refused the
+// body for its length.
+var ErrBodyTooLong = errors.New("forge: GitHub refused the pull request's text for its length")
+
+// EditBody replaces the body of pull request number and sends nothing else,
+// so its title is kept and a repeat changes nothing. A refusal for the body's
+// length matches ErrBodyTooLong.
+func (c *Client) EditBody(ctx context.Context, r Repo, a Access, number int, body string) error {
+	token, err := c.Token(ctx, r, a, ForAPI)
+	if err != nil {
+		return err
+	}
+
+	_, err = c.rest(ctx, r, token, http.MethodPatch, fmt.Sprintf("%s/pulls/%d", r.path(), number), map[string]string{"body": body})
+
+	// GitHub also answers 422 to a request it takes for spam.
+	if he, ok := errors.AsType[*httpError](err); ok && he.status == http.StatusUnprocessableEntity {
+		if n := utf8.RuneCountInString(body); n > maxBodyChars {
+			return fmt.Errorf("%w: %d characters, at most %d: %w", ErrBodyTooLong, n, maxBodyChars, err)
+		}
+	}
 
 	return err
 }
