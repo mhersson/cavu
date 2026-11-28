@@ -91,7 +91,10 @@ func TestMCPTools(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 
-	assert.ElementsMatch(t, []string{"create_task", "get_task", "list_tasks", "run_task", "cancel_task", "answer_task", "list_projects", "edit_task"}, names)
+	assert.ElementsMatch(t, []string{
+		"create_task", "get_task", "list_tasks", "run_task", "cancel_task", "answer_task", "list_projects", "edit_task",
+		"create_batch", "get_batch", "run_batch", "cancel_batch",
+	}, names)
 }
 
 // depIDs lists the ids of a task's dependencies.
@@ -430,4 +433,181 @@ func TestMCPInternalErrorsHoldNoDetail(t *testing.T) {
 	require.NoError(t, err)
 	refused(t, res)
 	assert.NotContains(t, res.Content[0].(*mcp.TextContent).Text, errDisk.Error())
+}
+
+// call calls the tool and returns its result, refused or not.
+func call(t *testing.T, cs *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
+	t.Helper()
+
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	require.NoError(t, err)
+
+	return res
+}
+
+func TestMCPCreateBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	f.addProject(t, quiet)
+	cs := f.client(t)
+
+	first, second := f.task(t, `{"project": "site", "title": "First"}`), f.task(t, `{"project": "site", "title": "Second"}`)
+
+	got := tool(t, cs, "create_batch", map[string]any{"project": "site", "name": "Two steps", "tasks": []int64{second, first}})
+	assert.Equal(t, "draft", got["status"])
+	assert.Equal(t, []any{float64(second), float64(first)}, got["task_ids"])
+	assert.Equal(t, f.readBatch(t, int64(got["id"].(float64))), got, "the batch as REST shows it")
+	assert.Equal(t, got, tool(t, cs, "get_batch", map[string]any{"id": got["id"]}))
+	assert.Zero(t, f.nudges.Load())
+
+	t.Run("with start", func(t *testing.T) {
+		task := f.task(t, `{"project": "site", "title": "Third"}`)
+
+		got := tool(t, cs, "create_batch", map[string]any{"project": "site", "name": "Started", "tasks": []int64{task}, "start": true})
+		assert.Equal(t, "running", got["status"])
+		assert.Equal(t, int32(1), f.nudges.Load())
+		assert.Equal(t, f.readBatch(t, int64(got["id"].(float64))), got)
+	})
+
+	t.Run("a start the project cannot take", func(t *testing.T) {
+		task := f.task(t, `{"project": "quiet", "title": "Held"}`)
+		before, nudges := f.written(t), f.nudges.Load()
+
+		status, body := f.call(t, "POST /api/batches", fmt.Sprintf(`{"project": "quiet", "name": "Held", "tasks": [%d], "start": true}`, task))
+		require.Equal(t, http.StatusBadRequest, status, body)
+
+		res := call(t, cs, "create_batch", map[string]any{"project": "quiet", "name": "Held", "tasks": []int64{task}, "start": true})
+		refused(t, res)
+		assert.Equal(t, object(t, body)["error"], res.Content[0].(*mcp.TextContent).Text, "the tool refuses as the route does")
+		assert.Equal(t, before, f.written(t), "no batch is made and no task written")
+		assert.Equal(t, nudges, f.nudges.Load())
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		for _, args := range []map[string]any{
+			{"project": "nope", "name": "New", "tasks": []int64{first}},
+			{"project": "site", "name": "New", "tasks": []int64{first}},
+			{"project": "site", "name": "New", "tasks": []int64{}},
+		} {
+			before := f.written(t)
+
+			refused(t, call(t, cs, "create_batch", args))
+			assert.Equal(t, before, f.written(t), "a refused call writes nothing")
+		}
+
+		refused(t, call(t, cs, "get_batch", map[string]any{"id": 99}))
+	})
+}
+
+func TestMCPRunBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	task := f.task(t, `{"project": "site", "title": "First"}`)
+	id := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "One step", "tasks": [%d]}`, task))
+
+	got := tool(t, cs, "run_batch", map[string]any{"id": id})
+	assert.Equal(t, "running", got["status"])
+	assert.Equal(t, int32(1), f.nudges.Load())
+	assert.Equal(t, f.readBatch(t, id), got, "the batch as REST shows it")
+
+	for name, id := range map[string]int64{"a started batch": id, "a batch that does not exist": 99} {
+		t.Run(name, func(t *testing.T) {
+			before := f.written(t)
+
+			refused(t, call(t, cs, "run_batch", map[string]any{"id": id}))
+			assert.Equal(t, before, f.written(t))
+			assert.Equal(t, int32(1), f.nudges.Load())
+		})
+	}
+}
+
+func TestMCPRunTaskOnAMember(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	drafted := f.task(t, `{"project": "site", "title": "In a draft batch"}`)
+	f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Not yet started", "tasks": [%d]}`, drafted))
+
+	first, waiting := f.task(t, `{"project": "site", "title": "First"}`), f.task(t, `{"project": "site", "title": "Waiting"}`)
+	f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Under way", "tasks": [%d, %d], "start": true}`, first, waiting))
+
+	for id, batch := range map[int64]string{drafted: "Not yet started", waiting: "Under way"} {
+		before, nudges := f.written(t), f.nudges.Load()
+
+		res := call(t, cs, "run_task", map[string]any{"id": id})
+		refused(t, res)
+
+		status, body := f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "start"}`)
+		require.Equal(t, http.StatusBadRequest, status, body)
+
+		text := res.Content[0].(*mcp.TextContent).Text
+		assert.Equal(t, object(t, body)["error"], text, "the tool passes the engine's refusal on")
+		assert.Contains(t, text, batch, "the refusal names the batch")
+		assert.Equal(t, before, f.written(t))
+		assert.Equal(t, nudges, f.nudges.Load())
+	}
+}
+
+func TestMCPCancelBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	first, second := f.task(t, `{"project": "site", "title": "First"}`), f.task(t, `{"project": "site", "title": "Second"}`)
+	id := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Called off", "tasks": [%d, %d], "start": true}`, first, second))
+	f.add(t, first, engine.TaskStarted, engine.TaskStartedPayload{Batch: "Called off"})
+	f.add(t, first, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+
+	nudges := f.nudges.Load()
+
+	got := tool(t, cs, "cancel_batch", map[string]any{"id": id})
+	assert.Equal(t, "cancelled", got["status"])
+	assert.Equal(t, []any{float64(first)}, got["task_ids"])
+	assert.Equal(t, f.readBatch(t, id), got, "the batch as REST shows it")
+	assert.Equal(t, nudges+1, f.nudges.Load(), "the cancel nudges the scheduler, which stops the running session")
+	assert.Equal(t, "cancelled", f.view(t, first)["status"])
+	assert.Nil(t, f.view(t, second)["batch"], "a task that never started is a plain draft")
+
+	draft := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Not started", "tasks": [%d]}`, f.task(t, `{"project": "site", "title": "Third"}`)))
+
+	for name, id := range map[string]int64{"a cancelled batch": id, "a draft batch": draft, "a batch that does not exist": 99} {
+		t.Run(name, func(t *testing.T) {
+			before, nudges := f.written(t), f.nudges.Load()
+
+			refused(t, call(t, cs, "cancel_batch", map[string]any{"id": id}))
+			assert.Equal(t, before, f.written(t))
+			assert.Equal(t, nudges, f.nudges.Load())
+		})
+	}
+}
+
+func TestMCPCancelTaskOfAStartedBatch(t *testing.T) {
+	f := newServer(t)
+	f.addProject(t, site)
+	cs := f.client(t)
+
+	verified, current, waiting := f.task(t, `{"project": "site", "title": "Verified"}`),
+		f.task(t, `{"project": "site", "title": "Current"}`), f.task(t, `{"project": "site", "title": "Waiting"}`)
+	f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Under way", "tasks": [%d, %d, %d], "start": true}`, verified, current, waiting))
+	f.verify(t, verified, "Under way")
+	f.add(t, current, engine.TaskStarted, engine.TaskStartedPayload{Batch: "Under way"})
+
+	for _, id := range []int64{verified, current, waiting} {
+		before, nudges := f.written(t), f.nudges.Load()
+
+		res := call(t, cs, "cancel_task", map[string]any{"id": id})
+		refused(t, res)
+
+		status, body := f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "cancel"}`)
+		require.Equal(t, http.StatusBadRequest, status, body)
+
+		text := res.Content[0].(*mcp.TextContent).Text
+		assert.Equal(t, object(t, body)["error"], text, "the tool passes the engine's refusal on")
+		assert.Contains(t, text, "Under way", "the refusal names the batch")
+		assert.Equal(t, before, f.written(t))
+		assert.Equal(t, nudges, f.nudges.Load())
+	}
 }

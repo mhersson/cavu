@@ -166,6 +166,7 @@ Every step above can be done with commands instead, for those who prefer a termi
 - [GitHub access](docs/github-access.md): what CAVU needs of a GitHub App or a personal access token, and how to set each up.
 - [Running the server](docs/running.md): `cavu serve`, the service, a phone, a proxy or a tunnel, notifications and upgrading.
 - [Tasks](docs/tasks.md): adding, running and answering tasks, the pull request and its stops, and budgets.
+- [Batches](docs/batches.md): a project's draft tasks run one after another into one pull request, and what to do when one stops.
 - [Configuration](docs/configuration.md): building from source, settings and secrets, projects, the doctor, skills, Go and Python projects and replaying.
 - [Security](docs/security.md): what stays outside the sandbox, who may steer the agent, and what a pull request and the network reveal.
 - [API](docs/api.md): the HTTP API and the MCP tools.

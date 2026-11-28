@@ -39,12 +39,21 @@ func (s *server) tasks(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	newest, err := newestFirst(q.Get("order"))
-	if err != nil {
+	lq := engine.ListQuery{Limit: int(limit)}
+
+	if lq.Newest, err = newestFirst(q.Get("order")); err != nil {
 		return err
 	}
 
-	l, err := s.listTasks(r.Context(), in, int(limit), newest)
+	switch b := q.Get("batch"); b {
+	case "":
+	case "none":
+		lq.NoBatch = true
+	default:
+		return &apiError{http.StatusBadRequest, fmt.Sprintf("batch %q: want none", b)}
+	}
+
+	l, err := s.listTasks(r.Context(), in, lq)
 	if err != nil {
 		return err
 	}
@@ -55,32 +64,19 @@ func (s *server) tasks(w http.ResponseWriter, r *http.Request) error {
 }
 
 // listTasks lists the tasks the query keeps, of the live project, with any of
-// the statuses separated by commas: oldest first, or newest first with newest,
-// and at most limit of them when it is not 0.
-func (s *server) listTasks(ctx context.Context, in taskQuery, limit int, newest bool) (taskList, error) {
-	q := engine.ListQuery{NeedsYou: in.NeedsYou, Newest: newest, Limit: limit}
+// the statuses separated by commas, in the order and to the limit q gives.
+func (s *server) listTasks(ctx context.Context, in taskQuery, q engine.ListQuery) (taskList, error) {
+	q.NeedsYou = in.NeedsYou
 
+	var err error
 	if in.Project != "" {
-		p, err := s.Store.ProjectByName(ctx, in.Project)
-		if errors.Is(err, store.ErrNotFound) {
-			return taskList{}, &apiError{http.StatusBadRequest, fmt.Sprintf("project %q does not exist", in.Project)}
-		}
-
-		if err != nil {
+		if q.ProjectID, err = s.projectNamed(ctx, in.Project); err != nil {
 			return taskList{}, err
 		}
-
-		q.ProjectID = p.ID
 	}
 
-	if in.Status != "" {
-		for st := range strings.SplitSeq(string(in.Status), ",") {
-			if !slices.Contains(statuses, engine.Status(st)) {
-				return taskList{}, &apiError{http.StatusBadRequest, fmt.Sprintf("status %q: want one of %v, or several separated by commas", st, statuses)}
-			}
-
-			q.Statuses = append(q.Statuses, engine.Status(st))
-		}
+	if q.Statuses, err = statusList(string(in.Status)); err != nil {
+		return taskList{}, err
 	}
 
 	rows, err := s.Loop.List(ctx, q, s.Waiting)
@@ -89,6 +85,40 @@ func (s *server) listTasks(ctx context.Context, in taskQuery, limit int, newest 
 	}
 
 	return taskList{Tasks: rows}, nil
+}
+
+// projectNamed gives the id of the live project called name; a name no project
+// has is the caller's to fix.
+func (s *server) projectNamed(ctx context.Context, name string) (int64, error) {
+	p, err := s.Store.ProjectByName(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, &apiError{http.StatusBadRequest, fmt.Sprintf("project %q does not exist", name)}
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("project %q: %w", name, err)
+	}
+
+	return p.ID, nil
+}
+
+// statusList reads statuses separated by commas, none for "".
+func statusList(v string) ([]engine.Status, error) {
+	if v == "" {
+		return nil, nil
+	}
+
+	var out []engine.Status
+
+	for st := range strings.SplitSeq(v, ",") {
+		if !slices.Contains(statuses, engine.Status(st)) {
+			return nil, &apiError{http.StatusBadRequest, fmt.Sprintf("status %q: want one of %v, or several separated by commas", st, statuses)}
+		}
+
+		out = append(out, engine.Status(st))
+	}
+
+	return out, nil
 }
 
 // newTask is what a request gives a new task, over REST and MCP. The optional
@@ -118,17 +148,13 @@ func (s *server) createTask(w http.ResponseWriter, r *http.Request) error {
 // addTask stores the task with the requester, and starts it when in asks. A
 // start the project cannot take creates nothing.
 func (s *server) addTask(ctx context.Context, in newTask, requester string) (int64, error) {
-	p, err := s.Store.ProjectByName(ctx, in.Project)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, &apiError{http.StatusBadRequest, fmt.Sprintf("project %q does not exist", in.Project)}
-	}
-
+	project, err := s.projectNamed(ctx, in.Project)
 	if err != nil {
-		return 0, fmt.Errorf("project %q: %w", in.Project, err)
+		return 0, err
 	}
 
 	t, err := s.Loop.AddTask(ctx, store.Task{
-		ProjectID: p.ID, Title: in.Title, Body: in.Body, Requester: requester,
+		ProjectID: project, Title: in.Title, Body: in.Body, Requester: requester,
 	}, in.DependsOn, in.Start)
 	if errors.Is(err, engine.ErrNoBaseline) {
 		return 0, &apiError{http.StatusBadRequest, fmt.Sprintf("%v; check the project, or waive its verify", err)}

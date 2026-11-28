@@ -16,6 +16,11 @@ type taskRef struct {
 	ID int64 `json:"id" jsonschema:"the task's id"`
 }
 
+// batchRef names a batch.
+type batchRef struct {
+	ID int64 `json:"id" jsonschema:"the batch's id"`
+}
+
 // taskQuery narrows a list of tasks.
 type taskQuery struct {
 	Project  string        `json:"project,omitempty" jsonschema:"keep the tasks of the project with this name"`
@@ -48,7 +53,7 @@ type projectItem struct {
 
 // tools returns the handler of the MCP tools. It is stateless, so it keeps no
 // session between requests, and answers in JSON. Each tool calls what the
-// matching REST handler calls, and gives a task as REST gives it.
+// matching REST handler calls, and gives a task or a batch as REST gives it.
 func (s *server) tools() http.Handler {
 	// The SDK's defaults advertise listChanged and logging, which makes a current
 	// client open a stream that lasts its whole connection. The list never changes.
@@ -67,7 +72,9 @@ func (s *server) tools() http.Handler {
 	addTool(srv, "get_task", "Show a task: its status, its open stop and the action that clears it, its questions, its change, its review and its budget.",
 		func(ctx context.Context, in taskRef) (engine.View, error) { return s.Loop.View(ctx, in.ID, s.Waiting) })
 	addTool(srv, "list_tasks", "List the tasks, oldest first; a project, a status and needs_you, when given, narrow the list.",
-		func(ctx context.Context, in taskQuery) (taskList, error) { return s.listTasks(ctx, in, 0, false) })
+		func(ctx context.Context, in taskQuery) (taskList, error) {
+			return s.listTasks(ctx, in, engine.ListQuery{})
+		})
 	addTool(srv, "edit_task", "Edit a draft task's title, body or dependencies, or remove its images, before it is started. A field left out keeps its value.",
 		func(ctx context.Context, in taskChange) (engine.View, error) {
 			if err := s.edit(ctx, in.ID, in.taskEdit); err != nil {
@@ -76,14 +83,35 @@ func (s *server) tools() http.Handler {
 
 			return s.Loop.View(ctx, in.ID, s.Waiting)
 		})
-	addTool(srv, "run_task", "Start a draft task, or retry a stopped one; a task stopped on a question needs an answer instead.",
+	addTool(srv, "run_task", "Start a draft task, or retry a stopped one; a task stopped on a question needs an answer instead. A draft in a batch starts with its batch: run_batch starts a draft batch, and a started one starts the task in its turn.",
 		s.runTask)
-	addTool(srv, "cancel_task", "Cancel a task.",
+	addTool(srv, "cancel_task", "Cancel a task. A task of a batch that has started is refused: an agent can cancel the whole batch with cancel_batch, and taking the task out, skipping it or finishing the batch early is a person's.",
 		func(ctx context.Context, in taskRef) (engine.View, error) { return s.perform(ctx, in.ID, "cancel", "") })
 	addTool(srv, "answer_task", "Answer the questions a task stopped on; any other task is refused.",
 		s.answerTask)
 	addTool(srv, "list_projects", "List the projects, and whether each is runnable: whether its tasks may start.",
 		s.listProjects)
+	addTool(srv, "create_batch", "Make a batch of draft tasks of one project, each filed with create_task first and with no depends_on: CAVU runs them one at a time in the order given, each from the commit the one before it verified, into one pull request named after the batch. With start, start it as well, which its project must allow by publishing its changes. An agent cannot reorder a batch, skip a task, finish a batch early or delete one; cancel_task on a task of a batch that has not started takes it out as it cancels it.",
+		func(ctx context.Context, in newBatch) (engine.BatchView, error) {
+			id, err := s.addBatch(ctx, in)
+			if err != nil {
+				return engine.BatchView{}, err
+			}
+
+			return s.Loop.BatchView(ctx, id, s.Waiting)
+		})
+	addTool(srv, "get_batch", "Show a batch: its status, its tasks in order with each one's mark, what it needs of a person and on which task, and its pull request.",
+		func(ctx context.Context, in batchRef) (engine.BatchView, error) {
+			return s.Loop.BatchView(ctx, in.ID, s.Waiting)
+		})
+	addTool(srv, "run_batch", "Start a draft batch, whose tasks CAVU then starts one at a time. A task of the batch that stopped is retried with run_task, or answered with answer_task.",
+		func(ctx context.Context, in batchRef) (engine.BatchView, error) {
+			return s.actOnBatchNow(ctx, in, s.Loop.StartBatch)
+		})
+	addTool(srv, "cancel_batch", "Cancel a batch that has started: every task of it that started is cancelled, a running one stopped, and the others are plain drafts again. Its pull request stays open, no longer watched.",
+		func(ctx context.Context, in batchRef) (engine.BatchView, error) {
+			return s.actOnBatchNow(ctx, in, s.Loop.CancelBatch)
+		})
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody,
@@ -130,6 +158,21 @@ func (s *server) runTask(ctx context.Context, in taskRef) (engine.View, error) {
 	}
 
 	return s.perform(ctx, in.ID, action, "")
+}
+
+// actOnBatchNow records act on the batch from the version it has now, since an
+// agent holds none, and answers with the batch.
+func (s *server) actOnBatchNow(ctx context.Context, in batchRef, act func(context.Context, int64, int64) error) (engine.BatchView, error) {
+	b, err := s.Store.Batch(ctx, in.ID)
+	if err != nil {
+		return engine.BatchView{}, err
+	}
+
+	if err := s.nudged(act(ctx, in.ID, b.Version)); err != nil {
+		return engine.BatchView{}, err
+	}
+
+	return s.Loop.BatchView(ctx, in.ID, s.Waiting)
 }
 
 // answerTask answers the open question of a task. The engine refuses a task with
