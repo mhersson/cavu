@@ -91,6 +91,17 @@ func TestEveryPromptRenders(t *testing.T) {
 				"what-49", "why-50",
 			},
 		},
+		{
+			name: prompts.BatchSection, data: engine.BatchSectionData{Position: 57, PullRequestData: pr},
+			values: []string{
+				"57", "4242", "title-33", "summary-35", "where-36", "assumption-37", "verify-38", "failed-39", "workflow-42",
+				"instruction-43", "large-44", "where-45", "what-46", "why-47", "where-48", "what-49", "why-50",
+			},
+		},
+		{
+			name: prompts.BatchPullRequest, data: engine.BatchTextData{Name: "name-58", Tasks: 2, Size: 59, Sections: []string{"section-60", "section-61"}},
+			values: []string{"name-58", "59", "section-60", "section-61"},
+		},
 		{name: prompts.Reply, data: prompts.ReplyData{TaskID: 5151, Summary: "summary-52", Changed: true}, values: []string{"5151", "summary-52"}},
 		{name: prompts.Reply, data: prompts.ReplyData{TaskID: 5353, Summary: "summary-54"}, values: []string{"5353", "summary-54"}},
 	}

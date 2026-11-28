@@ -1,6 +1,12 @@
 package engine
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+
+	"github.com/mhersson/cavu/internal/store"
+)
 
 // Status is where a task stands, as a person sees it.
 type Status string
@@ -61,10 +67,21 @@ func Needs(s Snapshot) (string, time.Time) {
 
 	switch StatusOf(f) {
 	case StatusBlocked:
-		if f.OpenStop.Action != ClearNone && !f.retriesFault(s.Caps) {
+		// Decide retries no fault of a verified task of a batch once a later task
+		// is verified: that task's text covers its own.
+		b := s.Batch
+		retried := f.retriesFault(s.Caps) && (b == nil || !f.Verified || f.RunOpen || b.State.Watcher == b.Position-1)
+
+		if f.OpenStop.Action != ClearNone && !retried {
 			return f.OpenStop.Action, f.OpenStop.At
 		}
 	case StatusInReview:
+		// A task of a batch in review publishes into its batch's pull request or
+		// rests; only the watcher of a complete batch holds that pull request's need.
+		if b := s.Batch; b != nil && (!b.State.Complete || b.State.Watcher != b.Position-1) {
+			break
+		}
+
 		if f.PR == nil {
 			if !f.RunOpen && s.Task.ReplayID == 0 {
 				return NeedsTake, f.RunEndedAt
@@ -139,4 +156,140 @@ func ChangeOf(f Facts) *ExportedPayload {
 	default:
 		return nil
 	}
+}
+
+// BatchFact is a task's batch as a snapshot holds it: its row, its tasks'
+// facts in order, the task's own as the snapshot read them, and its state.
+type BatchFact struct {
+	store.Batch
+
+	Position int // the task's, from 1
+	Facts    []Facts
+	State    BatchState
+
+	last []int64 // each task's newest event id, which its facts cover
+}
+
+// BatchState is what a batch's row and its tasks' facts add up to.
+type BatchState struct {
+	Verified []bool   // per task, in the batch's order
+	Current  int      // the index of the first task never verified; -1 once the batch is complete
+	Complete bool     // a started batch with no task left to verify, or one finished early; for good
+	Watcher  int      // the index of the newest verified task, -1 before the first
+	PR       *PRFact  // the batch's pull request, its head the watcher's; nil before the first publish
+	Heads    []string // every head its tasks published or took back
+	Status   Status
+
+	Described DescribedPayload // what the newest text CAVU wrote on the batch's pull request covers
+}
+
+// over reports a batch that is done or cancelled.
+func (s BatchState) over() bool { return s.Status == StatusDone || s.Status == StatusCancelled }
+
+// textDue reports whether the newest text written on the batch's pull request
+// covers fewer tasks than are verified, or does not say the batch is complete
+// once it is. Once a text said so, none is due again: a person may edit it from there.
+func (s BatchState) textDue() bool {
+	d := s.Described
+
+	return s.Watcher >= 0 && !s.over() && !d.Complete && (d.Tasks < s.Watcher+1 || s.Complete)
+}
+
+// needlessHome reports whether the batch's task at i is verified and keeps a
+// home that no session of it needs once a later task is verified.
+func (b *BatchFact) needlessHome(i int) bool {
+	f := b.Facts[i]
+
+	return f.Verified && f.Home && b.State.Watcher > i
+}
+
+// wakes reports whether the batch's resting task at i has a step that no
+// event of its own brings: a needless home, or as the newest verified task
+// with no stop open, the batch's text, due once a row's change completes the batch.
+func (b *BatchFact) wakes(i int) bool {
+	return b.needlessHome(i) || i == b.State.Watcher && b.Facts[i].OpenStop == nil && b.State.textDue()
+}
+
+// held is the index of the newest task whose change the merge of the batch's
+// pull request holds, -1 for a batch that is not done: the newest whose heads
+// hold the head the merge's look showed, or for a head no task pushed, as a
+// person's commit on top, the newest verified task.
+func (b *BatchFact) held() int {
+	if b.State.Status != StatusDone {
+		return -1
+	}
+
+	var head string
+	for _, f := range b.Facts {
+		head = cmp.Or(head, f.MergedHead)
+	}
+
+	for i, f := range slices.Backward(b.Facts) {
+		if f.PR != nil && slices.Contains(f.PR.Heads, head) {
+			return i
+		}
+	}
+
+	return b.State.Watcher
+}
+
+// BatchStateOf derives a batch's state from its row and its tasks' facts, one
+// per task in b.Tasks' order. It reads nothing but its arguments.
+func BatchStateOf(b store.Batch, facts []Facts) BatchState {
+	s := BatchState{Verified: make([]bool, len(facts)), Current: -1, Watcher: -1}
+	merged, closed := false, false
+
+	for i, f := range facts {
+		s.Verified[i] = f.Verified
+
+		switch {
+		case f.Verified:
+			s.Watcher = i
+		case s.Current < 0:
+			s.Current = i
+		}
+
+		if f.PR != nil {
+			s.Heads = append(s.Heads, f.PR.Heads...)
+		}
+
+		merged, closed = merged || f.Merged || f.MergedHead != "", closed || f.Cancelled
+		s.Described.Tasks, s.Described.Complete = max(s.Described.Tasks, f.Described.Tasks), s.Described.Complete || f.Described.Complete
+	}
+
+	if b.StartedAt != nil && (s.Current < 0 || b.FinishedAt != nil) {
+		s.Complete, s.Current = true, -1
+	}
+
+	// The watcher's pull request is the batch's; before any task is verified, the
+	// first that published has it.
+	for i, f := range facts {
+		if f.PR != nil && (s.Watcher < 0 || i == s.Watcher) {
+			pr := *f.PR
+			s.PR = &pr
+
+			break
+		}
+	}
+
+	switch {
+	case b.StartedAt == nil:
+		s.Status = StatusDraft
+	case b.CancelledAt != nil:
+		s.Status = StatusCancelled
+	case merged:
+		s.Status = StatusDone
+	case closed: // a close the batch has not yet settled
+		s.Status = StatusCancelled
+	case !s.Complete && facts[s.Current].OpenStop != nil:
+		s.Status = StatusBlocked
+	case !s.Complete:
+		s.Status = StatusRunning
+	case s.Watcher >= 0:
+		s.Status = StatusOf(facts[s.Watcher])
+	default: // a started batch with no task left in it
+		s.Status = StatusCancelled
+	}
+
+	return s
 }

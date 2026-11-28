@@ -14,12 +14,20 @@ import (
 func EventText(e store.Event) string {
 	switch e.Type {
 	case TaskStarted:
+		if name := decode[TaskStartedPayload](e.Payload).Batch; name != "" {
+			return fmt.Sprintf("the batch %q started the task in its turn", name)
+		}
+
 		return "the task is started"
 	case HumanAnswered:
 		return "a person answered: " + decode[HumanAnsweredPayload](e.Payload).Text
 	case HumanRetried:
 		return "a person asked for another try"
 	case HumanCancelled:
+		if p := decode[HumanCancelledPayload](e.Payload); p.Batch != "" {
+			return fmt.Sprintf("the task was cancelled in the batch %q: %s", p.Batch, p.Why)
+		}
+
 		return "a person cancelled the task"
 	case HumanRestored:
 		return "a person requested a return to draft"
@@ -38,6 +46,10 @@ func EventText(e store.Event) string {
 
 		return fmt.Sprintf("exported %s, head %s", counted(p.FilesChanged, "changed file"), shortCommit(p.HeadCommit))
 	case Merged:
+		if name := decode[MergedPayload](e.Payload).Batch; name != "" {
+			return fmt.Sprintf("the pull request of the batch %q was merged with the task's change in it", name)
+		}
+
 		return "a person marked the task's change as merged"
 	case RunEnded:
 		p := decode[RunEndedPayload](e.Payload)
@@ -104,7 +116,7 @@ func EventText(e store.Event) string {
 		return runText(decode[RunStartedPayload](e.Payload))
 	case SessionCut:
 		return "cut after " + counted(decode[SessionCutPayload](e.Payload).Turns, "turn")
-	case PublishStarted, ReadyStarted, ReplyStarted:
+	case PublishStarted, ReadyStarted, ReplyStarted, DescribeStarted:
 		return decode[struct{ Why string }](e.Payload).Why
 	case Published:
 		p := decode[PublishedPayload](e.Payload)
@@ -116,8 +128,21 @@ func EventText(e store.Event) string {
 		return "the pull request is marked ready for review"
 	case Replied:
 		return "the reviewers have CAVU's answer in a comment on the pull request"
+	case Described:
+		p := decode[DescribedPayload](e.Payload)
+		if p.Complete {
+			return fmt.Sprintf("the batch's pull request has its text, which holds %s and says the batch is complete", counted(p.Tasks, "task"))
+		}
+
+		return fmt.Sprintf("the batch's pull request has its text, which holds %s so far", counted(p.Tasks, "task"))
 	case HomeRemoved:
 		return "the task's home was removed after the run ended"
+	case BatchJoined:
+		return fmt.Sprintf("the task joined the batch %q", decode[BatchJoinedPayload](e.Payload).Name)
+	case BatchLeft:
+		return fmt.Sprintf("the task left the batch %q", decode[BatchLeftPayload](e.Payload).Name)
+	case BatchFinished:
+		return fmt.Sprintf("a person finished the batch %q at this task", decode[BatchFinishedPayload](e.Payload).Name)
 	}
 
 	return string(e.Payload)

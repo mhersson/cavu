@@ -126,6 +126,33 @@ func TestNotifierMessage(t *testing.T) {
 	assert.Equal(t, want, phone.messages(t))
 }
 
+// A push for a task of a batch names the batch and the task's place in it;
+// the ready pull request of a complete batch is the batch's.
+func TestNotifierNamesTheBatch(t *testing.T) {
+	b := newBench(t)
+	phone := b.subscribe(t, http.StatusCreated)
+
+	stopped, ready := need(21, engine.ClearRetry, since), need(22, engine.NeedsReview, since)
+	stopped.Batch = &engine.Place{ID: 3, Name: "Tab bar", Position: 4, Size: 10}
+	ready.Batch = &engine.Place{ID: 3, Name: "Tab bar", Position: 10, Size: 10}
+	b.rows = []engine.Row{stopped, ready}
+
+	b.notifier().Pass(t.Context())
+
+	got := phone.messages(t)
+	require.Len(t, got, 2)
+
+	for _, v := range []string{"Tab bar", "Task 21", "4", "10"} {
+		assert.Contains(t, got[0].Body, v)
+	}
+
+	assert.Contains(t, got[1].Body, "Tab bar")
+	assert.NotContains(t, got[1].Body, "Task 22", "the batch's, not its newest task's")
+	assert.Equal(t, "/tasks/21", got[0].URL)
+	assert.Equal(t, "/batches/3", got[1].URL, "the batch's page")
+	assert.Empty(t, b.errs)
+}
+
 func TestNotifierKeepsGoing(t *testing.T) {
 	b := newBench(t)
 	failing, phone := b.subscribe(t, http.StatusInternalServerError), b.subscribe(t, http.StatusCreated)

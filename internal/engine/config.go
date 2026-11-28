@@ -89,6 +89,33 @@ func (l *Loop) forgeConfig(ctx context.Context, t store.Task, runID int64, pr *P
 	return c, err
 }
 
+// member gives a task of a batch's config what its batch decides: the batch's
+// base commit, never the task's own; the start commit the task's first run
+// recorded, or for that run the batch's last verified commit; and its place,
+// with the titles of the tasks before it, every one verified, whose commits it
+// starts on.
+func (p *pass) member(ctx context.Context, v view, c *RunConfig) error {
+	b, f := v.Batch, v.Facts
+
+	c.Repo.BaseCommit, c.Repo.Start = b.BaseCommit, f.StartCommit
+	if f.LastRun == 0 && b.State.Watcher >= 0 {
+		c.Repo.Start = b.State.PR.Head
+	}
+
+	c.Batch = &BatchContext{Name: b.Name, Position: b.Position, Size: len(b.Tasks)}
+
+	for _, id := range b.Tasks[:b.Position-1] {
+		t, err := p.Store.Task(ctx, id)
+		if err != nil {
+			return fmt.Errorf("task %d: batch %d: task %d: %w", p.taskID, b.ID, id, err)
+		}
+
+		c.Batch.Before = append(c.Batch.Before, t.Title)
+	}
+
+	return nil
+}
+
 // readSkills reads every file below root but those in a .git directory,
 // following links, by its slash path under root. The bound is checked
 // before each read, so a link to a large tree fails early; a link loop ends

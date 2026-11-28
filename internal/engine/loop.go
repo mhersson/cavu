@@ -56,6 +56,11 @@ type Store interface {
 	TaskImages(ctx context.Context, taskID int64) ([]store.Image, error)
 	OpenImage(ctx context.Context, taskID, id int64) (store.Image, *os.File, error)
 	EditTask(ctx context.Context, taskID int64, e store.TaskEdit, expectLast int64) error
+	CreateBatch(ctx context.Context, b store.Batch, appends []store.TaskAppend) (store.Batch, error)
+	WriteBatch(ctx context.Context, id int64, w store.BatchWrite) (int64, error)
+	Batch(ctx context.Context, id int64) (store.Batch, error)
+	Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error)
+	TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error)
 }
 
 // Loop carries out the actions Decide chooses, through a Runner.
@@ -223,14 +228,19 @@ type draft struct {
 
 // Snapshot reads the task as Decide sees it now.
 func (l *Loop) Snapshot(ctx context.Context, taskID int64) (Snapshot, error) {
-	s, _, err := l.snapshot(ctx, taskID)
+	s, _, err := l.snapshot(ctx, taskID, nil)
 
 	return s, err
 }
 
+// batchReads keeps the batches one call read, by id, so that the tasks of a
+// batch share one read of it and of its tasks' facts.
+type batchReads map[int64]*BatchFact
+
 // snapshot also returns the events it reduced. The newest event id is read
-// first, so an event that lands after it makes the claim lose and be decided again.
-func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Event, error) {
+// first, so an event that lands after it makes the claim lose and be decided
+// again. The task's batch comes from reads when it holds it, nil for none.
+func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Snapshot, []store.Event, error) {
 	last, err := l.Store.LastEventID(ctx, taskID)
 	if err != nil {
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
@@ -302,11 +312,78 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64) (Snapshot, []store.Ev
 		s.Pause = l.Paused(taskID)
 	}
 
+	if s.Batch, err = l.batchFact(ctx, taskID, s.Facts, reads); err != nil {
+		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	// The batch started with the publish switch on, and its tasks' changes are its pull request.
+	if s.Batch != nil && s.Batch.StartedAt != nil {
+		s.Switches.Publish = true
+	}
+
 	return s, events, nil
 }
 
+// batchFact is the task's batch, nil for none, with the task's own facts f.
+func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batchReads) (*BatchFact, error) {
+	place, err := l.Store.TaskBatch(ctx, taskID)
+	if err != nil || place.BatchID == 0 {
+		return nil, err
+	}
+
+	read := reads[place.BatchID]
+	if read == nil {
+		row, err := l.Store.Batch(ctx, place.BatchID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil // deleted since its place was read
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if read, err = l.batchFacts(ctx, row); err != nil {
+			return nil, err
+		}
+
+		if reads != nil {
+			reads[place.BatchID] = read
+		}
+	}
+
+	// The batch read may be older or newer than the place.
+	i := slices.Index(read.Tasks, taskID)
+	if i < 0 {
+		return nil, nil
+	}
+
+	b := *read
+	b.Position, b.Facts = i+1, slices.Clone(read.Facts)
+	b.Facts[i] = f
+	b.State = BatchStateOf(b.Batch, b.Facts)
+
+	return &b, nil
+}
+
+// batchFacts reads the batch's tasks' facts.
+func (l *Loop) batchFacts(ctx context.Context, row store.Batch) (*BatchFact, error) {
+	var err error
+
+	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks)), last: make([]int64, len(row.Tasks))}
+
+	for i, task := range row.Tasks {
+		if b.last[i], b.Facts[i], err = l.factsOf(ctx, task); err != nil {
+			return nil, err
+		}
+	}
+
+	b.State = BatchStateOf(row, b.Facts)
+
+	return b, nil
+}
+
 func (p *pass) view(ctx context.Context) (view, error) {
-	s, events, err := p.snapshot(ctx, p.taskID)
+	s, events, err := p.snapshot(ctx, p.taskID, nil)
 	if err != nil {
 		return view{}, err
 	}
@@ -391,7 +468,7 @@ func (p *pass) repair(ctx context.Context) error {
 func (p *pass) act(ctx context.Context, v view, a Action) error {
 	// A stop, a finish and a clean build no run config, so a broken setting
 	// cannot keep a person's cancel, or the ends that follow it, out of the
-	// record. A ready-marking and a reply run on a forge call's config.
+	// record. A ready-marking, a reply and a text's write run on a forge call's config.
 	switch a.Kind {
 	case KindStop:
 		var run *store.Run
@@ -429,6 +506,8 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 		return p.ready(ctx, v, a)
 	case KindReply:
 		return p.reply(ctx, v, a)
+	case KindDescribe:
+		return p.describe(ctx, v, a)
 	}
 
 	row := v.run
@@ -462,6 +541,12 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 
 	if head != "" {
 		o.cfg.Repo.Head, o.cfg.Repo.Branch = head, v.Facts.PR.Branch
+	}
+
+	if v.Batch != nil {
+		if err := p.member(ctx, v, &o.cfg); err != nil {
+			return p.unconfigured(ctx, v, a, &row, err)
+		}
 	}
 
 	if v.Limits.capped() {
@@ -538,8 +623,13 @@ func (p *pass) unconfigured(ctx context.Context, v view, a Action, run *store.Ru
 	}
 
 	if full, ok := errors.AsType[imagesFull](cause); ok {
+		way := "Cancel the task"
+		if v.Batch != nil {
+			way = "Skip the task in its batch, or finish or cancel the batch"
+		}
+
 		sp = StoppedPayload{Reason: StopImages, Action: ClearRetry, Explanation: "The task's images " + full.hold() +
-			". Cancel the task, restore it to a draft, remove images and start it again."}
+			". " + way + ", then restore it to a draft, remove images and start it again."}
 	}
 
 	if a.NewRun {
@@ -571,7 +661,7 @@ func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	claim := []draft{{PrepareStarted, actorEngine, PrepareStartedPayload{Why: a.Why}}}
 	if a.NewRun {
 		claim = slices.Insert(claim, 0, draft{RunStarted, actorEngine, RunStartedPayload{
-			Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests,
+			Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests, Start: o.cfg.Repo.Start,
 		}})
 	}
 
@@ -598,8 +688,14 @@ func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	}
 
 	// Set before prepared is written, so a crash in between redoes the prepare.
-	if v.Task.BaseCommit == "" && res.BaseCommit != "" {
-		if err := p.setBaseCommit(ctx, res.BaseCommit); err != nil {
+	if b := v.Batch; b != nil && b.BaseCommit == "" && res.BaseCommit != "" {
+		if err := p.setBatchBase(ctx, b.ID, res.BaseCommit); err != nil {
+			return err
+		}
+	}
+
+	if res.BaseCommit != "" && res.BaseCommit != v.Task.BaseCommit {
+		if err := p.setBaseCommit(ctx, res.BaseCommit, v.Batch != nil); err != nil {
 			return err
 		}
 	}
@@ -635,12 +731,15 @@ func (p *pass) setBaseline(ctx context.Context, projectID int64, commit string) 
 	return nil
 }
 
-func (p *pass) setBaseCommit(ctx context.Context, commit string) error {
+// setBaseCommit records the prepare's base commit on the task's row: once for a
+// plain task, and for a task of a batch, whose commit is the batch's, whenever
+// the row holds another.
+func (p *pass) setBaseCommit(ctx context.Context, commit string, member bool) error {
 	ctx, cancel := recording(ctx)
 	defer cancel()
 
 	t, err := p.Store.Task(ctx, p.taskID)
-	if err == nil && t.BaseCommit == "" {
+	if err == nil && t.BaseCommit != commit && (t.BaseCommit == "" || member) {
 		t.BaseCommit = commit
 		err = p.Store.UpdateTask(ctx, t)
 	}
@@ -650,6 +749,26 @@ func (p *pass) setBaseCommit(ctx context.Context, commit string) error {
 	}
 
 	return nil
+}
+
+// setBatchBase writes the batch's base commit while it has none, which is the
+// commit its first task's first prepare resolved.
+func (p *pass) setBatchBase(ctx context.Context, id int64, commit string) error {
+	ctx, cancel := recording(ctx)
+	defer cancel()
+
+	for range maxConflicts {
+		b, err := p.Store.Batch(ctx, id)
+		if err != nil || b.BaseCommit != "" {
+			return err
+		}
+
+		if _, err := p.Store.WriteBatch(ctx, id, store.BatchWrite{Version: b.Version, BaseCommit: &commit}); !errors.Is(err, store.ErrConflict) {
+			return err
+		}
+	}
+
+	return fmt.Errorf("task %d: batch %d's base commit: %w", p.taskID, id, ErrConflictCap)
 }
 
 // work starts or resumes the task's session, which every later work action
@@ -1075,11 +1194,11 @@ func (p *pass) claim(ctx context.Context, v view, o openRun, drafts ...draft) er
 	return p.write(ctx, v.LastEventID, o.row.ID, nil, drafts...)
 }
 
-func (p *pass) result(ctx context.Context, o openRun, usage []store.Usage, d draft) error {
+func (p *pass) result(ctx context.Context, o openRun, usage []store.Usage, drafts ...draft) error {
 	ctx, cancel := recording(ctx)
 	defer cancel()
 
-	return p.write(ctx, -1, o.row.ID, usage, d)
+	return p.write(ctx, -1, o.row.ID, usage, drafts...)
 }
 
 // recording returns a context for recording a runner call's result. It ignores
@@ -1091,15 +1210,9 @@ func recording(ctx context.Context) (context.Context, context.CancelFunc) {
 // write appends drafts as one Append. Every event goes through here, so every
 // payload is masked before it reaches the record.
 func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store.Usage, drafts ...draft) error {
-	events := make([]store.Event, len(drafts))
-
-	for i, d := range drafts {
-		payload, err := p.encode(d.payload)
-		if err != nil {
-			return fmt.Errorf("task %d: encode %s: %w", p.taskID, d.typ, err)
-		}
-
-		events[i] = store.Event{TaskID: p.taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	events, err := p.events(p.taskID, runID, drafts...)
+	if err != nil {
+		return err
 	}
 
 	if _, err := p.Store.Append(ctx, p.taskID, expectLast, events, usage); err != nil {
@@ -1107,6 +1220,23 @@ func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store
 	}
 
 	return nil
+}
+
+// events stamps, encodes and masks drafts as events of the task, for an
+// Append or a write to a batch.
+func (p *pass) events(taskID, runID int64, drafts ...draft) ([]store.Event, error) {
+	events := make([]store.Event, len(drafts))
+
+	for i, d := range drafts {
+		payload, err := p.encode(d.payload)
+		if err != nil {
+			return nil, fmt.Errorf("task %d: encode %s: %w", taskID, d.typ, err)
+		}
+
+		events[i] = store.Event{TaskID: taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	}
+
+	return events, nil
 }
 
 // encode marshals a payload and masks every string in it, map keys included.

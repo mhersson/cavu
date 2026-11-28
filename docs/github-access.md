@@ -14,8 +14,8 @@ The App or token you make needs this access to the repository CAVU works on:
 
 | Permission | GitHub App | Fine-grained token | Classic token (scope) | What CAVU does with it |
 | --- | --- | --- | --- | --- |
-| Contents | Read and write | Read and write | `repo` | Clones the repository and pushes the task's branch |
-| Pull requests | Read and write | Read and write | `repo` | Opens the pull request as a draft, reads it with its reviews, marks it ready for review and comments on it |
+| Contents | Read and write | Read and write | `repo` | Clones the repository and pushes the task's branch, or its batch's |
+| Pull requests | Read and write | Read and write | `repo` | Opens the pull request as a draft, reads it with its reviews, marks it ready for review, comments on it and edits its text |
 | Checks | Read-only | Not available ([below](#checks-and-a-fine-grained-token)) | `repo` | Reads the check runs of the pull request's newest commit |
 | Commit statuses | Read-only | Read-only | `repo` | Reads the commit statuses of the pull request's newest commit |
 | Actions | Read-only | Read-only | `repo` | Reads the end of a failed GitHub Actions job's log for a fix run, and, once GitHub has refused the Checks API, the jobs of the newest commit's workflow runs in place of its check runs |

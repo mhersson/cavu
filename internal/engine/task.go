@@ -91,6 +91,17 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 	}
 
 	return whileEditable(ctx, s, taskID, func(last int64) error {
+		if e.DependsOn != nil && len(*e.DependsOn) > 0 {
+			place, err := s.TaskBatch(ctx, taskID)
+			if err != nil {
+				return err
+			}
+
+			if place.BatchID != 0 {
+				return refuse("task %d is in the batch %q, which gives it its order; it takes no dependencies", taskID, place.Name)
+			}
+		}
+
 		return s.EditTask(ctx, taskID, e, last)
 	})
 }
@@ -150,14 +161,17 @@ func whileEditable(ctx context.Context, s Store, taskID int64, write func(last i
 	return nil
 }
 
-func checkTitle(title string) error {
+func checkTitle(title string) error { return checkLine("title", title) }
+
+// checkLine refuses a one-line text, what, that is blank, too long or not one line.
+func checkLine(what, s string) error {
 	switch {
-	case strings.TrimSpace(title) == "":
-		return refuse("title is required")
-	case utf8.RuneCountInString(title) > maxTitle:
-		return refuse("title is over %d characters", maxTitle)
-	case strings.ContainsFunc(title, unicode.IsControl):
-		return refuse("title holds a line break or another control character")
+	case strings.TrimSpace(s) == "":
+		return refuse("%s is required", what)
+	case utf8.RuneCountInString(s) > maxTitle:
+		return refuse("%s is over %d characters", what, maxTitle)
+	case strings.ContainsFunc(s, unicode.IsControl):
+		return refuse("%s holds a line break or another control character", what)
 	}
 
 	return nil
@@ -215,12 +229,16 @@ func (l *Loop) Start(ctx context.Context, taskID int64) error {
 		return err
 	}
 
-	return l.human(ctx, taskID, TaskStarted, struct{}{}, func(f Facts, p store.Project) (bool, error) {
+	return l.human(ctx, taskID, TaskStarted, struct{}{}, func(f Facts, p store.Project, b *store.Batch) (bool, error) {
 		switch {
 		case f.Cancelled:
 			return false, refuse("the task is cancelled")
 		case f.Started:
 			return false, nil
+		case b != nil && b.StartedAt == nil:
+			return false, refuse("the task is in the batch %q: start the batch, which starts the task in its turn", b.Name)
+		case b != nil:
+			return false, refuse("the task is in the batch %q, which starts it in its turn", b.Name)
 		case !Runnable(p):
 			return false, noBaseline(p)
 		case held != "":
@@ -235,7 +253,7 @@ func (l *Loop) Start(ctx context.Context, taskID int64) error {
 func (l *Loop) Answer(ctx context.Context, taskID int64, text string) error {
 	text = strings.TrimSpace(text)
 
-	return l.human(ctx, taskID, HumanAnswered, HumanAnsweredPayload{Text: text}, func(f Facts, _ store.Project) (bool, error) {
+	return l.human(ctx, taskID, HumanAnswered, HumanAnsweredPayload{Text: text}, func(f Facts, _ store.Project, _ *store.Batch) (bool, error) {
 		switch {
 		case f.OpenStop == nil || f.OpenStop.Reason != StopQuestion:
 			return false, refuse("the task has no open question")
@@ -249,7 +267,7 @@ func (l *Loop) Answer(ctx context.Context, taskID int64, text string) error {
 
 // Retry records a person's retry of the open stop on a task that is not cancelled.
 func (l *Loop) Retry(ctx context.Context, taskID int64) error {
-	return l.human(ctx, taskID, HumanRetried, struct{}{}, func(f Facts, _ store.Project) (bool, error) {
+	return l.human(ctx, taskID, HumanRetried, struct{}{}, func(f Facts, _ store.Project, _ *store.Batch) (bool, error) {
 		switch {
 		case f.Cancelled:
 			return false, refuse("the task is cancelled")
@@ -261,18 +279,29 @@ func (l *Loop) Retry(ctx context.Context, taskID int64) error {
 	})
 }
 
-// Cancel records that a person cancelled a task that is not yet cancelled or done.
+// Cancel records that a person cancelled a task that is not yet cancelled or
+// done, and takes it out of its batch. A task of a started batch is refused:
+// its batch's actions end it.
 func (l *Loop) Cancel(ctx context.Context, taskID int64) error {
-	return l.human(ctx, taskID, HumanCancelled, struct{}{}, func(f Facts, _ store.Project) (bool, error) {
-		if s := StatusOf(f); s == StatusCancelled || s == StatusDone {
+	return l.human(ctx, taskID, HumanCancelled, struct{}{}, func(f Facts, _ store.Project, b *store.Batch) (bool, error) {
+		switch s := StatusOf(f); {
+		case s == StatusCancelled || s == StatusDone:
 			return false, refuse("the task is %s", s)
+		case b != nil && b.StartedAt != nil && f.Verified:
+			return false, refuse("the task is in the batch %q, which has started: cancel the batch instead", b.Name)
+		case b != nil && b.StartedAt != nil && f.Started:
+			return false, refuse("the task is in the batch %q, which has started: skip the task, finish the batch or cancel the batch instead", b.Name)
+		case b != nil && b.StartedAt != nil:
+			return false, refuse("the task is in the batch %q, which has started: take it out of the batch first", b.Name)
 		}
 
 		return true, nil
 	})
 }
 
-// Restore returns a cancelled task to draft after its run and home have been released.
+// Restore returns a cancelled task to draft after its run and home have been
+// released, out of any batch. A task that ran in a batch loses its base
+// commit, which was the batch's: alone, it starts from the base branch.
 func (l *Loop) Restore(ctx context.Context, taskID int64) error {
 	t, err := l.Store.Task(ctx, taskID)
 	if err != nil {
@@ -285,12 +314,23 @@ func (l *Loop) Restore(ctx context.Context, taskID int64) error {
 	}
 	defer lock.Close()
 
-	return l.human(ctx, taskID, HumanRestored, struct{}{}, func(f Facts, p store.Project) (bool, error) {
+	return l.human(ctx, taskID, HumanRestored, struct{}{}, func(f Facts, p store.Project, _ *store.Batch) (bool, error) {
 		if why := restoreRefusal(t, p, f); why != "" {
 			return false, refuse("%s", why)
 		}
 
-		return !f.RestorePending, nil
+		if f.RestorePending {
+			return false, nil
+		}
+
+		// Cleared before the restore is recorded: a cancelled task runs on no base commit.
+		if f.BatchRun {
+			if err := l.clearBaseCommit(ctx, taskID); err != nil {
+				return false, err
+			}
+		}
+
+		return true, nil
 	})
 }
 
@@ -308,10 +348,13 @@ func restoreRefusal(t store.Task, p store.Project, f Facts) string {
 }
 
 // Done records that the change of a task in review, which has no pull
-// request, was merged.
+// request and is in no batch, was merged.
 func (l *Loop) Done(ctx context.Context, taskID int64) error {
-	return l.human(ctx, taskID, Merged, struct{}{}, func(f Facts, _ store.Project) (bool, error) {
-		if f.PR != nil {
+	return l.human(ctx, taskID, Merged, struct{}{}, func(f Facts, _ store.Project, b *store.Batch) (bool, error) {
+		switch {
+		case b != nil:
+			return false, refuse("the task is in the batch %q, whose pull request's merge makes it done", b.Name)
+		case f.PR != nil:
 			return false, refuse("the task has a pull request, %s", f.PR.URL)
 		}
 
@@ -327,9 +370,12 @@ func refuse(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrRefused}, args...)...)
 }
 
-// human records the user's event after guard allows it on the task's events (false: refuse with
-// its error, or with none do nothing); a write that lost to a newer event reads and guards again, up to maxConflicts times.
-func (l *Loop) human(ctx context.Context, taskID int64, typ string, payload any, guard func(Facts, store.Project) (bool, error)) error {
+// human records the user's event after guard allows it on the task's events
+// and its batch, nil for none (false: refuse with its error, or with none do
+// nothing); a write that lost to a newer event reads and guards again, up to
+// maxConflicts times. A cancel or a restore takes the task out of its batch in
+// the same write.
+func (l *Loop) human(ctx context.Context, taskID int64, typ string, payload any, guard func(Facts, store.Project, *store.Batch) (bool, error)) error {
 	var err error
 
 	for range maxConflicts {
@@ -341,7 +387,7 @@ func (l *Loop) human(ctx context.Context, taskID int64, typ string, payload any,
 	return err
 }
 
-func (l *Loop) humanOnce(ctx context.Context, taskID int64, typ string, payload any, guard func(Facts, store.Project) (bool, error)) error {
+func (l *Loop) humanOnce(ctx context.Context, taskID int64, typ string, payload any, guard func(Facts, store.Project, *store.Batch) (bool, error)) error {
 	t, err := l.Store.Task(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("task %d: %w", taskID, err)
@@ -362,7 +408,12 @@ func (l *Loop) humanOnce(ctx context.Context, taskID int64, typ string, payload 
 		last = events[len(events)-1].ID
 	}
 
-	if ok, err := guard(Reduce(events), proj); !ok {
+	b, err := l.batchOf(ctx, taskID)
+	if err != nil {
+		return err
+	}
+
+	if ok, err := guard(Reduce(events), proj, b); !ok {
 		return err
 	}
 
@@ -371,5 +422,51 @@ func (l *Loop) humanOnce(ctx context.Context, taskID int64, typ string, payload 
 		return err
 	}
 
-	return p.write(ctx, last, 0, nil, draft{typ, actorUser, payload})
+	if b == nil || typ != HumanCancelled && typ != HumanRestored {
+		return p.write(ctx, last, 0, nil, draft{typ, actorUser, payload})
+	}
+
+	events, err = p.events(taskID, 0, draft{typ, actorUser, payload}, draft{BatchLeft, actorUser, BatchLeftPayload{Name: b.Name}})
+	if err != nil {
+		return err
+	}
+
+	rest := slices.DeleteFunc(slices.Clone(b.Tasks), func(id int64) bool { return id == taskID })
+	if _, err := l.Store.WriteBatch(ctx, b.ID, store.BatchWrite{
+		Version: b.Version, Tasks: &rest, Appends: []store.TaskAppend{{TaskID: taskID, ExpectLast: last, Events: events}},
+	}); err != nil {
+		return fmt.Errorf("task %d: %s: %w", taskID, typ, err)
+	}
+
+	return nil
+}
+
+// batchOf reads the batch the task is in, nil when it is in none.
+func (l *Loop) batchOf(ctx context.Context, taskID int64) (*store.Batch, error) {
+	place, err := l.Store.TaskBatch(ctx, taskID)
+	if err != nil || place.BatchID == 0 {
+		return nil, err
+	}
+
+	b, err := l.Store.Batch(ctx, place.BatchID)
+	if err != nil {
+		return nil, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	return &b, nil
+}
+
+// clearBaseCommit forgets the base commit an earlier run of the task recorded.
+func (l *Loop) clearBaseCommit(ctx context.Context, taskID int64) error {
+	t, err := l.Store.Task(ctx, taskID)
+	if err == nil && t.BaseCommit != "" {
+		t.BaseCommit = ""
+		err = l.Store.UpdateTask(ctx, t)
+	}
+
+	if err != nil {
+		return fmt.Errorf("task %d: base commit: %w", taskID, err)
+	}
+
+	return nil
 }
