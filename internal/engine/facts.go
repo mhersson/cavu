@@ -45,6 +45,7 @@ type Facts struct {
 	RunHead                    string    // of the open run: the pull request's head a fix run starts from
 	VerifyCommand              string    // of the newest verify_ended in the open run
 	RunEndedAt                 time.Time // of the newest run_ended
+	Verified                   bool      // a run ended after it published its export; kept until a restore
 
 	started time.Time // of the newest session or review that has not ended, zero when none
 }
@@ -186,6 +187,8 @@ func (f *Facts) apply(e store.Event) {
 		f.LastRun, f.Home = e.RunID, false
 		f.fixRunStarted(p)
 	case RunEnded:
+		// Only a publish of an export gives the task a pull request.
+		f.Verified = f.Verified || f.PR != nil
 		f.resetRun()
 		f.RunEndedAt = e.At
 		f.RunOpen, f.Home = false, decode[RunEndedPayload](e.Payload).KeptHome

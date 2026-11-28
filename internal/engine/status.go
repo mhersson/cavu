@@ -1,6 +1,10 @@
 package engine
 
-import "time"
+import (
+	"time"
+
+	"github.com/mhersson/cavu/internal/store"
+)
 
 // Status is where a task stands, as a person sees it.
 type Status string
@@ -139,4 +143,75 @@ func ChangeOf(f Facts) *ExportedPayload {
 	default:
 		return nil
 	}
+}
+
+// BatchState is what a batch's row and its tasks' facts add up to.
+type BatchState struct {
+	Verified []bool   // per task, in the batch's order
+	Current  int      // the index of the first task never verified; -1 once the batch is complete
+	Complete bool     // a started batch with no task left to verify, or one finished early; for good
+	Watcher  int      // the index of the newest verified task, -1 before the first
+	PR       *PRFact  // the batch's pull request, its head the watcher's; nil before the first publish
+	Heads    []string // every head its tasks published or took back
+	Status   Status
+}
+
+// BatchStateOf derives a batch's state from its row and its tasks' facts, one
+// per task in b.Tasks' order. It reads nothing but its arguments.
+func BatchStateOf(b store.Batch, facts []Facts) BatchState {
+	s := BatchState{Verified: make([]bool, len(facts)), Current: -1, Watcher: -1}
+	merged, closed := false, false
+
+	for i, f := range facts {
+		s.Verified[i] = f.Verified
+
+		switch {
+		case f.Verified:
+			s.Watcher = i
+		case s.Current < 0:
+			s.Current = i
+		}
+
+		if f.PR != nil {
+			s.Heads = append(s.Heads, f.PR.Heads...)
+		}
+
+		merged, closed = merged || f.Merged, closed || f.Cancelled
+	}
+
+	if b.StartedAt != nil && (s.Current < 0 || b.FinishedAt != nil) {
+		s.Complete, s.Current = true, -1
+	}
+
+	// The watcher's pull request is the batch's; before any task is verified, the
+	// first that published has it.
+	for i, f := range facts {
+		if f.PR != nil && (s.Watcher < 0 || i == s.Watcher) {
+			pr := *f.PR
+			s.PR = &pr
+
+			break
+		}
+	}
+
+	switch {
+	case b.StartedAt == nil:
+		s.Status = StatusDraft
+	case b.CancelledAt != nil:
+		s.Status = StatusCancelled
+	case merged:
+		s.Status = StatusDone
+	case closed: // a close the batch has not yet settled
+		s.Status = StatusCancelled
+	case !s.Complete && facts[s.Current].OpenStop != nil:
+		s.Status = StatusBlocked
+	case !s.Complete:
+		s.Status = StatusRunning
+	case s.Watcher >= 0:
+		s.Status = StatusOf(facts[s.Watcher])
+	default: // a started batch with no task left in it
+		s.Status = StatusCancelled
+	}
+
+	return s
 }
