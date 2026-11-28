@@ -25,7 +25,7 @@ func EventText(e store.Event) string {
 		return "a person asked for another try"
 	case HumanCancelled:
 		if p := decode[HumanCancelledPayload](e.Payload); p.Batch != "" {
-			return fmt.Sprintf("the batch %q cancelled the task: %s", p.Batch, p.Why)
+			return fmt.Sprintf("the task was cancelled in the batch %q: %s", p.Batch, p.Why)
 		}
 
 		return "a person cancelled the task"
@@ -141,6 +141,8 @@ func EventText(e store.Event) string {
 		return fmt.Sprintf("the task joined the batch %q", decode[BatchJoinedPayload](e.Payload).Name)
 	case BatchLeft:
 		return fmt.Sprintf("the task left the batch %q", decode[BatchLeftPayload](e.Payload).Name)
+	case BatchFinished:
+		return fmt.Sprintf("a person finished the batch %q at this task", decode[BatchFinishedPayload](e.Payload).Name)
 	}
 
 	return string(e.Payload)

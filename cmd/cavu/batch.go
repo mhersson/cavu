@@ -108,7 +108,7 @@ func batchAdd(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	l := a.actions()
 
-	b, err := l.CreateBatch(ctx, p.ID, *name, list)
+	b, err := l.CreateBatch(ctx, p.ID, *name, list, false)
 	if err != nil {
 		return err
 	}

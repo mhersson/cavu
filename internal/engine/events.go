@@ -46,6 +46,7 @@ const (
 	HomeRemoved     = "home_removed"     // engine
 	BatchJoined     = "batch_joined"     // user
 	BatchLeft       = "batch_left"       // user or engine
+	BatchFinished   = "batch_finished"   // user, on the newest verified task of a batch finished there
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
@@ -119,8 +120,9 @@ type (
 		Text string `json:"text"`
 	}
 
-	// HumanCancelledPayload names, for the engine's cancel of a task of a batch
-	// at its merge or close, the batch and why; a person's cancel has neither.
+	// HumanCancelledPayload names, for a cancel of a task of a batch by the
+	// batch's merge or close or a person's action on the batch, the batch and
+	// why; a person's cancel of the task alone has neither.
 	HumanCancelledPayload struct {
 		Batch string `json:"batch,omitempty"`
 		Why   string `json:"why,omitempty"`
@@ -317,5 +319,6 @@ type (
 		Name string `json:"name"`
 	}
 
-	BatchLeftPayload = BatchJoinedPayload
+	BatchLeftPayload     = BatchJoinedPayload
+	BatchFinishedPayload = BatchJoinedPayload
 )

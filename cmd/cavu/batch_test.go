@@ -261,7 +261,7 @@ func TestBatchAddRefusals(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			want := engineSays(t, dir, func(ctx context.Context, l *engine.Loop, s *store.Store) error {
-				_, err := l.CreateBatch(ctx, webID(ctx, s), tc.title, ids(t, tc.tasks...))
+				_, err := l.CreateBatch(ctx, webID(ctx, s), tc.title, ids(t, tc.tasks...), false)
 
 				return err
 			})

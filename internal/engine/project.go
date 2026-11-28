@@ -352,7 +352,8 @@ func (l *Loop) refuseOpenTasks(ctx context.Context, p store.Project) error {
 	}
 
 	if len(open) > 0 {
-		return refuse("project %s has open tasks: %s; cancel them with cavu task cancel ID, or let them finish", p.Name, strings.Join(open, ", "))
+		return refuse("project %s has open tasks: %s; cancel them with cavu task cancel ID, a started batch's by cancelling the batch, or let them finish",
+			p.Name, strings.Join(open, ", "))
 	}
 
 	return nil
