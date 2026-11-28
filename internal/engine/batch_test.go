@@ -258,7 +258,7 @@ func TestBatchStateIsPure(t *testing.T) {
 func (h *harness) batch(tasks ...int64) store.Batch {
 	h.t.Helper()
 
-	b, err := h.loop.CreateBatch(h.t.Context(), h.task.ProjectID, "Tab bar", tasks)
+	b, err := h.loop.CreateBatch(h.t.Context(), h.task.ProjectID, "Tab bar", tasks, false)
 	require.NoError(h.t, err)
 
 	return b
@@ -388,7 +388,7 @@ func TestBatchTakesOnlyFreeDrafts(t *testing.T) {
 			before, err := h.store.Batches(t.Context(), store.BatchFilter{})
 			require.NoError(t, err)
 
-			_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{free.ID, id})
+			_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{free.ID, id}, false)
 			require.ErrorIs(t, err, engine.ErrRefused)
 
 			after, err := h.store.Batches(t.Context(), store.BatchFilter{})
@@ -403,7 +403,7 @@ func TestBatchTakesOnlyFreeDrafts(t *testing.T) {
 		h := newHarness(t)
 		d := h.draft()
 
-		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{d.ID, d.ID})
+		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{d.ID, d.ID}, false)
 		require.ErrorIs(t, err, engine.ErrRefused)
 		assert.Zero(t, h.placeOf(d.ID))
 	})
@@ -413,7 +413,7 @@ func TestBatchTakesOnlyFreeDrafts(t *testing.T) {
 			h := newHarness(t)
 			d := h.draft()
 
-			_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, name, []int64{d.ID})
+			_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, name, []int64{d.ID}, false)
 			require.ErrorIs(t, err, engine.ErrRefused)
 			assert.Zero(t, h.placeOf(d.ID))
 		})
@@ -460,7 +460,7 @@ func TestJoinAndStartAtOnce(t *testing.T) {
 		id := h.startable()
 		h.loop.Store = &joining{Store: h.store, hook: func() { require.NoError(t, h.loop.Start(t.Context(), id)) }}
 
-		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id})
+		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id}, false)
 		require.ErrorIs(t, err, engine.ErrRefused)
 		assert.Zero(t, h.placeOf(id))
 		assert.Equal(t, engine.StatusQueued, h.statusOf(id))
@@ -471,7 +471,7 @@ func TestJoinAndStartAtOnce(t *testing.T) {
 		id := h.startable()
 		joins := &engine.Loop{Store: h.store, Vault: h.vault, Now: h.clock.Now}
 		h.loop.Store = &joining{Store: h.store, hook: func() {
-			_, err := joins.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id})
+			_, err := joins.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id}, false)
 			require.NoError(t, err)
 		}}
 
@@ -546,10 +546,10 @@ func TestBatchSize(t *testing.T) {
 		drafts[i] = h.draft().ID
 	}
 
-	_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", nil)
+	_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", nil, false)
 	require.ErrorIs(t, err, engine.ErrRefused, "no task")
 
-	_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", drafts)
+	_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", drafts, false)
 	require.ErrorIs(t, err, engine.ErrRefused, "one task too many")
 
 	one := h.batch(drafts[0])
@@ -3295,4 +3295,43 @@ func TestCloseCancelsTheBatch(t *testing.T) {
 	assert.Equal(t, engine.StatusCancelled, h.batchView(b.ID, nil).Status)
 	assert.Equal(t, b.Tasks[:3], h.readBatch(b.ID).Tasks)
 	assert.Empty(t, s.errs())
+}
+
+// A batch made with a start is started in the write that makes it, so its
+// tasks' logs hold only their joins; a start the project cannot take is
+// refused before anything is written.
+func TestCreateBatchWithAStart(t *testing.T) {
+	t.Run("on a project that publishes", func(t *testing.T) {
+		h := newHarness(t)
+		h.withPublish()
+		a, b := h.draft(), h.draft()
+
+		got, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{a.ID, b.ID}, true)
+		require.NoError(t, err)
+		require.NotNil(t, got.StartedAt)
+		assert.Equal(t, got.CreatedAt, *got.StartedAt)
+		assert.Equal(t, int64(1), got.Version, "one write")
+		assert.Equal(t, got, h.readBatch(got.ID))
+
+		for _, id := range []int64{a.ID, b.ID} {
+			assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(id))
+		}
+
+		snap, err := h.loop.Snapshot(t.Context(), a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, engine.BatchAction{Kind: engine.KindStart, Task: a.ID, Why: engine.DecideBatch(*snap.Batch).Why}, engine.DecideBatch(*snap.Batch))
+	})
+
+	t.Run("on a project that does not publish", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.draft()
+
+		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{a.ID}, true)
+		require.ErrorIs(t, err, engine.ErrRefused)
+
+		bs, err := h.store.Batches(t.Context(), store.BatchFilter{})
+		require.NoError(t, err)
+		assert.Empty(t, bs, "no batch is made")
+		assert.Empty(t, h.recorded(a.ID), "no join and no leave")
+	})
 }

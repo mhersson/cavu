@@ -20,11 +20,13 @@ type BatchEdit struct {
 	Tasks *[]int64
 }
 
-// CreateBatch makes a draft batch called name of the project's tasks, in
-// order. Only free drafts join: a task of the project that has not started,
-// is in no batch and depends on no task. Each gets an event that it joined,
-// in the write that makes the batch, which a start of it in between makes lose.
-func (l *Loop) CreateBatch(ctx context.Context, projectID int64, name string, tasks []int64) (store.Batch, error) {
+// CreateBatch makes a batch called name of the project's tasks, in order, a
+// draft or with start started in the same write. Only free drafts join: a
+// task of the project that has not started, is in no batch and depends on no
+// task. Each gets an event that it joined, in the write that makes the batch,
+// which a start of it in between makes lose. A start the project cannot take
+// is refused before anything is written.
+func (l *Loop) CreateBatch(ctx context.Context, projectID int64, name string, tasks []int64, start bool) (store.Batch, error) {
 	if err := checkLine("name", name); err != nil {
 		return store.Batch{}, err
 	}
@@ -46,6 +48,12 @@ func (l *Loop) CreateBatch(ctx context.Context, projectID int64, name string, ta
 		return store.Batch{}, refuse("project %q has been removed", pr.Name)
 	}
 
+	if start {
+		if err := publishes(pr); err != nil {
+			return store.Batch{}, err
+		}
+	}
+
 	p, err := l.newPass(ctx, 0)
 	if err != nil {
 		return store.Batch{}, err
@@ -65,7 +73,12 @@ func (l *Loop) CreateBatch(ctx context.Context, projectID int64, name string, ta
 		// The time as the store keeps it, so the batch given back is the one read later.
 		created := time.UnixMilli(l.Now().UnixMilli())
 
-		b, err = l.Store.CreateBatch(ctx, store.Batch{ProjectID: projectID, Name: name, Tasks: tasks, CreatedAt: created}, appends)
+		row := store.Batch{ProjectID: projectID, Name: name, Tasks: tasks, CreatedAt: created}
+		if start {
+			row.StartedAt = &created
+		}
+
+		b, err = l.Store.CreateBatch(ctx, row, appends)
 		if !errors.Is(err, store.ErrConflict) {
 			break
 		}
@@ -191,22 +204,30 @@ func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
 			return w, fmt.Errorf("batch %d: project %d: %w", id, b.ProjectID, err)
 		}
 
-		sw, err := resolveSwitches(pr, nil)
-		if err != nil {
-			return w, err
-		}
-
 		switch {
 		case b.StartedAt != nil:
 			return w, refuse("the batch has started")
 		case len(b.Tasks) == 0:
 			return w, refuse("the batch has no task")
-		case !sw.Publish:
-			return w, refuse("project %q does not publish its changes, and a batch puts its tasks' changes in one pull request", pr.Name)
 		}
 
-		return w, nil
+		return w, publishes(pr)
 	})
+}
+
+// publishes refuses the start of a batch of a project that does not publish
+// its changes, which the batch's one pull request needs.
+func publishes(p store.Project) error {
+	sw, err := resolveSwitches(p, nil)
+	if err != nil {
+		return err
+	}
+
+	if !sw.Publish {
+		return refuse("project %q does not publish its changes, and a batch puts its tasks' changes in one pull request", p.Name)
+	}
+
+	return nil
 }
 
 // step takes the batch's next step when DecideBatch gives one: its settle, or
