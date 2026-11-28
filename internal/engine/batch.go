@@ -430,6 +430,12 @@ func (l *Loop) step(ctx context.Context, row store.Batch, admit func(store.Task)
 	case KindNone:
 		return b, nil
 	case KindSettle:
+		// A person's write since the row was read, as a skip that takes out the
+		// task it cancels, would read as a close: settle only at that version.
+		if now, err := l.Store.Batch(ctx, row.ID); err != nil || now.Version != row.Version {
+			return b, err
+		}
+
 		return b, l.settle(ctx, b)
 	}
 

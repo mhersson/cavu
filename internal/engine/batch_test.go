@@ -3796,6 +3796,48 @@ func TestBatchActionsBeatAProgressEvent(t *testing.T) {
 	}
 }
 
+// listing is the store that has hook run once as the batches are listed,
+// after they are read.
+type listing struct {
+	engine.Store
+
+	hook func()
+}
+
+func (s *listing) Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error) {
+	bs, err := s.Store.Batches(ctx, f)
+	callOnce(&s.hook)
+
+	return bs, err
+}
+
+// Skip or Finish here landing between the scheduler's read of the batch and
+// its read of the batch's tasks: the task it cancelled and took out is still
+// in the list the scheduler holds, which is no close, and nothing is settled.
+func TestSettleIsNotFooledByAPersonsWrite(t *testing.T) {
+	for _, act := range batchActs[:2] {
+		t.Run(act.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.stopFor(h.batchAt(3, 1), 1)
+			h.loop.Store = &listing{Store: h.spy, hook: func() { assert.NoError(t, act.do(h.loop, context.Background(), b)) }}
+
+			s := h.schedule(nil)
+			s.passes(t, 1)
+			require.NoError(t, s.stop())
+
+			for _, id := range b.Tasks {
+				for _, e := range h.recordedOf(id, engine.HumanCancelled) {
+					assert.Equal(t, "user", e.Actor, "task %d is cancelled by the person's action alone", id)
+				}
+			}
+
+			assert.True(t, engine.Reduce(h.recorded(b.Tasks[0])).Verified)
+			assert.Equal(t, engine.StatusInReview, h.statusOf(b.Tasks[0]), "the verified task is not settled")
+			assert.Nil(t, h.readBatch(b.ID).EndedAt)
+		})
+	}
+}
+
 // A person's action at a version the batch has left is a conflict and writes
 // nothing; at the version read it is made.
 func TestStaleVersionRefused(t *testing.T) {
