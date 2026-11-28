@@ -91,7 +91,7 @@ func (s *server) tools() http.Handler {
 		s.answerTask)
 	addTool(srv, "list_projects", "List the projects, and whether each is runnable: whether its tasks may start.",
 		s.listProjects)
-	addTool(srv, "create_batch", "Make a batch of draft tasks of one project, each filed with create_task first: CAVU runs them one at a time in the order given, each from the commit the one before it verified, into one pull request named after the batch. With start, start it as well, which its project must allow by publishing its changes. An agent cannot reorder a batch, take a task out, skip a task, finish a batch early or delete one.",
+	addTool(srv, "create_batch", "Make a batch of draft tasks of one project, each filed with create_task first and with no depends_on: CAVU runs them one at a time in the order given, each from the commit the one before it verified, into one pull request named after the batch. With start, start it as well, which its project must allow by publishing its changes. An agent cannot reorder a batch, skip a task, finish a batch early or delete one; cancel_task on a task of a batch that has not started takes it out as it cancels it.",
 		func(ctx context.Context, in newBatch) (engine.BatchView, error) {
 			id, err := s.addBatch(ctx, in)
 			if err != nil {

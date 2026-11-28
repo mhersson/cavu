@@ -53,7 +53,7 @@ func (s *server) batches(w http.ResponseWriter, r *http.Request) error {
 // newBatch is what a request gives a new batch, over REST and MCP.
 type newBatch struct {
 	Project string  `json:"project" jsonschema:"the name of the batch's project"`
-	Name    string  `json:"name" jsonschema:"one line of at most 200 characters, the title of the batch's pull request and the name of its branch"`
+	Name    string  `json:"name" jsonschema:"one line of at most 200 characters, the title of the batch's pull request, whose branch is named after it"`
 	Tasks   []int64 `json:"tasks" jsonschema:"the ids of the project's draft tasks, in the order they run"`
 	Start   bool    `json:"start,omitempty" jsonschema:"start the batch as well, which its project must allow by publishing its changes"`
 }
