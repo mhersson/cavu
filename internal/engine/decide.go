@@ -668,7 +668,7 @@ func cancelled(f Facts) string {
 
 	switch {
 	case f.Cancel.Batch != "":
-		return line(fmt.Sprintf("The batch %q cancelled the task: %s", f.Cancel.Batch, f.Cancel.Why))
+		return line(fmt.Sprintf("The task was cancelled in the batch %q: %s", f.Cancel.Batch, f.Cancel.Why))
 	case pr == nil:
 		return "The task was cancelled."
 	case pr.Seen != nil && pr.Seen.State == PRClosed:
