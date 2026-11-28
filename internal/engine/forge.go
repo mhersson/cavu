@@ -243,10 +243,11 @@ func (l *Loop) Observe(ctx context.Context, taskID int64) (fast bool, err error)
 		}
 	}
 
-	// Under a stop only a merge or a close counts, and a project without CI waits for no check.
+	// Under a stop only a merge or a close counts, as for a batch that is not
+	// complete, and a project without CI waits for no check.
 	due := o.Checks == ChecksPending || o.Checks == ChecksNone && !s.Watch.NoCI && s.Now.Before(pr.Since.Add(checksGrace))
 
-	return due && s.Facts.OpenStop == nil, nil
+	return due && s.Facts.OpenStop == nil && (s.Batch == nil || s.Batch.State.Complete), nil
 }
 
 // ready marks the task's pull request ready for review. It runs with no run

@@ -278,10 +278,13 @@ func decide(s Snapshot) Action {
 		f.OpenStop, f.Review.Halt = nil, nil
 	}
 
-	// A verified task of a batch rests; after the retries of a fault, so a failed
-	// write of the batch's text is retried as any runner fault is.
+	// A verified task of a batch rests, but the watcher of a complete batch, which
+	// the rules below watch; after the retries of a fault, so a failed write of
+	// the batch's text is retried as any runner fault is.
 	if b := s.Batch; b != nil && f.Verified && !f.RunOpen {
-		return rest(f, b)
+		if a, ok := rest(f, b); ok {
+			return a
+		}
 	}
 
 	// A cancelled task is over: its pull request, open or closed, is not watched.
@@ -295,7 +298,7 @@ func decide(s Snapshot) Action {
 
 	// Before the publish: the open run's export cannot descend from a head a retry
 	// takes back. A retry that gives the branch back takes the next look's head.
-	if pr := f.PR; pr != nil && pr.Seen != nil && !pr.TakeBack && !slices.Contains(pr.Heads, pr.Seen.Head) {
+	if pr := f.PR; pr != nil && foreign(s, pr) {
 		return halt(StopTakenOver, ClearRetry, "The task's branch holds a commit CAVU did not push.", takenOver(pr, f.RunOpen))
 	}
 
@@ -477,20 +480,52 @@ func decide(s Snapshot) Action {
 }
 
 // rest decides for a verified task of a batch with no run open, which takes
-// no look and no slot: a home no session of it needs goes, and the newest
+// no slot: a home no session of it needs goes. The newest, the watcher,
 // writes the batch's text when it is due, before any other step on the
-// batch's pull request, unless a stop waits for a person.
-func rest(f Facts, b *BatchFact) Action {
-	switch i := b.Position - 1; {
+// batch's pull request, and until the batch is complete watches that pull
+// request for a merge or a close only, as under a stop; the others take no
+// look. ok is false for the watcher of a complete batch once its text is
+// written: a task's whole watch decides for it.
+func rest(f Facts, b *BatchFact) (a Action, ok bool) {
+	i := b.Position - 1
+	watcher := i == b.State.Watcher && !b.State.over()
+
+	switch {
 	case b.needlessHome(i):
-		return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}
+		return Action{Kind: KindClean, Why: "A later task of the batch is verified, so this task no longer needs its home."}, true
+	case f.OpenStop != nil && watcher:
+		return Action{Kind: KindWatch, Why: "The task is stopped until a person acts; its batch's pull request is watched for a merge or a close."}, true
 	case f.OpenStop != nil:
-		return Action{Kind: KindNone, Why: "The task is stopped until a person acts."}
-	case i == b.State.Watcher && b.State.textDue():
-		return Action{Kind: KindDescribe, Why: "The text of the batch's pull request does not yet say what the pull request holds."}
+		return Action{Kind: KindNone, Why: "The task is stopped until a person acts."}, true
+	case watcher && b.State.textDue():
+		return Action{Kind: KindDescribe, Why: "The text of the batch's pull request does not yet say what the pull request holds."}, true
+	case watcher && b.State.Complete:
+		return Action{}, false
+	case watcher:
+		return Action{Kind: KindWatch, Why: "Until the batch is complete its pull request is watched for a merge or a close only."}, true
 	}
 
-	return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}
+	return Action{Kind: KindNone, Why: "The task is verified and rests while its batch runs."}, true
+}
+
+// foreign reports a newest look at the pull request that shows a head CAVU did
+// not push. A task of a batch judges it on every head the batch's tasks pushed
+// and the open run's export, and only on a look taken since its clock last
+// started: a look recorded while it rested, before a push or a person's
+// action it now acts on, is no takeover.
+func foreign(s Snapshot, pr *PRFact) bool {
+	if pr.Seen == nil || pr.TakeBack {
+		return false
+	}
+
+	b, head := s.Batch, pr.Seen.Head
+	if b == nil {
+		return !slices.Contains(pr.Heads, head)
+	}
+
+	exported := s.Facts.RunOpen && s.Facts.Exported && head == s.Facts.Export.HeadCommit
+
+	return pr.Looked && !exported && !slices.Contains(b.State.Heads, head)
 }
 
 // newRun opens a run. With a pull request only a person's retry after a fix

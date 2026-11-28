@@ -287,6 +287,12 @@ func (h *harness) startBatch(id int64) store.Batch {
 // verifyTask records a run of the task that published its export at head and ended.
 func (h *harness) verifyTask(id int64, head string) {
 	h.t.Helper()
+	h.verifyTaskAt(id, head, now)
+}
+
+// verifyTaskAt records that run at the time at.
+func (h *harness) verifyTaskAt(id int64, head string, at time.Time) {
+	h.t.Helper()
 
 	for _, e := range []struct{ typ, payload string }{
 		{engine.TaskStarted, `{}`},
@@ -295,7 +301,7 @@ func (h *harness) verifyTask(id int64, head string) {
 		{engine.Published, `{"branch":"cavu/tab-bar","head":"` + head + `","number":12,"url":"https://github.com/acme/web/pull/12","node_id":"PR_12"}`},
 		{engine.RunEnded, `{"outcome":"exported"}`},
 	} {
-		h.addTo(id, now, e.typ, json.RawMessage(e.payload))
+		h.addTo(id, at, e.typ, json.RawMessage(e.payload))
 	}
 }
 
@@ -1739,6 +1745,36 @@ func (h *harness) verified(ids ...int64) bool {
 	return true
 }
 
+// atPrepare changes the forge's pull request as the task's prepare starts.
+func (h *harness) atPrepare(id int64, edit func(o *engine.Observation)) {
+	h.runner.onCall = func(c call) {
+		if c.method == "prepare" && c.task == id {
+			h.runner.forge.set(edit)
+		}
+	}
+}
+
+// saw reports whether a look recorded on the task showed the pull request in
+// the state; it may run outside the test's goroutine.
+func (h *harness) saw(id int64, state string) bool {
+	es, err := h.store.Events(context.Background(), id, 0, 0)
+	if err != nil {
+		return false
+	}
+
+	return slices.ContainsFunc(es, func(e store.Event) bool {
+		var o engine.Observation
+
+		return e.Type == engine.PRObserved && json.Unmarshal(e.Payload, &o) == nil && o.State == state
+	})
+}
+
+// runLooks are the looks the task took at a pull request with a run open, as
+// before a push, in order.
+func (h *harness) runLooks(id int64) []call {
+	return slices.DeleteFunc(h.runner.callsOf("observe"), func(c call) bool { return c.task != id || c.runID == 0 })
+}
+
 // runCalls are the task's calls of a run's actions, in order.
 func (h *harness) runCalls(id int64) []call {
 	h.runner.mu.Lock()
@@ -1772,7 +1808,7 @@ func TestBatchConfigs(t *testing.T) {
 		require.NoError(t, h.store.UpdateProject(t.Context(), p))
 
 		h.scriptRuns(observedOK.Head, "bbb222", "ccc333")
-		h.runner.observes = []step[engine.Observation]{{res: observedOK}, {res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}}}
+		h.runner.forge = &fakeForge{o: engine.Observation{State: engine.PROpen, Draft: true, Checks: engine.ChecksPending}}
 
 		s := h.schedule(nil)
 		h.eventually(func() bool { return h.verified(b.Tasks...) })
@@ -1846,13 +1882,16 @@ func TestBatchConfigs(t *testing.T) {
 	})
 }
 
-// pushedTo is what the publish of each head pushed to and opened, as the runner
-// answers: the first push takes a branch and opens the pull request, a later
-// one pushes to the pull request's branch and opens nothing.
+// scriptBatchPublishes has each run push the next of heads, as the runner
+// answers: the first push takes branch and opens the pull request, a later one
+// pushes to the pull request's branch and opens nothing. Every look shows the
+// pull request as the forge keeps it: a draft at the newest push, its checks
+// running, unless the test changes it.
 func (h *harness) scriptBatchPublishes(branch string, heads ...string) {
 	h.t.Helper()
 
 	h.scriptRuns(heads...)
+	h.runner.forge = &fakeForge{o: engine.Observation{State: engine.PROpen, Draft: true, Checks: engine.ChecksPending}}
 
 	for i, head := range heads {
 		res := engine.PublishResult{Branch: branch, Head: head, Number: publishedOK.Number}
@@ -1872,10 +1911,6 @@ func TestBatchPublishesIntoOnePullRequest(t *testing.T) {
 	h := newHarness(t)
 	b := h.batchUnderWay(3)
 	h.scriptBatchPublishes("cavu/tab-bar-2", "aaa111", "bbb222", "ccc333") // the push took the name's second form
-	h.runner.observes = []step[engine.Observation]{
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111"}},
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}},
-	}
 
 	s := h.schedule(nil)
 	h.eventually(func() bool { return h.verified(b.Tasks...) })
@@ -1898,15 +1933,16 @@ func TestBatchPublishesIntoOnePullRequest(t *testing.T) {
 			"onto the batch's branch from its head, with no title or text")
 	}
 
-	looks := h.runner.callsOf("observe")
-	require.Len(t, looks, 2, "a look before each push into the pull request, and no other")
+	for i, id := range b.Tasks {
+		assert.Len(t, h.runLooks(id), min(i, 1), "task %d: a look before each push into the pull request", i+1)
+	}
 
 	for i, head := range []string{"aaa111", "bbb222", "ccc333"} {
 		pr := engine.Reduce(h.recorded(b.Tasks[i])).PR
 		require.NotNil(t, pr)
 		assert.Equal(t, engine.PRFact{
 			Number: publishedOK.Number, URL: publishedOK.URL, NodeID: publishedOK.NodeID, Branch: "cavu/tab-bar-2", Head: head, Heads: []string{head},
-			Since: pr.Since, Export: pr.Export,
+			Since: pr.Since, Export: pr.Export, Seen: pr.Seen, SeenAt: pr.SeenAt, Looked: pr.Looked, // what its own looks saw
 		}, *pr, "task %d holds the batch's pull request", i+1)
 	}
 
@@ -1932,10 +1968,15 @@ func TestPublishLooksAtTheBatchPullRequestFirst(t *testing.T) {
 			h := newHarness(t)
 			b := h.batchUnderWay(2)
 			h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222")
-			h.runner.observes = []step[engine.Observation]{{res: engine.Observation{State: tc.state, Head: "aaa111"}}}
+			h.atPrepare(b.Tasks[1], func(o *engine.Observation) { o.State = tc.state })
 
 			s := h.schedule(nil)
-			h.eventually(func() bool { return len(h.recordedOf(b.Tasks[0], engine.PRObserved)) == 1 })
+			// The watcher's own look or the one before the push sees it first.
+			h.eventually(func() bool {
+				es, err := h.store.Events(context.Background(), b.Tasks[1], 0, 0)
+
+				return err == nil && engine.Reduce(es).Exported && h.saw(b.Tasks[0], tc.state)
+			})
 			s.passes(t, 3)
 
 			assert.Len(t, h.runner.callsOf("publish"), 1, "the second task's push is dropped")
@@ -1967,11 +2008,7 @@ func TestBranchMovedInTheMiddle(t *testing.T) {
 			h := newHarness(t)
 			b := h.batchUnderWay(3)
 			h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
-			h.runner.observes = []step[engine.Observation]{
-				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111"}},
-				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: moved}},
-				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}},
-			}
+			h.atPrepare(b.Tasks[2], func(o *engine.Observation) { o.Head = moved })
 
 			s := h.schedule(nil)
 			h.eventually(func() bool { return h.statusOf(b.Tasks[2]) == engine.StatusBlocked })
@@ -1981,9 +2018,13 @@ func TestBranchMovedInTheMiddle(t *testing.T) {
 			assert.Equal(t, engine.ClearRetry, stop.Action)
 			assert.Contains(t, stop.Explanation, "bbb222", "the commit to move the branch back to")
 			assert.Len(t, h.runner.callsOf("publish"), 2)
-			assert.Len(t, h.recordedOf(b.Tasks[1], engine.PRObserved), 1, "the look is the newest verified task's")
+			assert.Empty(t, h.recordedOf(b.Tasks[2], engine.PRObserved), "the look is the newest verified task's")
+			assert.True(t, slices.ContainsFunc(h.recordedOf(b.Tasks[1], engine.PRObserved), func(e store.Event) bool {
+				return payloadOf[engine.Observation](t, e).Head == moved
+			}))
 			assert.Equal(t, engine.ClearRetry, h.batchView(b.ID, nil).Needs)
 
+			h.runner.forge.set(func(o *engine.Observation) { o.Head = "bbb222" })
 			require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[2]))
 			s.Nudge()
 			h.eventually(func() bool { return h.verified(b.Tasks...) })
@@ -1997,16 +2038,13 @@ func TestBranchMovedInTheMiddle(t *testing.T) {
 }
 
 // Three drafts and one start: three runs in order into one pull request. A
-// verified task rests: no look, no slot, nothing for a person; its home goes
-// once a later task is verified, and the newest keeps its home.
+// verified task rests, but the newest, which watches: no look, no slot,
+// nothing for a person; its home goes once a later task is verified, and the
+// newest keeps its home.
 func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 	h := newHarness(t)
 	b := h.batchUnderWay(3)
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
-	h.runner.observes = []step[engine.Observation]{
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111"}},
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}},
-	}
 
 	s := h.schedule(nil)
 	h.eventually(func() bool { return h.verified(b.Tasks...) })
@@ -2025,16 +2063,21 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 	}
 
 	assert.Equal(t, b.Tasks, order, "one task at a time, in order")
-	assert.Len(t, h.runner.callsOf("observe"), 2, "only the looks before the pushes")
-	assert.Empty(t, h.runner.callsOf("ready"))
+	assert.Empty(t, h.runner.callsOf("ready"), "its checks run")
 
 	for i, id := range b.Tasks {
 		f := engine.Reduce(h.recorded(id))
 		assert.Equal(t, i == 2, f.Home, "task %d's home", i+1)
+		assert.Len(t, h.runLooks(id), min(i, 1), "task %d: a look before its push", i+1)
+
+		want := engine.KindNone // a verified task rests, but the newest of a complete batch, which watches
+		if i == 2 {
+			want = engine.KindWatch
+		}
 
 		snap, err := h.loop.Snapshot(t.Context(), id)
 		require.NoError(t, err)
-		assert.Equal(t, engine.KindNone, engine.Decide(snap).Kind, "task %d rests", i+1)
+		assert.Equal(t, want, engine.Decide(snap).Kind, "task %d", i+1)
 		assert.False(t, engine.NeedsYou(snap), "task %d", i+1)
 	}
 
@@ -2060,17 +2103,16 @@ func TestRestingTaskNeedsNoPerson(t *testing.T) {
 	h.addTo(b.ID, now, engine.Described, engine.DescribedPayload{Tasks: 2}) // the text holds both
 	h.startBatch(got.ID)
 
-	for _, id := range []int64{a.ID, b.ID} {
+	for id, want := range map[int64]engine.ActionKind{a.ID: engine.KindNone, b.ID: engine.KindWatch} {
 		snap, err := h.loop.Snapshot(t.Context(), id)
 		require.NoError(t, err)
 		assert.False(t, engine.NeedsYou(snap), "task %d", id)
-		assert.Equal(t, engine.KindNone, engine.Decide(snap).Kind, "task %d takes no look", id)
+		assert.Equal(t, want, engine.Decide(snap).Kind, "task %d: only the newest looks, for a merge or a close", id)
 	}
 }
 
 // plantRuns has the batch's runs push the heads, each session saying its own
-// summary and assumption, summary-1 and assumption-1 for the first, and each
-// later push find the pull request at the head before it.
+// summary and assumption, summary-1 and assumption-1 for the first.
 func (h *harness) plantRuns(heads ...string) {
 	h.t.Helper()
 	h.scriptBatchPublishes("cavu/tab-bar", heads...)
@@ -2078,10 +2120,6 @@ func (h *harness) plantRuns(heads ...string) {
 	for i := range heads {
 		w := &h.runner.works[i].res
 		w.Summary, w.Assumptions = "summary-"+strconv.Itoa(i+1), []string{"assumption-" + strconv.Itoa(i+1)}
-	}
-
-	for _, head := range heads[:len(heads)-1] {
-		h.runner.observes = append(h.runner.observes, step[engine.Observation]{res: engine.Observation{State: engine.PROpen, Draft: true, Head: head}})
 	}
 }
 
@@ -2157,17 +2195,17 @@ func TestDecideWritesTheBatchText(t *testing.T) {
 		want     engine.ActionKind
 	}{
 		{"the newest verified task, its text covering fewer", batchOf(3, started), []engine.Facts{v1, v2, queuedFacts}, 2, 0, engine.KindDescribe},
-		{"its text covering every verified task", batchOf(3, started), []engine.Facts{v1, text(v2, 2, false), queuedFacts}, 2, 0, engine.KindNone},
+		{"its text covering every verified task", batchOf(3, started), []engine.Facts{v1, text(v2, 2, false), queuedFacts}, 2, 0, engine.KindWatch},
 		{"a verified task before the newest", batchOf(3, started), []engine.Facts{v1, v2, queuedFacts}, 1, 0, engine.KindNone},
 		{"complete by its last task", batchOf(3, started), []engine.Facts{v1, text(v2, 2, false), v3}, 3, 0, engine.KindDescribe},
 		{"complete, its text covering all but saying in progress", batchOf(2, started), []engine.Facts{v1, ready(text(v2, 2, false))}, 2, 0, engine.KindDescribe},
 		{"finished early, before any ready-marking", batchOf(3, finished), []engine.Facts{v1, ready(text(v2, 2, false)), waitingFacts}, 2, 0, engine.KindDescribe},
-		{"its text said complete", batchOf(3, finished), []engine.Facts{v1, ready(text(v2, 2, true)), waitingFacts}, 2, 0, engine.KindNone},
-		{"its text said complete and covers fewer", batchOf(2, started), []engine.Facts{v1, text(v2, 1, true)}, 2, 0, engine.KindNone},
+		{"its text said complete, then the watch's ready-marking", batchOf(3, finished), []engine.Facts{v1, ready(text(v2, 2, true)), waitingFacts}, 2, 0, engine.KindReady},
+		{"its text said complete and covers fewer", batchOf(2, started), []engine.Facts{v1, text(v2, 1, true)}, 2, 0, engine.KindWatch},
 		{"its batch merged", batchOf(3, started), []engine.Facts{merged, v2, queuedFacts}, 2, 0, engine.KindNone},
 		{"its write failed, in the pause", batchOf(3, started), []engine.Facts{v1, failed(v2, 1), queuedFacts}, 2, 0, engine.KindWait},
 		{"its write failed, after the pause", batchOf(3, started), []engine.Facts{v1, failed(v2, 1), queuedFacts}, 2, time.Minute, engine.KindDescribe},
-		{"its write failed past its retries", batchOf(3, started), []engine.Facts{v1, failed(v2, 3), queuedFacts}, 2, time.Hour, engine.KindNone},
+		{"its write failed past its retries", batchOf(3, started), []engine.Facts{v1, failed(v2, 3), queuedFacts}, 2, time.Hour, engine.KindWatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := batchFact(tc.batch, tc.facts)
@@ -2481,4 +2519,340 @@ func TestBatchTextIsBounded(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, strings.Count(body, engine.CutLine), "nothing is cut when all fits")
 	})
+}
+
+// heads are the commits the tests' tasks of a batch push, in order.
+var heads = []string{"aaa111", "bbb222", "ccc333", "ddd444", "eee555", "fff666", "ggg777", "hhh888", "iii999", "jjj000"}
+
+// batchAt makes a started batch of n tasks whose first k are verified, each at
+// its head of heads and at the time at, with the text covering them, and the
+// next task started.
+func (h *harness) batchAt(n, k int, at ...time.Time) store.Batch {
+	h.t.Helper()
+	h.withPublish()
+	require.NoError(h.t, h.loop.Cancel(h.t.Context(), h.task.ID))
+
+	ids := make([]int64, n)
+	for i := range ids {
+		ids[i] = h.draft().ID
+	}
+
+	b := h.batch(ids...)
+
+	for i := range k {
+		when := now
+		if i < len(at) {
+			when = at[i]
+		}
+
+		h.verifyTaskAt(ids[i], heads[i], when)
+	}
+
+	h.addTo(ids[k-1], now, engine.Described, engine.DescribedPayload{Tasks: k, Complete: k == n})
+
+	if k < n {
+		h.startTask(ids[k])
+	}
+
+	return h.startBatch(b.ID)
+}
+
+// decideAfter is the task's next action d after now.
+func (h *harness) decideAfter(id int64, d time.Duration) (engine.Action, engine.Snapshot) {
+	h.t.Helper()
+
+	h.clock.mu.Lock()
+	h.clock.at = now.Add(d)
+	h.clock.mu.Unlock()
+
+	snap, err := h.loop.Snapshot(h.t.Context(), id)
+	require.NoError(h.t, err)
+
+	return engine.Decide(snap), snap
+}
+
+// Until its batch is complete the newest verified task looks at the batch's
+// pull request, slowly, for a merge or a close only: whatever its checks, a
+// conflict, a reviewer or the next task's push show, it marks nothing ready,
+// starts no run and stops for nothing, however long it waits.
+func TestWatchBeforeComplete(t *testing.T) {
+	green := engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111", Checks: engine.ChecksPassed}
+	with := func(edit func(o *engine.Observation)) engine.Observation {
+		o := green
+		edit(&o)
+
+		return o
+	}
+
+	for name, o := range map[string]engine.Observation{
+		"checks green":                  green,
+		"checks failed":                 with(func(o *engine.Observation) { o.Checks, o.Failed = engine.ChecksFailed, []string{"test"} }),
+		"checks pending":                with(func(o *engine.Observation) { o.Checks = engine.ChecksPending }),
+		"no check on a project with CI": with(func(o *engine.Observation) { o.Checks = engine.ChecksNone }),
+		"a conflict":                    with(func(o *engine.Observation) { o.Conflict = true }),
+		"a reviewer's request": with(func(o *engine.Observation) {
+			o.Comments = []engine.Comment{{ID: "c1", Author: "ana", Body: "Rename it."}}
+		}),
+		"the next task's push": with(func(o *engine.Observation) { o.Head = "bbb222" }),
+		"open for review":      with(func(o *engine.Observation) { o.Draft = false }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchAt(3, 1)
+			first := b.Tasks[0]
+			h.runner.observes = []step[engine.Observation]{{res: o}}
+
+			fast, err := h.loop.Observe(t.Context(), first)
+			require.NoError(t, err)
+			assert.False(t, fast, "the next look comes at the slow pace")
+			require.Len(t, h.recordedOf(first, engine.PRObserved), 1, "the newest verified task looked")
+
+			for _, after := range []time.Duration{0, 4 * time.Minute, 3 * time.Hour} {
+				a, snap := h.decideAfter(first, after)
+				assert.Equal(t, engine.KindWatch, a.Kind, "after %s: %s", after, a.Why)
+				assert.False(t, engine.NeedsYou(snap), "after %s", after)
+			}
+
+			_, err = h.loop.RunTask(t.Context(), first)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"observe"}, h.runner.callsFor(first), "no ready-marking and no run")
+			assert.Nil(t, engine.Reduce(h.recorded(first)).OpenStop)
+			assert.Equal(t, engine.StatusRunning, h.batchView(b.ID, nil).Status)
+		})
+	}
+
+	for state, status := range map[string]engine.Status{engine.PRMerged: engine.StatusDone, engine.PRClosed: engine.StatusCancelled} {
+		t.Run("pull request "+state, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchAt(3, 1)
+			h.runner.observes = []step[engine.Observation]{{res: engine.Observation{State: state, Head: "aaa111"}}}
+
+			_, err := h.loop.Observe(t.Context(), b.Tasks[0])
+			require.NoError(t, err)
+
+			_, err = h.loop.RunTask(t.Context(), b.Tasks[0])
+			require.NoError(t, err)
+			assert.Equal(t, status, h.statusOf(b.Tasks[0]))
+			assert.Equal(t, status, h.batchView(b.ID, nil).Status)
+		})
+	}
+}
+
+// Once complete, the newest verified task's watch is a task's whole watch, its
+// clocks started by the last task's publish however long ago the others were
+// verified.
+func TestWatchAfterComplete(t *testing.T) {
+	green := engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222", Checks: engine.ChecksPassed}
+	with := func(edit func(o *engine.Observation)) engine.Observation {
+		o := green
+		edit(&o)
+
+		return o
+	}
+
+	for _, tc := range []struct {
+		name   string
+		seen   engine.Observation
+		after  time.Duration
+		want   engine.ActionKind
+		reason string // the stop's, or the new run's
+	}{
+		{"checks green on a draft", green, 0, engine.KindReady, ""},
+		{"checks failed", with(func(o *engine.Observation) { o.Checks, o.Failed = engine.ChecksFailed, []string{"test"} }), 0, engine.KindPrepare, engine.ReasonCIFix},
+		{"a reviewer's request", with(func(o *engine.Observation) { o.Comments = []engine.Comment{{ID: "c1", Author: "ana"}} }), 0, engine.KindPrepare, engine.ReasonComments},
+		{"a conflict", with(func(o *engine.Observation) { o.Conflict = true }), 0, engine.KindStop, engine.StopConflict},
+		{"checks pending within the timeout", with(func(o *engine.Observation) { o.Checks = engine.ChecksPending }), time.Hour, engine.KindWatch, ""},
+		{"checks pending past the timeout", with(func(o *engine.Observation) { o.Checks = engine.ChecksPending }), 121 * time.Minute, engine.KindStop, engine.StopCITimeout},
+		{"no check within the grace", with(func(o *engine.Observation) { o.Checks = engine.ChecksNone }), time.Minute, engine.KindWatch, ""},
+		{"no check after the grace", with(func(o *engine.Observation) { o.Checks = engine.ChecksNone }), 4 * time.Minute, engine.KindReady, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchAt(2, 2, now.Add(-48*time.Hour), now)
+			last := b.Tasks[1]
+			h.runner.observes = []step[engine.Observation]{{res: tc.seen}}
+
+			fast, err := h.loop.Observe(t.Context(), last)
+			require.NoError(t, err)
+			assert.Equal(t, tc.seen.Checks == engine.ChecksPending || tc.seen.Checks == engine.ChecksNone, fast, "fast while checks are awaited")
+
+			a, _ := h.decideAfter(last, tc.after)
+			assert.Equal(t, tc.want, a.Kind, a.Why)
+
+			switch a.Kind {
+			case engine.KindStop:
+				assert.Equal(t, tc.reason, a.Stop)
+			case engine.KindPrepare:
+				assert.True(t, a.NewRun)
+				assert.Equal(t, tc.reason, a.Reason)
+			case engine.KindWatch:
+				if tc.seen.Checks == engine.ChecksPending {
+					assert.True(t, now.Add(120*time.Minute).Equal(a.Until), "from the last task's publish, not %s", a.Until)
+				}
+			}
+		})
+	}
+}
+
+// A takeover of a complete batch's pull request is judged on every head the
+// batch's tasks pushed and the open run's export, and only on a look taken
+// since the watcher's clock last started.
+func TestTakeoverJudgedOnTheBatchHeads(t *testing.T) {
+	looked := func(f engine.Facts, head string) engine.Facts {
+		return withFacts(f, func(f *engine.Facts) {
+			f.PR.Seen, f.PR.Looked = &engine.Observation{State: engine.PROpen, Draft: true, Head: head, Checks: engine.ChecksPending}, true
+		})
+	}
+	last := withFacts(verifiedFacts("bbb222"), func(f *engine.Facts) { f.Described = engine.DescribedPayload{Tasks: 2, Complete: true} })
+	exporting := withFacts(looked(last, "ddd444"), func(f *engine.Facts) {
+		f.RunOpen, f.Exported, f.Export = true, true, engine.ExportedPayload{HeadCommit: "ddd444"}
+	})
+	stale := withFacts(looked(last, "fff000"), func(f *engine.Facts) { f.PR.Looked = false })
+
+	for _, tc := range []struct {
+		name string
+		f    engine.Facts
+		want engine.ActionKind
+	}{
+		{"an earlier task's head", looked(last, "aaa111"), engine.KindWatch},
+		{"a head no task pushed", looked(last, "fff000"), engine.KindStop},
+		{"the open run's export", exporting, engine.KindPublish},
+		{"a look from before its clock started", stale, engine.KindWatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := batchFact(batchOf(2, started), []engine.Facts{verifiedFacts("aaa111"), tc.f})
+			b.Position = 2
+
+			a := engine.Decide(engine.Snapshot{
+				Task: store.Task{ID: 11}, Facts: tc.f, Batch: &b, Now: now, Caps: engine.Caps{CIFixes: 2, CommentRuns: 3}, Switches: engine.Switches{Publish: true},
+			})
+			assert.Equal(t, tc.want, a.Kind, a.Why)
+
+			if a.Kind == engine.KindStop {
+				assert.Equal(t, engine.StopTakenOver, a.Stop)
+			}
+		})
+	}
+}
+
+// A fix run on a complete batch's failed checks runs on its newest verified
+// task, from the pull request's head and in that task's session: the batch
+// stays complete with the same newest verified task, and reads running, then
+// in review again.
+func TestFixRunKeepsTheBatchComplete(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(2)
+	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
+	g := h.gate()
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[1])) == 1 })
+
+	g.holdOn("work")
+	h.runner.forge.set(func(o *engine.Observation) { o.Checks, o.Failed = engine.ChecksFailed, []string{"test"} })
+	h.clock.Advance(2 * time.Minute)
+	s.Nudge()
+	h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[1]}) })
+
+	v := h.batchView(b.ID, nil)
+	assert.True(t, v.Complete)
+	assert.Equal(t, engine.StatusRunning, v.Status)
+
+	snap, err := h.loop.Snapshot(t.Context(), b.Tasks[1])
+	require.NoError(t, err)
+	assert.Equal(t, 1, snap.Batch.State.Watcher, "the same newest verified task")
+
+	calls := h.runCalls(b.Tasks[1])
+	fix := calls[len(calls)-2:]
+	assert.Equal(t, "prepare", fix[0].method)
+	assert.Equal(t, "bbb222", fix[0].cfg.Repo.Head, "from the pull request's head")
+	assert.Equal(t, "cavu/tab-bar", fix[0].cfg.Repo.Branch)
+	assert.Equal(t, engine.ModeFixCI, fix[1].work.Mode)
+	assert.True(t, fix[1].work.Resume, "in the task's own session")
+	assert.Equal(t, engine.Reduce(h.recorded(b.Tasks[1])).SessionID, fix[1].work.SessionID)
+
+	h.runner.forge.set(func(o *engine.Observation) { o.Checks, o.Failed = engine.ChecksPending, nil })
+	g.free("work")
+	h.eventually(func() bool { return len(h.recordedOf(b.Tasks[1], engine.Published)) == 2 && h.inReview(b.Tasks[1]) })
+
+	v = h.batchView(b.ID, nil)
+	assert.True(t, v.Complete)
+	assert.Equal(t, engine.StatusInReview, v.Status)
+	assert.Empty(t, s.errs())
+}
+
+// Ten tasks, the fourth fails verify: one draft pull request at the third's
+// commit, one item for a person, the fourth's, and nothing run for the fifth.
+// After a retry: one pull request, its text complete, marked ready after the
+// tenth, and no second run of the first three.
+func TestBatchOfTenStopsAtFour(t *testing.T) {
+	h := newHarness(t)
+	p := h.project()
+	p.Switches["verify_fix"] = false
+	require.NoError(t, h.store.UpdateProject(t.Context(), p))
+
+	b := h.batchUnderWay(10)
+	h.scriptBatchPublishes("cavu/tab-bar", heads...)
+	h.runner.works = slices.Insert(h.runner.works, 4, h.runner.works[3]) // the fourth's fix after the retry
+	h.runner.verifies = []step[engine.VerifyResult]{{res: verifyOK}, {res: verifyOK}, {res: verifyOK}, {res: engine.VerifyResult{Result: engine.ResultFailed, Command: "make test"}}}
+	h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.statusOf(b.Tasks[3]) == engine.StatusBlocked })
+	s.passes(t, 3)
+
+	pubs := h.runner.callsOf("publish")
+	require.Len(t, pubs, 3)
+	assert.Zero(t, pubs[0].pub.Number, "one pull request, opened by the first")
+	assert.Equal(t, "ccc333", h.runner.forge.seen().Head, "at the third's commit")
+	assert.True(t, h.runner.forge.seen().Draft)
+
+	items, err := h.loop.List(t.Context(), engine.ListQuery{NeedsYou: true}, nil)
+	require.NoError(t, err)
+	require.Len(t, items, 1, "one item for a person")
+	assert.Equal(t, b.Tasks[3], items[0].ID)
+	assert.Equal(t, engine.StopVerifyFailed, items[0].StopReason)
+
+	assert.Empty(t, h.runner.callsFor(b.Tasks[4]), "nothing for the fifth")
+
+	for _, id := range b.Tasks[4:] {
+		assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+	}
+
+	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[3]))
+	s.Nudge()
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.runner.callsOf("ready")) == 1 })
+	s.passes(t, 3)
+
+	pubs = h.runner.callsOf("publish")
+	require.Len(t, pubs, 10)
+
+	for _, p := range pubs[1:] {
+		assert.Equal(t, publishedOK.Number, p.pub.Number, "every later push goes into the one pull request")
+	}
+
+	assert.Equal(t, []engine.DescribedPayload{{Tasks: 10, Complete: true}}, h.described(b.Tasks[9]), "its text complete")
+
+	order := h.runner.trace()
+	ready := slices.Index(order, "ready")
+	assert.Less(t, lastOf(order, "describe"), ready, "the text before the ready-marking")
+	assert.Less(t, lastOf(order, "publish"), ready, "ready after the tenth's push")
+	assert.False(t, h.runner.forge.seen().Draft)
+
+	for i, id := range b.Tasks {
+		assert.Len(t, h.recordedOf(id, engine.RunStarted), 1, "task %d ran once", i+1)
+	}
+
+	assert.Empty(t, s.errs())
+}
+
+// lastOf is the index of the last x in xs, -1 for none.
+func lastOf(xs []string, x string) int {
+	for i, y := range slices.Backward(xs) {
+		if y == x {
+			return i
+		}
+	}
+
+	return -1
 }
