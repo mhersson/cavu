@@ -1,4 +1,4 @@
-import type { Image, Project, Row, Settings, Task, TaskEvent, Usage } from '../api/types.ts'
+import type { Batch, BatchMark, Image, Project, Row, Settings, Task, TaskEvent, Usage } from '../api/types.ts'
 
 // What the API serves, in its shapes; the harness answers from it. A screen's own
 // states are added here as the screen is built.
@@ -28,8 +28,9 @@ export const SETTINGS: Settings = { settings: { endpoint_mode: 'subscription', m
   defaults: { endpoint_mode: 'subscription', model_work: 'sonnet', effort_work: 'high', model_review: 'sonnet', model_strong: 'opus', concurrency: '2', commit_name: '', commit_email: '' },
   switches: SWITCHES, forge_credentials: [], push_key: 'BPd2VZ8vJ0wq6mR1nTt3kUo5xYc7LhGfIe9sAaQbDjKiMlNpOrSuWvXyZ0123456789abcdefghijklmnopqrstuvwxyzAB', image_max_bytes: 10 << 20 };
 
-// GET /api/tasks, oldest first
-export const ROWS: Row[] = [
+// GET /api/tasks, oldest first: plain tasks, in no batch
+const plain = (rows: Omit<Row, 'batch' | 'excerpt' | 'image_count'>[]): Row[] => rows.map((r) => ({ ...r, batch: null, excerpt: '', image_count: 0 }));
+export const ROWS: Row[] = plain([
   { id: 29, project: 'homelander', title: 'Try the new router', status: 'cancelled', needs_you: false, needs: '', needs_you_since: null, stop_reason: 'cancelled', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T09:12:00Z' },
   { id: 30, project: 'cavu', title: 'Print the view of a task', status: 'done', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T11:40:00Z' },
   { id: 31, project: 'cavu', title: 'Check the image against the binary', status: 'done', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T15:03:00Z' },
@@ -44,14 +45,14 @@ export const ROWS: Row[] = [
   { id: 42, project: 'cavu', title: "Serve the web app's files from the binary", status: 'running', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:21:00Z' },
   { id: 43, project: 'cavu', title: 'Add a login page', status: 'queued', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: 'Task 42, which this task depends on, is not done.', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:22:00Z' },
   { id: 44, project: 'cavu', title: 'Write the web app into the README', status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:30:00Z' },
-];
+]);
 
 const usage = (model: string, input: number, output: number, cache_read: number, cache_write: number, cost: number): Usage => ({ source: 'agent', model, input, output, cache_read, cache_write, cost_estimate_usd: cost });
 const base = (id: number, more: Partial<Task>): Task => {
   const r = ROWS.find((x) => x.id === id)!
   return { id, project: r.project, title: r.title, body: '', requester: 'api', created_at: r.created_at, status: r.status, needs_you: r.needs_you, needs: r.needs, needs_you_since: r.needs_you_since,
     waiting: r.waiting, waiting_until: r.waiting_until, dependencies: [], stop: null, questions: [], review: null, pull_request: null, change: null,
-    turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 }, images: [], ...more }
+    turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 }, images: [], batch: null, ...more }
 }
 
 // A task's two screenshots from the id of the first: the harness draws an odd id as a profile page, an even as a settings panel.
@@ -285,3 +286,50 @@ VIEWS[44] = base(44, {
   dependencies: [{ id: 42, status: 'running' }],
   images: shots(1),
 })
+
+// GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
+// member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
+type Member = [number, string, BatchMark, number?, Partial<Row>?]
+const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
+  const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
+    id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
+    needs_you_since: null, stop_reason: '' as const, waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T10:00:00Z',
+    batch: { id, name, position: i + 1, size: members.length }, excerpt: '', image_count: 0, mark, duration_ms: minutes * 60000 + (minutes ? task * 7000 % 60000 : 0), ...own,
+  }))
+  return {
+    id, project, name, status, version: 3, size: tasks.length, verified: tasks.filter((t) => t.mark === 'verified' || t.mark === 'done').length, marks: tasks.map((t) => t.mark),
+    needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', waiting: '', pull_request_ready: false,
+    created_at: '2026-11-19T10:00:00Z', started_at: started, tasks, complete: false, pull_request: null,
+    branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), duration_ms: tasks.reduce((sum, t) => sum + t.duration_ms, 0), cost_estimate_usd: 0, cost_missing_sessions: 0,
+    can: { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }, ...more,
+  }
+}
+const after = (n: number) => ({ waiting: `Waits for task ${n}.` })
+const pr = (number: number, name: string, head: string, more: Partial<NonNullable<Batch['pull_request']>> = {}) =>
+  ({ number, url: 'https://github.com/mhersson/cavu/pull/' + number, branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), head, state: 'open' as const, checks: '' as const, failed_checks: [], ready: false, ...more })
+export const BATCHES: Batch[] = [
+  batch(1, 'cavu', 'Image attachments', 'running', '2026-11-19T18:02:00Z', [
+    [51, 'Add the attachments table', 'verified', 18], [52, 'Add the upload route', 'verified', 21], [53, 'Check the type and size of an upload', 'verified', 16],
+    [54, 'Serve an image with its own content type', 'running', 12], [55, 'Show the images under a note', 'waiting', 0, after(4)],
+    [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
+    [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
+    [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
+  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3') }),
+  batch(2, 'homelander', 'Phone navigation', 'blocked', '2026-11-19T16:10:00Z', [
+    [61, 'Add the tab bar', 'verified', 16], [62, 'Move Settings under More', 'verified', 9], [63, 'Keep the tab bar above the keyboard', 'verified', 23],
+    [64, 'Mark the tab of the page in view', 'blocked', 27, { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', stop_reason: 'verify_failed' }],
+    [65, 'Swipe between the tabs', 'waiting', 0, after(4)], [66, 'Remember the last tab', 'waiting', 0, after(4)],
+  ], { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', needs_task: 64, needs_position: 4, stop_reason: 'verify_failed', pull_request: pr(59, 'Phone navigation', 'c42a9e17b5d0') }),
+  batch(3, 'homelander', 'Release notes page', 'draft', null, [
+    [67, 'Add a changelog route', 'draft'], [68, 'Render the changelog as a page', 'draft'], [69, 'Link the release notes from the footer', 'draft'],
+  ]),
+  batch(4, 'cavu', 'Usage limits in the doctor', 'in_review', '2026-11-19T12:40:00Z', [
+    [70, 'Read the usage limit from the account check', 'verified', 14], [71, "Print the limit's reset in the doctor", 'verified', 11], [72, 'Describe the check in docs/cli.md', 'verified', 6],
+  ], {
+    complete: true, needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', needs_task: 72, needs_position: 3, pull_request_ready: true,
+    waiting: 'The pull request waits for a person to merge it.', pull_request: pr(55, 'Usage limits in the doctor', '5e90a3d1f7b2', { checks: 'passed', ready: true }),
+  }),
+  batch(5, 'homelander', 'Dark favicon', 'done', '2026-11-18T09:30:00Z', [
+    [73, 'Draw the favicon for a dark tab bar', 'done', 8], [74, 'Pick the favicon by the color scheme', 'done', 12],
+  ], { complete: true, pull_request: pr(41, 'Dark favicon', 'a17c4e02d9f6', { state: 'merged', checks: 'passed', ready: true }) }),
+];

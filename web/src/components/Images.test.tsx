@@ -38,6 +38,7 @@ function task(more: Partial<Task> = {}): Task {
     usage: [],
     budget: { turns: 0, max_turns: 100, minutes: 0, max_minutes: 60 },
     images: [],
+    batch: null,
     ...more,
   }
 }

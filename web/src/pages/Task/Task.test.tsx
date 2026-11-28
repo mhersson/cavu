@@ -37,6 +37,7 @@ const base: Task = {
   usage: [],
   budget: { turns: 12, max_turns: 100, minutes: 4, max_minutes: 300 },
   images: [],
+  batch: null,
 }
 
 const pull = {

@@ -24,6 +24,9 @@ function row(id: number, more: Partial<Row> = {}): Row {
     waiting_until: null,
     pull_request_ready: false,
     created_at: '2030-01-02T03:00:00Z',
+    batch: null,
+    excerpt: '',
+    image_count: 0,
     ...more,
   }
 }
@@ -74,6 +77,7 @@ function task(r: Row): Task {
     usage: [],
     budget: { turns: 0, max_turns: 0, minutes: 0, max_minutes: 0 },
     images: [],
+    batch: null,
   }
 }
 

@@ -8,7 +8,7 @@ import App from '../App.tsx'
 import { api } from '../api/client.ts'
 import { useLook } from '../theme/theme.ts'
 import type { Look } from '../theme/theme.ts'
-import { EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS } from './fixtures.ts'
+import { BATCHES, EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS } from './fixtures.ts'
 
 const query = new URLSearchParams(window.location.search)
 // empty=1 serves no task that needs a person.
@@ -77,6 +77,7 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     const p = PROJECTS.find((x) => String(x.id) === project[1] || x.name === project[1])
     return p ? json(p) : json({ error: 'not found' }, 404)
   }
+  // A batch's tasks are in none of these rows, so batch=none leaves nothing out.
   if (path === '/api/tasks') {
     const statuses = q.get('status')?.split(',')
     const kept = rows.filter(
@@ -87,6 +88,12 @@ function answer(method: string, url: URL, body: string): Response | undefined {
     )
     return json({ tasks: page(kept, q) })
   }
+  if (path === '/api/batches') {
+    const statuses = q.get('status')?.split(',')
+    return json({ batches: BATCHES.filter((b) => (!q.get('project') || b.project === q.get('project')) && (!statuses || statuses.includes(b.status))) })
+  }
+  const batch = BATCHES.find((b) => path === `/api/batches/${b.id}`)
+  if (batch) return json(batch)
   const task = path.match(/^\/api\/tasks\/(\d+)(\/events)?$/)
   if (task) {
     const id = Number(task[1])

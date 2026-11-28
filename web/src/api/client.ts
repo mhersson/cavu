@@ -1,3 +1,5 @@
+import type { Batch, BatchRow, Status } from './types.ts'
+
 export class ApiError extends Error {
   status: number
 
@@ -55,3 +57,24 @@ export async function api<T>(method: string, path: string, body?: unknown, optio
   }
   return (await res.json()) as T
 }
+
+// The batches with any of the statuses, of one project or of all.
+export const listBatches = (statuses: Status[], project = '') =>
+  api<{ batches: BatchRow[] }>('GET', '/batches?status=' + statuses.join(',') + (project ? '&project=' + encodeURIComponent(project) : ''))
+    .then((r) => r.batches)
+
+export const getBatch = (id: number) => api<Batch>('GET', `/batches/${id}`)
+
+export const createBatch = (b: { project: string; name: string; tasks: number[]; start?: boolean }) => api<Batch>('POST', '/batches', b)
+
+// A write takes the batch as it was read, so the server can refuse it when the batch has changed since.
+type Read = { id: number; version: number }
+
+export const editBatch = (b: Read, change: { name?: string; tasks?: number[] }) =>
+  api<Batch>('PATCH', `/batches/${b.id}`, { version: b.version, ...change })
+
+export type BatchAction = 'start' | 'skip' | 'finish' | 'cancel' | 'delete'
+
+// A delete answers nothing.
+export const actOnBatch = <A extends BatchAction>(b: Read, action: A) =>
+  api<A extends 'delete' ? undefined : Batch>('POST', `/batches/${b.id}/actions`, { action, version: b.version })

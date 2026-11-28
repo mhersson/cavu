@@ -23,11 +23,14 @@ function row(id: number, status: Status, more: Partial<Row> = {}): Row {
     waiting_until: null,
     pull_request_ready: false,
     created_at: '2030-01-02T03:00:00Z',
+    batch: null,
+    excerpt: '',
+    image_count: 0,
     ...more,
   }
 }
 
-const open = '/api/tasks?status=draft,queued,running,blocked,in_review'
+const open = '/api/tasks?status=draft,queued,running,blocked,in_review&batch=none'
 const listReads = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/tasks?status=')).map((c) => c.path)
 
 // A task is listed under the statuses a request names.
@@ -35,6 +38,7 @@ function serve(tasks: Row[]) {
   return fakeServer((c) => {
     if (c.path === '/api/projects') return json({ projects: [{ id: 1, name: 'web' }, { id: 2, name: 'api' }] })
     if (c.path === '/api/tasks?needs_you=true') return json({ tasks: [] }) // the frame's count
+    if (c.path.startsWith('/api/batches?')) return json({ batches: [] })
     if (!c.path.startsWith('/api/tasks?status=')) return undefined
     const q = new URL(c.path, 'http://x').searchParams
     const statuses = q.get('status')!.split(',')
@@ -94,8 +98,8 @@ test('Status asks for finished tasks only when ticked', async () => {
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(listReads(calls).slice(1)).toEqual([
     open,
-    '/api/tasks?status=done&order=newest&limit=30',
-    '/api/tasks?status=cancelled&order=newest&limit=30',
+    '/api/tasks?status=done&order=newest&limit=30&batch=none',
+    '/api/tasks?status=cancelled&order=newest&limit=30&batch=none',
   ])
   expect(groupNames()).toEqual(['running', 'draft', 'done', 'cancelled'])
   expect(within(group('done')).getByRole('link')).toHaveAttribute('href', '/tasks/3')
@@ -135,8 +139,8 @@ test('phone search and finished tasks stay in the selected project', async () =>
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(listReads(calls).slice(-3)).toEqual([
     open + '&project=web',
-    '/api/tasks?status=done&order=newest&limit=30&project=web',
-    '/api/tasks?status=cancelled&order=newest&limit=30&project=web',
+    '/api/tasks?status=done&order=newest&limit=30&batch=none&project=web',
+    '/api/tasks?status=cancelled&order=newest&limit=30&batch=none&project=web',
   ])
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '#9' } })
   expect(groupNames()).toEqual(['done'])
