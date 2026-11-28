@@ -326,8 +326,8 @@ type finishedRow struct {
 }
 
 // A cancelled row can be restored by another process. Its newest event
-// identifies the cached state. A task of a batch is read anew each time: its
-// batch changes with no event of its own.
+// identifies the cached state. A task of a batch that has not ended is read
+// anew each time: its batch changes with no event of its own.
 func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int64, waiting func(int64) string, reads batchReads) (Row, error) {
 	if kept, ok := l.finished.Load(taskID); ok {
 		r := kept.(finishedRow)
@@ -348,7 +348,8 @@ func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int
 		return Row{}, err
 	}
 
-	if s.Batch == nil && (r.Status == StatusDone || r.Status == StatusCancelled) && r.Waiting == "" && Decide(s).Kind == KindNone {
+	if (s.Batch == nil || s.Batch.EndedAt != nil) && (r.Status == StatusDone || r.Status == StatusCancelled) && r.Waiting == "" &&
+		Decide(s).Kind == KindNone {
 		l.finished.Store(taskID, finishedRow{Row: r, lastEventID: s.LastEventID})
 	}
 
@@ -439,7 +440,7 @@ func batchPullRequest(b *BatchFact, noCI bool) *PullRequest {
 	pr.Ready, pr.Failed = pr.Ready && b.State.Complete, append([]string{}, pr.Failed...)
 
 	if b.State.Status == StatusDone {
-		pr.State = PRMerged
+		pr.State, pr.Ready = PRMerged, false
 	}
 
 	return pr
@@ -579,7 +580,8 @@ type BatchQuery struct {
 }
 
 // BatchView reads the batch as a person sees it now, its tasks as a list
-// shows them. waiting is as View takes it.
+// shows them. Its time runs from its start to its tasks' newest event, as a
+// task's runs from its start. waiting is as View takes it.
 func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) string) (BatchView, error) {
 	b, err := l.Store.Batch(ctx, id)
 	if err != nil {
@@ -607,6 +609,8 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 		v.Branch = pr.Branch
 	}
 
+	var newest time.Time
+
 	for i, task := range b.Tasks {
 		s, events, err := l.snapshot(ctx, task, reads)
 		if err != nil {
@@ -625,11 +629,19 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 
 		_, d := TurnsAndDuration(events)
 		v.Tasks[i] = BatchTask{Row: r, Mark: row.Marks[i], DurationMS: d.Milliseconds()}
-		v.DurationMS, v.CostMissingSessions = v.DurationMS+d.Milliseconds(), v.CostMissingSessions+s.Facts.CostMissing
+		v.CostMissingSessions += s.Facts.CostMissing
 
 		for _, u := range usage {
 			v.CostEstimateUSD += u.CostEstimateUSD
 		}
+
+		if len(events) > 0 && events[len(events)-1].At.After(newest) {
+			newest = events[len(events)-1].At
+		}
+	}
+
+	if b.StartedAt != nil && newest.After(*b.StartedAt) {
+		v.DurationMS = newest.Sub(*b.StartedAt).Milliseconds()
 	}
 
 	return v, nil

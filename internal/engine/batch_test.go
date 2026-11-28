@@ -946,7 +946,7 @@ func TestRowExcerptAndImages(t *testing.T) {
 func TestListLeavesMembersOut(t *testing.T) {
 	h := newHarness(t)
 	a, b, c := h.draft(), h.draft(), h.draft()
-	h.batch(a.ID, b.ID)
+	h.batch(b.ID, c.ID)
 
 	ids := func(q engine.ListQuery) []int64 {
 		t.Helper()
@@ -963,8 +963,38 @@ func TestListLeavesMembersOut(t *testing.T) {
 	}
 
 	assert.Equal(t, []int64{h.task.ID, a.ID, b.ID, c.ID}, ids(engine.ListQuery{}))
-	assert.Equal(t, []int64{h.task.ID, c.ID}, ids(engine.ListQuery{NoBatch: true}))
-	assert.Equal(t, []int64{c.ID}, ids(engine.ListQuery{NoBatch: true, Newest: true, Limit: 1}), "the limit counts the tasks kept")
+	assert.Equal(t, []int64{h.task.ID, a.ID}, ids(engine.ListQuery{NoBatch: true}))
+	assert.Equal(t, []int64{a.ID}, ids(engine.ListQuery{NoBatch: true, Newest: true, Limit: 1}), "the limit counts the tasks kept")
+}
+
+// A done task of a batch that ended can change no more, so a list reads it
+// once, as it reads a plain done task; one of a batch not yet ended, every time.
+func TestListReadsADoneTaskOfAnEndedBatchOnce(t *testing.T) {
+	h := newHarness(t)
+	ended, open := h.draft(), h.draft()
+
+	for _, id := range []int64{ended.ID, open.ID} {
+		b := h.batch(id)
+		h.verifyTask(id, "aaa111")
+		h.addTo(id, now, engine.Merged, struct{}{})
+		h.startBatch(b.ID)
+	}
+
+	_, err := h.store.WriteBatch(t.Context(), h.placeOf(ended.ID).BatchID, store.BatchWrite{Version: -1, EndedAt: new(now)})
+	require.NoError(t, err)
+
+	s := &readsStore{Store: h.store}
+	l := &engine.Loop{Store: s, Now: h.clock.Now}
+
+	for range 2 {
+		s.reads = nil
+		rows, err := l.List(t.Context(), engine.ListQuery{}, nil)
+		require.NoError(t, err)
+		require.Len(t, rows, 3)
+	}
+
+	assert.NotContains(t, s.reads, ended.ID)
+	assert.Contains(t, s.reads, open.ID)
 }
 
 // blockedBatch is a started batch of three: the first verified, the second
@@ -1026,7 +1056,15 @@ func TestBatchView(t *testing.T) {
 		}
 
 		assert.Equal(t, []int64{60_000, 120_000, 0}, []int64{v.Tasks[0].DurationMS, v.Tasks[1].DurationMS, v.Tasks[2].DurationMS})
-		assert.EqualValues(t, 180_000, v.DurationMS)
+		assert.EqualValues(t, 120_000, v.DurationMS, "from the batch's start to its tasks' newest event")
+
+		for _, id := range b.Tasks[1:] {
+			pr := h.viewOf(id, nil).PullRequest
+			require.NotNil(t, pr, "the batch's")
+			assert.Equal(t, 12, pr.Number)
+			assert.Empty(t, pr.Head, "a task that published nothing has no head of its own")
+		}
+
 		assert.InDelta(t, 0.75, v.CostEstimateUSD, 1e-9)
 		assert.Equal(t, 1, v.CostMissingSessions)
 	})
@@ -1046,6 +1084,73 @@ func TestBatchView(t *testing.T) {
 		assert.Nil(t, v.PullRequest)
 		assert.Equal(t, "cavu/tab-bar", v.Branch)
 		assert.Equal(t, engine.BatchCan{Edit: true, Rename: true, Start: true, Delete: true}, v.Can)
+	})
+
+	// Skip is for a stopped task that is not the last to verify, and Finish
+	// needs a task verified.
+	t.Run("what a person can do", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			batch func(h *harness) store.Batch
+			can   engine.BatchCan
+		}{
+			{"a task running after one verified", func(h *harness) store.Batch {
+				a, b, c := h.draft(), h.draft(), h.draft()
+				got := h.batch(a.ID, b.ID, c.ID)
+				h.verifyTask(a.ID, "aaa111")
+				h.addTo(b.ID, now, engine.TaskStarted, struct{}{})
+				h.addTo(b.ID, now, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+
+				return h.startBatch(got.ID)
+			}, engine.BatchCan{Edit: true, Finish: true, Cancel: true}},
+			{"stopped at its last task", func(h *harness) store.Batch {
+				a, b := h.draft(), h.draft()
+				got := h.batch(a.ID, b.ID)
+				h.verifyTask(a.ID, "aaa111")
+				h.addTo(b.ID, now, engine.TaskStarted, struct{}{})
+				h.stopTask(b.ID, engine.StoppedPayload{Reason: engine.StopVerifyFailed, Explanation: "Verify failed.", Action: engine.ClearRetry})
+
+				return h.startBatch(got.ID)
+			}, engine.BatchCan{Edit: true, Finish: true, Cancel: true}},
+			{"stopped with nothing verified", func(h *harness) store.Batch {
+				a, b := h.draft(), h.draft()
+				got := h.batch(a.ID, b.ID)
+				h.addTo(a.ID, now, engine.TaskStarted, struct{}{})
+				h.stopTask(a.ID, engine.StoppedPayload{Reason: engine.StopVerifyFailed, Explanation: "Verify failed.", Action: engine.ClearRetry})
+
+				return h.startBatch(got.ID)
+			}, engine.BatchCan{Edit: true, Skip: true, Cancel: true}},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				assert.Equal(t, tc.can, h.batchView(tc.batch(h).ID, nil).Can)
+			})
+		}
+	})
+
+	// A look in flight at a handover can land on the task that watched before.
+	t.Run("merged as an earlier task saw it", func(t *testing.T) {
+		h := newHarness(t)
+		a, b := h.draft(), h.draft()
+		got := h.batch(a.ID, b.ID)
+		h.verifyTask(a.ID, "aaa111")
+		h.sawPR(a.ID, engine.Observation{State: engine.PRMerged, Head: "aaa111"})
+		h.verifyTask(b.ID, "bbb222")
+		h.sawPR(b.ID, engine.Observation{State: engine.PROpen, Head: "bbb222", Checks: engine.ChecksPassed})
+		h.startBatch(got.ID)
+
+		v := h.batchView(got.ID, nil)
+
+		assert.Equal(t, engine.StatusDone, v.Status)
+		assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDone), engine.MarkVerified}, v.Marks)
+		require.NotNil(t, v.PullRequest)
+		assert.Equal(t, engine.PRMerged, v.PullRequest.State)
+		assert.False(t, v.PullRequest.Ready)
+		assert.False(t, v.PullRequestReady)
+		assert.Equal(t, engine.PRMerged, h.viewOf(b.ID, nil).PullRequest.State)
+		assert.Equal(t, engine.BatchCan{}, v.Can)
 	})
 
 	t.Run("complete and ready", func(t *testing.T) {
