@@ -410,7 +410,9 @@ test.each([false, true])("an item of a task in a batch carries the batch's name 
 test.each([false, true])("a complete batch whose pull request is ready is one item, shown as the batch's (phone: %s)", async (phone) => {
   vi.useFakeTimers()
   narrow(phone)
-  serve({ needing: [whole(), stopped(2, '2030-01-02T05:00:00Z')], working: [] })
+  // The watcher's own change, a part of the batch's, which its item does not show.
+  const change = { head_commit: 'abc', files_changed: 2, diff_stat: [' a.go | 1 +', ' 1 file changed'], flagged: { workflows: ['.github/workflows/ci.yaml'], instructions: [], large: [] } }
+  serve({ needing: [whole(), stopped(2, '2030-01-02T05:00:00Z')], working: [] }, (c) => (c.path === '/api/tasks/72' ? json({ ...task(whole()), change }) : undefined))
   await show()
   if (!phone) {
     const items = screen.getAllByRole('button', { name: /^Usage limits/ })
@@ -421,7 +423,8 @@ test.each([false, true])("a complete batch whose pull request is ready is one it
   expect(within(box).getByRole('link', { name: 'Usage limits' })).toHaveAttribute('href', '/batches/4')
   expect(within(box).getByRole('link', { name: 'Open pull request' })).toHaveAttribute('href', 'https://example.test/pull/72')
   expect(links(box)).not.toContain('/tasks/72')
-  expect(box.querySelector('pre, .diffstat')).toBeNull()
+  expect(within(box).queryByRole('heading', { name: 'Change' })).toBeNull()
+  expect(box.querySelector('.stat, .flag')).toBeNull()
 })
 
 test.each([false, true])('a plain item shows nothing of a batch (phone: %s)', async (phone) => {

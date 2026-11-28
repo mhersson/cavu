@@ -229,8 +229,8 @@ function Page({ id }: { id: number }) {
 
   useStream((ids) => {
     if (ids && !ids.has(id)) {
-      // Another task of its batch moved on, which changes what the batch's pull request holds and where its tasks stand.
-      if (task?.batch && batch?.task_ids.some((t) => ids.has(t))) readBatch(task.batch.id)
+      // Another task of its batch moved on: the task's wait and pull request follow it, with no event of the task's own.
+      if (task?.batch && batch?.task_ids.some((t) => ids.has(t))) void read()
       return
     }
     void read()
@@ -320,7 +320,8 @@ function Page({ id }: { id: number }) {
     b && at >= 1 && at <= size ? <Link className="beside" to={`/tasks/${b.task_ids[at - 1]}`}>{label}</Link> : <span className="beside" />
   const ways = b ? [b.can.skip && 'skip it', b.can.finish && 'finish the batch here', b.can.cancel && 'cancel the batch'].filter((w) => w !== false) : []
   let said: ReactNode = null
-  if (place && draft) said = `It has no Start of its own: it starts with ${place.name}, as task ${pos} of ${size}. Taken out of the batch, it is a plain draft again, with a Start of its own.`
+  if (place && draft)
+    said = `It has no Start of its own: it starts ${mark === 'waiting' ? 'in its turn, from the commit the task before it leaves,' : `with ${place.name},`} as task ${pos} of ${size}. Taken out of the batch, it is a plain draft again, with a Start of its own.`
   else if (place && mark === 'verified')
     said = b?.complete ? `Verified. ${place.name} is complete, and its pull request holds this task.` : `Verified. It rests while ${place.name} runs, and the batch's pull request holds it.`
   else if (place && mark !== 'done')

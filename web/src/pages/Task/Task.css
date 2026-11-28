@@ -67,8 +67,9 @@
   margin: 4px 0;
 }
 
-/* What a person's own action did, such as a task taken out of its batch. */
-.task-page .note {
+/* What a person's own action did, such as a task taken out of its batch; the Images section has notes of its own. */
+.task-page > .note,
+.batch-page .note {
   margin: 0 0 12px;
   padding: 4px 0 4px 12px;
   border-left: 3px solid var(--aqua);

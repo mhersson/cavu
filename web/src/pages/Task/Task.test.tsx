@@ -847,7 +847,7 @@ test.each([
   })
   await show()
   const section = screen.getByRole('heading', { level: 3, name: 'Pull request' }).closest('section')!
-  expect(section.querySelector('.holds')).toHaveTextContent(mark === 'verified' ? /1\D+2/ : /1/)
+  expect(section.querySelector('.holds')).toHaveTextContent(mark === 'verified' ? /^\D*1\D+2\D*$/ : /^\D*1\D*$/)
   expect(section.querySelector('p.small') !== null).toBe(out)
   if (out) expect(section.querySelector('p.small')).toHaveTextContent(/2/)
   expect([...section.querySelectorAll('code')].every((c) => c.textContent !== '')).toBe(true)
@@ -862,7 +862,7 @@ test.each([
   expect(field('Title') !== null).toBe(open)
 })
 
-test('an event of another task of its batch reads the batch again, and one of a task outside it does not', async () => {
+test('an event of another task of its batch reads the task and its batch again, and one of a task outside it does not', async () => {
   const calls = serveMember({ task: { ...base, batch: place }, batch: batchOf(['verified', 'running', 'waiting']) })
   await show()
   const counts = () => [reads(calls).length, batchReads(calls).length]
@@ -874,8 +874,9 @@ test('an event of another task of its batch reads the batch again, and one of a 
   }
   await send(1, 99)
   expect(counts()).toEqual([tasks, batches])
+  // Its wait and its batch's pull request follow the batch's other tasks.
   await send(2, 5)
-  expect(counts()).toEqual([tasks, batches + 1])
+  expect(counts()).toEqual([tasks + 1, batches + 1])
   await send(3, 7)
-  expect(counts()).toEqual([tasks + 1, batches + 2])
+  expect(counts()).toEqual([tasks + 2, batches + 2])
 })
