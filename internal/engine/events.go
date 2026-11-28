@@ -41,6 +41,8 @@ const (
 	Stopped        = "stopped"         // engine
 	RunEnded       = "run_ended"       // engine
 	HomeRemoved    = "home_removed"    // engine
+	BatchJoined    = "batch_joined"    // user
+	BatchLeft      = "batch_left"      // user or engine
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
@@ -274,4 +276,11 @@ type (
 	HomeRemovedPayload struct {
 		Why string `json:"why"`
 	}
+
+	// BatchJoinedPayload names the batch the task joined, as it was named then.
+	BatchJoinedPayload struct {
+		Name string `json:"name"`
+	}
+
+	BatchLeftPayload = BatchJoinedPayload
 )

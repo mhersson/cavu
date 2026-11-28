@@ -283,3 +283,28 @@ func record(ctx context.Context, s *store.Store, shadow store.Task) (store.Repla
 
 	return item, nil
 }
+
+// Mark marks the task as a reference for replays, or with on false clears the
+// mark. A task of a batch is not marked: it runs from its batch's commits,
+// which a replay of it alone would not have.
+func Mark(ctx context.Context, s *store.Store, taskID int64, on bool) error {
+	t, err := s.Task(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	if on {
+		place, err := s.TaskBatch(ctx, taskID)
+		if err != nil {
+			return err
+		}
+
+		if place.BatchID != 0 {
+			return fmt.Errorf("%w: task %d is in the batch %q, and a task of a batch is not replayed", engine.ErrRefused, taskID, place.Name)
+		}
+	}
+
+	t.Reference = on
+
+	return s.UpdateTask(ctx, t)
+}

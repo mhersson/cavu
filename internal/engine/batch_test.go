@@ -1,8 +1,12 @@
 package engine_test
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mhersson/cavu/internal/engine"
@@ -241,6 +245,594 @@ func TestBatchStateIsPure(t *testing.T) {
 			fresh := batchStateCases()[i]
 			assert.True(t, reflect.DeepEqual(fresh.facts, tc.facts), "the facts are left as they were")
 			assert.Equal(t, fresh.batch, tc.batch)
+		})
+	}
+}
+
+// batch makes a draft batch of the harness's project from the tasks.
+func (h *harness) batch(tasks ...int64) store.Batch {
+	h.t.Helper()
+
+	b, err := h.loop.CreateBatch(h.t.Context(), h.task.ProjectID, "Tab bar", tasks)
+	require.NoError(h.t, err)
+
+	return b
+}
+
+// readBatch reads the batch's row.
+func (h *harness) readBatch(id int64) store.Batch {
+	h.t.Helper()
+
+	b, err := h.store.Batch(h.t.Context(), id)
+	require.NoError(h.t, err)
+
+	return b
+}
+
+// startBatch writes the batch's start, which is all a person's Start writes.
+func (h *harness) startBatch(id int64) store.Batch {
+	h.t.Helper()
+
+	_, err := h.store.WriteBatch(h.t.Context(), id, store.BatchWrite{Version: -1, StartedAt: new(now)})
+	require.NoError(h.t, err)
+
+	return h.readBatch(id)
+}
+
+// verifyTask records a run of the task that published its export at head and ended.
+func (h *harness) verifyTask(id int64, head string) {
+	h.t.Helper()
+
+	for _, e := range []struct{ typ, payload string }{
+		{engine.TaskStarted, `{}`},
+		{engine.RunStarted, `{"reason":"initial"}`},
+		{engine.Exported, `{"head_commit":"` + head + `"}`},
+		{engine.Published, `{"branch":"cavu/tab-bar","head":"` + head + `","number":12,"url":"https://github.com/acme/web/pull/12","node_id":"PR_12"}`},
+		{engine.RunEnded, `{"outcome":"exported"}`},
+	} {
+		h.addTo(id, now, e.typ, json.RawMessage(e.payload))
+	}
+}
+
+func (h *harness) placeOf(id int64) store.BatchPlace {
+	h.t.Helper()
+
+	p, err := h.store.TaskBatch(h.t.Context(), id)
+	require.NoError(h.t, err)
+
+	return p
+}
+
+// batchEvents are the task's join and leave events, each with the batch it names.
+func (h *harness) batchEvents(id int64) []string {
+	h.t.Helper()
+
+	var out []string
+
+	for _, e := range h.recorded(id) {
+		if e.Type == engine.BatchJoined || e.Type == engine.BatchLeft {
+			assert.Equal(h.t, "user", e.Actor)
+			out = append(out, e.Type+" "+payloadOf[engine.BatchJoinedPayload](h.t, e).Name)
+		}
+	}
+
+	return out
+}
+
+func TestBatchTakesOnlyFreeDrafts(t *testing.T) {
+	t.Run("free drafts join in order", func(t *testing.T) {
+		h := newHarness(t)
+		a, b, c := h.draft(), h.draft(), h.draft()
+
+		got := h.batch(c.ID, a.ID, b.ID)
+
+		assert.Equal(t, []int64{c.ID, a.ID, b.ID}, got.Tasks)
+		assert.Equal(t, h.readBatch(got.ID), got)
+		assert.Equal(t, int64(1), got.Version)
+		assert.Nil(t, got.StartedAt)
+
+		for i, id := range got.Tasks {
+			assert.Equal(t, store.BatchPlace{BatchID: got.ID, Name: "Tab bar", Position: i + 1, Size: 3}, h.placeOf(id))
+			assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(id))
+		}
+	})
+
+	tests := map[string]func(h *harness) int64{
+		"a started task": func(h *harness) int64 { return h.task.ID },
+		"a cancelled task": func(h *harness) int64 {
+			d := h.draft()
+			require.NoError(t, h.loop.Cancel(t.Context(), d.ID))
+
+			return d.ID
+		},
+		"a task of another project": func(h *harness) int64 {
+			p, err := h.store.CreateProject(t.Context(), store.Project{Name: "api", RepoURL: "https://example.com/api.git", BaseBranch: "main"})
+			require.NoError(t, err)
+
+			d, err := h.store.CreateTask(t.Context(), store.Task{ProjectID: p.ID, Title: "Elsewhere"})
+			require.NoError(t, err)
+
+			return d.ID
+		},
+		"a task in a batch": func(h *harness) int64 {
+			d := h.draft()
+			h.batch(d.ID)
+
+			return d.ID
+		},
+		"a task with dependencies": func(h *harness) int64 {
+			d := h.draft()
+			require.NoError(t, h.store.SetTaskDeps(t.Context(), d.ID, []int64{h.task.ID}))
+
+			return d.ID
+		},
+		"a task that does not exist": func(*harness) int64 { return 999 },
+	}
+
+	for name, refused := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			id := refused(h)
+			free := h.draft()
+			before, err := h.store.Batches(t.Context(), store.BatchFilter{})
+			require.NoError(t, err)
+
+			_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{free.ID, id})
+			require.ErrorIs(t, err, engine.ErrRefused)
+
+			after, err := h.store.Batches(t.Context(), store.BatchFilter{})
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "no batch is made")
+			assert.Empty(t, h.batchEvents(free.ID))
+			assert.Zero(t, h.placeOf(free.ID))
+		})
+	}
+
+	t.Run("a task named twice", func(t *testing.T) {
+		h := newHarness(t)
+		d := h.draft()
+
+		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{d.ID, d.ID})
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Zero(t, h.placeOf(d.ID))
+	})
+
+	for _, name := range []string{"", " ", "Tab\nbar", strings.Repeat("x", 201)} {
+		t.Run("the name "+strconv.Quote(name), func(t *testing.T) {
+			h := newHarness(t)
+			d := h.draft()
+
+			_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, name, []int64{d.ID})
+			require.ErrorIs(t, err, engine.ErrRefused)
+			assert.Zero(t, h.placeOf(d.ID))
+		})
+	}
+}
+
+// joining is the store that has hook run just before a write to a batch or an
+// edit of a task, once.
+type joining struct {
+	engine.Store
+
+	hook func()
+}
+
+func (s *joining) CreateBatch(ctx context.Context, b store.Batch, appends []store.TaskAppend) (store.Batch, error) {
+	callOnce(&s.hook)
+
+	return s.Store.CreateBatch(ctx, b, appends)
+}
+
+func (s *joining) Append(ctx context.Context, taskID, expectLast int64, events []store.Event, usage []store.Usage) (int64, error) {
+	callOnce(&s.hook)
+
+	return s.Store.Append(ctx, taskID, expectLast, events, usage)
+}
+
+func (s *joining) WriteBatch(ctx context.Context, id int64, w store.BatchWrite) (int64, error) {
+	callOnce(&s.hook)
+
+	return s.Store.WriteBatch(ctx, id, w)
+}
+
+func (s *joining) EditTask(ctx context.Context, taskID int64, e store.TaskEdit, expectLast int64) error {
+	callOnce(&s.hook)
+
+	return s.Store.EditTask(ctx, taskID, e, expectLast)
+}
+
+// A join and a person's start of the same draft at the same moment: whichever
+// lands first, the other sees a moved event, reads again and is refused.
+func TestJoinAndStartAtOnce(t *testing.T) {
+	t.Run("the start lands first", func(t *testing.T) {
+		h := newHarness(t)
+		id := h.startable()
+		h.loop.Store = &joining{Store: h.store, hook: func() { require.NoError(t, h.loop.Start(t.Context(), id)) }}
+
+		_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id})
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Zero(t, h.placeOf(id))
+		assert.Equal(t, engine.StatusQueued, h.statusOf(id))
+	})
+
+	t.Run("the join lands first", func(t *testing.T) {
+		h := newHarness(t)
+		id := h.startable()
+		joins := &engine.Loop{Store: h.store, Vault: h.vault, Now: h.clock.Now}
+		h.loop.Store = &joining{Store: h.store, hook: func() {
+			_, err := joins.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", []int64{id})
+			require.NoError(t, err)
+		}}
+
+		err := h.loop.Start(t.Context(), id)
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Contains(t, err.Error(), "Tab bar")
+		assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+		assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(id))
+	})
+}
+
+// A draft's join and leave events leave it a draft: its status, its edits and
+// the scheduler's pass treat it as one.
+func TestJoinedDraftIsADraft(t *testing.T) {
+	h := newHarness(t)
+	h.withBaseline()
+	a, b := h.draft(), h.draft()
+	got := h.batch(a.ID, b.ID)
+	require.NoError(t, h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Tasks: &[]int64{a.ID}}))
+
+	for _, id := range []int64{a.ID, b.ID} {
+		require.NotEmpty(t, h.batchEvents(id))
+		assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+		require.NoError(t, engine.EditTask(t.Context(), h.store, id, store.TaskEdit{Title: new("Edited")}))
+	}
+
+	r := h.schedule(nil)
+	r.passes(t, 2)
+	require.NoError(t, r.stop())
+
+	for _, method := range []string{"prepare", "work"} {
+		for _, c := range h.runner.callsOf(method) {
+			assert.NotContains(t, []int64{a.ID, b.ID}, c.cfg.TaskID, "the pass ran no part of a draft")
+		}
+	}
+
+	assert.Equal(t, []string{engine.BatchJoined}, types(h.recorded(a.ID)), "the pass wrote nothing")
+	assert.Equal(t, []string{engine.BatchJoined, engine.BatchLeft}, types(h.recorded(b.ID)))
+
+	require.NoError(t, h.loop.Start(t.Context(), b.ID), "a draft taken out starts on its own")
+}
+
+func TestMemberCannotBeGivenDependencies(t *testing.T) {
+	t.Run("a member", func(t *testing.T) {
+		h := newHarness(t)
+		d := h.draft()
+		h.batch(d.ID)
+
+		err := engine.EditTask(t.Context(), h.store, d.ID, store.TaskEdit{DependsOn: &[]int64{h.task.ID}})
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Empty(t, h.deps(d.ID))
+
+		require.NoError(t, engine.EditTask(t.Context(), h.store, d.ID, store.TaskEdit{Title: new("Edited"), DependsOn: &[]int64{}}))
+	})
+
+	t.Run("a draft that joins as the edit writes", func(t *testing.T) {
+		h := newHarness(t)
+		d := h.draft()
+		s := &joining{Store: h.store, hook: func() { h.batch(d.ID) }}
+
+		err := engine.EditTask(t.Context(), s, d.ID, store.TaskEdit{DependsOn: &[]int64{h.task.ID}})
+		require.ErrorIs(t, err, engine.ErrRefused)
+		assert.Empty(t, h.deps(d.ID))
+	})
+}
+
+func TestBatchSize(t *testing.T) {
+	h := newHarness(t)
+
+	drafts := make([]int64, engine.MaxBatchTasks+1)
+	for i := range drafts {
+		drafts[i] = h.draft().ID
+	}
+
+	_, err := h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", nil)
+	require.ErrorIs(t, err, engine.ErrRefused, "no task")
+
+	_, err = h.loop.CreateBatch(t.Context(), h.task.ProjectID, "Tab bar", drafts)
+	require.ErrorIs(t, err, engine.ErrRefused, "one task too many")
+
+	one := h.batch(drafts[0])
+	assert.Len(t, one.Tasks, 1)
+
+	full := h.batch(drafts[1:]...)
+	assert.Len(t, full.Tasks, engine.MaxBatchTasks)
+
+	err = h.loop.EditBatch(t.Context(), full.ID, full.Version, engine.BatchEdit{Tasks: new(append(slices.Clone(full.Tasks), h.draft().ID))})
+	require.ErrorIs(t, err, engine.ErrRefused, "an edit to one too many")
+	assert.Equal(t, full, h.readBatch(full.ID))
+}
+
+// startedBatch is a started batch of four drafts whose first task has started.
+func (h *harness) startedBatch() store.Batch {
+	h.t.Helper()
+
+	b := h.batch(h.draft().ID, h.draft().ID, h.draft().ID, h.draft().ID)
+	h.startTask(b.Tasks[0])
+
+	return h.startBatch(b.ID)
+}
+
+func TestStartedTaskKeepsItsPlace(t *testing.T) {
+	refused := map[string]func(b store.Batch, extra int64) []int64{
+		"moved":                        func(b store.Batch, _ int64) []int64 { return []int64{b.Tasks[1], b.Tasks[0], b.Tasks[2], b.Tasks[3]} },
+		"taken out":                    func(b store.Batch, _ int64) []int64 { return b.Tasks[1:] },
+		"a draft added in front of it": func(b store.Batch, extra int64) []int64 { return append([]int64{extra}, b.Tasks...) },
+	}
+
+	for name, list := range refused {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b, extra := h.startedBatch(), h.draft().ID
+
+			err := h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: new(list(b, extra))})
+			require.ErrorIs(t, err, engine.ErrRefused)
+			assert.Equal(t, b, h.readBatch(b.ID))
+			assert.Empty(t, h.batchEvents(extra))
+		})
+	}
+
+	t.Run("the drafts behind it reordered, one taken out, one added", func(t *testing.T) {
+		h := newHarness(t)
+		b, extra := h.startedBatch(), h.draft().ID
+		list := []int64{b.Tasks[0], b.Tasks[3], b.Tasks[1], extra}
+
+		require.NoError(t, h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &list}))
+
+		got := h.readBatch(b.ID)
+		assert.Equal(t, list, got.Tasks)
+		assert.Equal(t, b.Version+1, got.Version)
+		assert.Equal(t, []string{"batch_joined Tab bar", "batch_left Tab bar"}, h.batchEvents(b.Tasks[2]))
+		assert.Zero(t, h.placeOf(b.Tasks[2]), "a task taken out is a plain draft")
+		assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(extra))
+	})
+}
+
+// A write to a batch that treats a task as not started loses to that task's
+// newer event, as it would to a start of it, and writes nothing.
+func TestBatchEditLosesToATaskEvent(t *testing.T) {
+	h := newHarness(t)
+	b := h.startedBatch()
+	h.loop.Store = &joining{Store: h.store, hook: func() { h.addTo(b.Tasks[2], now, engine.TaskStarted, struct{}{}) }}
+
+	err := h.loop.EditBatch(t.Context(), b.ID, b.Version, engine.BatchEdit{Tasks: &[]int64{b.Tasks[0], b.Tasks[1], b.Tasks[3]}})
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Equal(t, b, h.readBatch(b.ID))
+	assert.Equal(t, []string{"batch_joined Tab bar"}, h.batchEvents(b.Tasks[2]))
+}
+
+func TestLastUnverifiedCannotBeTakenOut(t *testing.T) {
+	h := newHarness(t)
+	a, b, c := h.draft(), h.draft(), h.draft()
+	got := h.batch(a.ID, b.ID)
+	h.verifyTask(a.ID, "aaa111")
+	got = h.startBatch(got.ID)
+
+	err := h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Tasks: &[]int64{a.ID}})
+	require.ErrorIs(t, err, engine.ErrRefused)
+	assert.Equal(t, got, h.readBatch(got.ID))
+
+	require.NoError(t, h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Tasks: &[]int64{a.ID, c.ID}}), "another takes its place")
+
+	t.Run("a batch that has not started can be emptied", func(t *testing.T) {
+		d := h.batch(h.draft().ID)
+
+		require.NoError(t, h.loop.EditBatch(t.Context(), d.ID, d.Version, engine.BatchEdit{Tasks: &[]int64{}}))
+		assert.Empty(t, h.readBatch(d.ID).Tasks)
+	})
+}
+
+func TestNothingJoinsACompleteBatch(t *testing.T) {
+	h := newHarness(t)
+	a, b := h.draft(), h.draft()
+	got := h.batch(a.ID)
+	h.verifyTask(a.ID, "aaa111")
+	got = h.startBatch(got.ID)
+
+	err := h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Tasks: &[]int64{a.ID, b.ID}})
+	require.ErrorIs(t, err, engine.ErrRefused)
+	assert.Equal(t, got, h.readBatch(got.ID))
+	assert.Empty(t, h.batchEvents(b.ID))
+}
+
+func TestNameFixedAtStart(t *testing.T) {
+	h := newHarness(t)
+	got := h.batch(h.draft().ID)
+
+	require.NoError(t, h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Name: new("Bottom tabs")}))
+	renamed := h.readBatch(got.ID)
+	assert.Equal(t, "Bottom tabs", renamed.Name)
+	assert.Equal(t, "Bottom tabs", h.placeOf(got.Tasks[0]).Name)
+
+	err := h.loop.EditBatch(t.Context(), got.ID, got.Version, engine.BatchEdit{Name: new("Side tabs")})
+	require.ErrorIs(t, err, store.ErrConflict, "an edit from a stale version")
+	assert.Equal(t, renamed, h.readBatch(got.ID))
+
+	for _, name := range []string{"", "Tab\nbar"} {
+		err := h.loop.EditBatch(t.Context(), got.ID, renamed.Version, engine.BatchEdit{Name: &name})
+		require.ErrorIs(t, err, engine.ErrRefused)
+	}
+
+	started := h.startBatch(got.ID)
+
+	err = h.loop.EditBatch(t.Context(), got.ID, started.Version, engine.BatchEdit{Name: new("Side tabs")})
+	require.ErrorIs(t, err, engine.ErrRefused)
+	assert.Equal(t, started, h.readBatch(got.ID))
+}
+
+func TestDeleteOnlyADraftBatch(t *testing.T) {
+	h := newHarness(t)
+	a, b := h.draft(), h.draft()
+	got := h.batch(a.ID, b.ID)
+
+	require.ErrorIs(t, h.loop.DeleteBatch(t.Context(), got.ID, got.Version+1), store.ErrConflict, "a stale version")
+	require.NoError(t, h.loop.DeleteBatch(t.Context(), got.ID, got.Version))
+
+	_, err := h.store.Batch(t.Context(), got.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	for _, id := range []int64{a.ID, b.ID} {
+		assert.Zero(t, h.placeOf(id))
+		assert.Equal(t, []string{"batch_joined Tab bar", "batch_left Tab bar"}, h.batchEvents(id))
+		assert.Equal(t, engine.StatusDraft, h.statusOf(id))
+	}
+
+	started := h.startBatch(h.batch(a.ID).ID)
+
+	require.ErrorIs(t, h.loop.DeleteBatch(t.Context(), started.ID, started.Version), engine.ErrRefused)
+	assert.Equal(t, started, h.readBatch(started.ID))
+}
+
+func TestCancelOrRestoreTakesATaskOut(t *testing.T) {
+	t.Run("a cancelled draft leaves its batch", func(t *testing.T) {
+		h := newHarness(t)
+		a, b := h.draft(), h.draft()
+		got := h.batch(a.ID, b.ID)
+
+		require.NoError(t, h.loop.Cancel(t.Context(), a.ID))
+
+		assert.Equal(t, engine.StatusCancelled, h.statusOf(a.ID))
+		assert.Zero(t, h.placeOf(a.ID))
+		assert.Equal(t, []string{"batch_joined Tab bar", "batch_left Tab bar"}, h.batchEvents(a.ID))
+		assert.Equal(t, []int64{b.ID}, h.readBatch(got.ID).Tasks)
+	})
+
+	// A task of a batch cancelled by its pull request's close is still in it.
+	t.Run("a restore of a task still in its batch", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.draft()
+		got := h.batch(a.ID)
+		h.verifyTask(a.ID, "aaa111")
+		h.startBatch(got.ID)
+		h.addTo(a.ID, now, engine.PRObserved, engine.Observation{State: engine.PRClosed, Head: "aaa111"})
+		h.setBaseCommit(a.ID, "base111")
+
+		require.NoError(t, h.loop.Restore(t.Context(), a.ID))
+
+		assert.Equal(t, engine.StatusDraft, h.statusOf(a.ID))
+		assert.Zero(t, h.placeOf(a.ID))
+		assert.Empty(t, h.readBatch(got.ID).Tasks)
+		assert.Empty(t, h.taskRow(a.ID).BaseCommit, "it starts from the base branch as it is then")
+	})
+
+	t.Run("a restore of a task that ran in a batch", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.draft()
+		got := h.batch(a.ID)
+		h.startBatch(got.ID)
+		h.startTask(a.ID)
+		h.addTo(a.ID, now, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+		h.addTo(a.ID, now, engine.RunEnded, engine.RunEndedPayload{Outcome: engine.StopVerifyFailed})
+		h.setBaseCommit(a.ID, "base111")
+		h.cancelOut(got.ID, a.ID)
+
+		require.NoError(t, h.loop.Restore(t.Context(), a.ID))
+
+		assert.Equal(t, engine.StatusDraft, h.statusOf(a.ID))
+		assert.Empty(t, h.taskRow(a.ID).BaseCommit)
+	})
+
+	t.Run("a restore of a task that never ran in its batch", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.draft()
+		h.setBaseCommit(a.ID, "base111")
+		h.batch(a.ID)
+		require.NoError(t, h.loop.Cancel(t.Context(), a.ID))
+
+		require.NoError(t, h.loop.Restore(t.Context(), a.ID))
+
+		assert.Equal(t, engine.StatusDraft, h.statusOf(a.ID))
+		assert.Equal(t, "base111", h.taskRow(a.ID).BaseCommit, "the base commit of its own earlier run")
+	})
+}
+
+func (h *harness) taskRow(id int64) store.Task {
+	h.t.Helper()
+
+	t, err := h.store.Task(h.t.Context(), id)
+	require.NoError(h.t, err)
+
+	return t
+}
+
+func (h *harness) setBaseCommit(id int64, commit string) {
+	h.t.Helper()
+
+	t := h.taskRow(id)
+	t.BaseCommit = commit
+	require.NoError(h.t, h.store.UpdateTask(h.t.Context(), t))
+}
+
+// cancelOut cancels the task and takes it out of its batch in one write, as
+// the batch's own actions do.
+func (h *harness) cancelOut(batchID, taskID int64) {
+	h.t.Helper()
+
+	b := h.readBatch(batchID)
+	rest := slices.DeleteFunc(slices.Clone(b.Tasks), func(id int64) bool { return id == taskID })
+	_, err := h.store.WriteBatch(h.t.Context(), batchID, store.BatchWrite{Version: -1, Tasks: &rest, Appends: []store.TaskAppend{{
+		TaskID: taskID, ExpectLast: -1, Events: []store.Event{
+			{Type: engine.HumanCancelled, Actor: "engine", Payload: json.RawMessage(`{}`)},
+			{Type: engine.BatchLeft, Actor: "engine", Payload: json.RawMessage(`{"name":"Tab bar"}`)},
+		},
+	}}})
+	require.NoError(h.t, err)
+}
+
+func TestMemberStartAndCancelRefused(t *testing.T) {
+	tests := map[string]func(h *harness) (store.Batch, int64){
+		"a draft batch's task": func(h *harness) (store.Batch, int64) {
+			b := h.batch(h.draft().ID)
+
+			return b, b.Tasks[0]
+		},
+		"a started batch's waiting task": func(h *harness) (store.Batch, int64) {
+			b := h.startedBatch()
+
+			return b, b.Tasks[1]
+		},
+	}
+
+	for name, member := range tests {
+		t.Run("a start of "+name, func(t *testing.T) {
+			h := newHarness(t)
+			h.withBaseline()
+			b, id := member(h)
+			before := h.recorded(id)
+
+			err := h.loop.Start(t.Context(), id)
+			require.ErrorIs(t, err, engine.ErrRefused)
+			assert.Contains(t, err.Error(), b.Name)
+			assert.Equal(t, before, h.recorded(id))
+		})
+	}
+
+	cancels := map[string]func(b store.Batch) int64{
+		"its started task": func(b store.Batch) int64 { return b.Tasks[0] },
+		"its waiting task": func(b store.Batch) int64 { return b.Tasks[1] },
+	}
+
+	for name, member := range cancels {
+		t.Run("a cancel of a started batch's "+name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.startedBatch()
+			id := member(b)
+			before := h.recorded(id)
+
+			err := h.loop.Cancel(t.Context(), id)
+			require.ErrorIs(t, err, engine.ErrRefused)
+			assert.Contains(t, err.Error(), b.Name)
+			assert.Equal(t, before, h.recorded(id))
+			assert.Equal(t, b, h.readBatch(b.ID))
 		})
 	}
 }

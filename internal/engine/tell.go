@@ -118,6 +118,10 @@ func EventText(e store.Event) string {
 		return "the reviewers have CAVU's answer in a comment on the pull request"
 	case HomeRemoved:
 		return "the task's home was removed after the run ended"
+	case BatchJoined:
+		return fmt.Sprintf("the task joined the batch %q", decode[BatchJoinedPayload](e.Payload).Name)
+	case BatchLeft:
+		return fmt.Sprintf("the task left the batch %q", decode[BatchLeftPayload](e.Payload).Name)
 	}
 
 	return string(e.Payload)

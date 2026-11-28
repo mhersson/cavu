@@ -97,6 +97,8 @@ func TestEventText(t *testing.T) {
 		{engine.ReplyStarted, engine.ReplyStartedPayload{Why: "The follow-up run is over."}, []string{"The follow-up run is over."}},
 		{engine.Replied, struct{}{}, nil},
 		{engine.HomeRemoved, engine.HomeRemovedPayload{Why: "The task can run no more."}, nil},
+		{engine.BatchJoined, engine.BatchJoinedPayload{Name: "Tab bar"}, []string{"Tab bar"}},
+		{engine.BatchLeft, engine.BatchLeftPayload{Name: "Tab bar"}, []string{"Tab bar"}},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: "initial"}, nil},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: "retry"}, nil},
 		{engine.RunStarted, engine.RunStartedPayload{Reason: engine.ReasonCIFix, Head: head}, []string{short}},
@@ -126,7 +128,7 @@ func TestEveryEventTypeHasASentence(t *testing.T) {
 		engine.Prepared, engine.PrepareFailed, engine.SessionStarted, engine.AgentText, engine.AgentTool, engine.RateLimit, engine.EgressDenied,
 		engine.SessionEnded, engine.SessionCut, engine.VerifyStarted, engine.VerifyEnded, engine.ReviewStarted, engine.ReviewEnded,
 		engine.ExportStarted, engine.Exported, engine.PublishStarted, engine.Published, engine.PRObserved, engine.ReadyStarted, engine.PRReady,
-		engine.ReplyStarted, engine.Replied, engine.Merged, engine.Stopped, engine.RunEnded, engine.HomeRemoved,
+		engine.ReplyStarted, engine.Replied, engine.Merged, engine.Stopped, engine.RunEnded, engine.HomeRemoved, engine.BatchJoined, engine.BatchLeft,
 	}
 
 	for _, typ := range types {

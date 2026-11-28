@@ -46,6 +46,9 @@ type Facts struct {
 	VerifyCommand              string    // of the newest verify_ended in the open run
 	RunEndedAt                 time.Time // of the newest run_ended
 	Verified                   bool      // a run ended after it published its export; kept until a restore
+	BatchRun                   bool      // a run started while the task was in a batch, whose base commit it set up at
+
+	inBatch bool // the task joined a batch it has not left
 
 	started time.Time // of the newest session or review that has not ended, zero when none
 }
@@ -184,7 +187,7 @@ func (f *Facts) apply(e store.Event) {
 
 		f.resetRun()
 		f.RunOpen, f.Exported, f.RunReason, f.RunRequests, f.RunHead = true, false, p.Reason, p.Requests, p.Head
-		f.LastRun, f.Home = e.RunID, false
+		f.LastRun, f.Home, f.BatchRun = e.RunID, false, f.BatchRun || f.inBatch
 		f.fixRunStarted(p)
 	case RunEnded:
 		// Only a publish of an export gives the task a pull request.
@@ -196,6 +199,8 @@ func (f *Facts) apply(e store.Event) {
 		// A result, recorded after the release: it closes no stop, or a cancelled
 		// task would be stopped again.
 		f.Home = false
+	case BatchJoined, BatchLeft:
+		f.inBatch = e.Type == BatchJoined
 	case PrepareStarted:
 		f.claimed()
 

@@ -56,6 +56,11 @@ type Store interface {
 	TaskImages(ctx context.Context, taskID int64) ([]store.Image, error)
 	OpenImage(ctx context.Context, taskID, id int64) (store.Image, *os.File, error)
 	EditTask(ctx context.Context, taskID int64, e store.TaskEdit, expectLast int64) error
+	CreateBatch(ctx context.Context, b store.Batch, appends []store.TaskAppend) (store.Batch, error)
+	WriteBatch(ctx context.Context, id int64, w store.BatchWrite) (int64, error)
+	Batch(ctx context.Context, id int64) (store.Batch, error)
+	Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error)
+	TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error)
 }
 
 // Loop carries out the actions Decide chooses, through a Runner.
@@ -1091,15 +1096,9 @@ func recording(ctx context.Context) (context.Context, context.CancelFunc) {
 // write appends drafts as one Append. Every event goes through here, so every
 // payload is masked before it reaches the record.
 func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store.Usage, drafts ...draft) error {
-	events := make([]store.Event, len(drafts))
-
-	for i, d := range drafts {
-		payload, err := p.encode(d.payload)
-		if err != nil {
-			return fmt.Errorf("task %d: encode %s: %w", p.taskID, d.typ, err)
-		}
-
-		events[i] = store.Event{TaskID: p.taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	events, err := p.events(p.taskID, runID, drafts...)
+	if err != nil {
+		return err
 	}
 
 	if _, err := p.Store.Append(ctx, p.taskID, expectLast, events, usage); err != nil {
@@ -1107,6 +1106,23 @@ func (p *pass) write(ctx context.Context, expectLast, runID int64, usage []store
 	}
 
 	return nil
+}
+
+// events stamps, encodes and masks drafts as events of the task, for an
+// Append or a write to a batch.
+func (p *pass) events(taskID, runID int64, drafts ...draft) ([]store.Event, error) {
+	events := make([]store.Event, len(drafts))
+
+	for i, d := range drafts {
+		payload, err := p.encode(d.payload)
+		if err != nil {
+			return nil, fmt.Errorf("task %d: encode %s: %w", taskID, d.typ, err)
+		}
+
+		events[i] = store.Event{TaskID: taskID, RunID: runID, At: p.Now(), Type: d.typ, Actor: d.actor, Payload: payload}
+	}
+
+	return events, nil
 }
 
 // encode marshals a payload and masks every string in it, map keys included.
