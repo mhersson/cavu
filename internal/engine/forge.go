@@ -115,9 +115,9 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 
 // lookFirst reads the pull request pr before a push onto its branch. When a
 // person merged or closed it, or the branch holds a head CAVU did not push,
-// the push is moot: the look is recorded on the task on, and Decide chooses
-// what follows. A task that publishes into its batch's pull request, whose
-// look is its watcher's, stops instead on a branch a person moved.
+// the push is moot: the look is recorded on the task whose id is on, and
+// Decide chooses what follows. A task that publishes into its batch's pull
+// request, whose look is its watcher's, stops instead on a branch a person moved.
 func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun, pr *PRFact, on int64) (moot bool, err error) {
 	cfg, err := p.forgeConfig(ctx, v.Task, o.row.ID, pr)
 	if err != nil {
@@ -129,13 +129,13 @@ func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun, pr *P
 		return true, p.fault(ctx, o, 0, nil, err)
 	}
 
-	heads := pr.Heads
+	// The open run's export is CAVU's own: a publish cut after its push is
+	// repeated. The push onto a batch's branch takes it only at the batch's head.
+	ours := seen.Head == v.Facts.Export.HeadCommit || slices.Contains(pr.Heads, seen.Head)
 	if v.Batch != nil {
-		heads = v.Batch.State.Heads
+		ours = seen.Head == v.Facts.Export.HeadCommit || seen.Head == pr.Head
 	}
 
-	// The open run's export is CAVU's own: a publish cut after its push is repeated.
-	ours := seen.Head == v.Facts.Export.HeadCommit || slices.Contains(heads, seen.Head)
 	if seen.State == PROpen && ours {
 		return false, nil
 	}
@@ -148,10 +148,10 @@ func (p *pass) lookFirst(ctx context.Context, v view, a Action, o openRun, pr *P
 		return true, err
 	}
 
-	return true, p.halt(ctx, -1, o.task, &o.row, StoppedPayload{
+	return true, p.halt(ctx, v.LastEventID, o.task, &o.row, StoppedPayload{
 		Reason: StopPushRejected, Action: ClearRetry, Explanation: line(fmt.Sprintf("The branch %s of pull request %s holds commit %s, "+
-			"which no task of the batch pushed. Move the branch back to commit %s and retry, or finish the batch here.",
-			pr.Branch, pr.URL, shortCommit(seen.Head), shortCommit(pr.Head))),
+			"not %s, the batch's newest. Move the branch back to commit %s and retry, or finish the batch here.",
+			pr.Branch, pr.URL, shortCommit(seen.Head), shortCommit(pr.Head), shortCommit(pr.Head))),
 	}, nil)
 }
 

@@ -1769,6 +1769,7 @@ func TestBatchConfigs(t *testing.T) {
 		require.NoError(t, h.store.UpdateProject(t.Context(), p))
 
 		h.scriptRuns(observedOK.Head, "bbb222", "ccc333")
+		h.runner.observes = []step[engine.Observation]{{res: observedOK}, {res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}}}
 
 		s := h.schedule(nil)
 		h.eventually(func() bool { return h.verified(b.Tasks...) })
@@ -1953,37 +1954,43 @@ func TestPublishLooksAtTheBatchPullRequestFirst(t *testing.T) {
 	}
 }
 
-// A person's commit on the batch's branch in the middle stops the current task
-// as push_rejected, naming the commit the branch is to be moved back to, and a
-// retry once it is moved back pushes.
+// A branch a person moved in the middle, to a commit of their own or back to
+// an earlier task's, stops the current task as push_rejected, naming the
+// commit the branch is to be moved back to, and a retry once it is moved back
+// pushes.
 func TestBranchMovedInTheMiddle(t *testing.T) {
-	h := newHarness(t)
-	b := h.batchUnderWay(2)
-	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222")
-	h.runner.observes = []step[engine.Observation]{
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "fff000"}},
-		{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111"}},
+	for name, moved := range map[string]string{"a person's commit": "fff000", "an earlier task's commit": "aaa111"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchUnderWay(3)
+			h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
+			h.runner.observes = []step[engine.Observation]{
+				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "aaa111"}},
+				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: moved}},
+				{res: engine.Observation{State: engine.PROpen, Draft: true, Head: "bbb222"}},
+			}
+
+			s := h.schedule(nil)
+			h.eventually(func() bool { return h.statusOf(b.Tasks[2]) == engine.StatusBlocked })
+
+			stop := h.lastStopOf(b.Tasks[2])
+			assert.Equal(t, engine.StopPushRejected, stop.Reason)
+			assert.Equal(t, engine.ClearRetry, stop.Action)
+			assert.Contains(t, stop.Explanation, "bbb222", "the commit to move the branch back to")
+			assert.Len(t, h.runner.callsOf("publish"), 2)
+			assert.Len(t, h.recordedOf(b.Tasks[1], engine.PRObserved), 1, "the look is the newest verified task's")
+			assert.Equal(t, engine.ClearRetry, h.batchView(b.ID, nil).Needs)
+
+			require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[2]))
+			s.Nudge()
+			h.eventually(func() bool { return h.verified(b.Tasks...) })
+
+			pubs := h.runner.callsOf("publish")
+			require.Len(t, pubs, 3)
+			assert.Equal(t, "bbb222", pubs[2].pub.Prev)
+			assert.Empty(t, s.errs())
+		})
 	}
-
-	s := h.schedule(nil)
-	h.eventually(func() bool { return h.statusOf(b.Tasks[1]) == engine.StatusBlocked })
-
-	stop := h.lastStopOf(b.Tasks[1])
-	assert.Equal(t, engine.StopPushRejected, stop.Reason)
-	assert.Equal(t, engine.ClearRetry, stop.Action)
-	assert.Contains(t, stop.Explanation, "aaa111", "the commit to move the branch back to")
-	assert.Len(t, h.runner.callsOf("publish"), 1)
-	assert.Len(t, h.recordedOf(b.Tasks[0], engine.PRObserved), 1, "the look is the newest verified task's")
-	assert.Equal(t, engine.ClearRetry, h.batchView(b.ID, nil).Needs)
-
-	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[1]))
-	s.Nudge()
-	h.eventually(func() bool { return h.verified(b.Tasks...) })
-
-	pubs := h.runner.callsOf("publish")
-	require.Len(t, pubs, 2)
-	assert.Equal(t, "aaa111", pubs[1].pub.Prev)
-	assert.Empty(t, s.errs())
 }
 
 // Three drafts and one start: three runs in order into one pull request. A
