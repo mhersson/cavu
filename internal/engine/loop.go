@@ -316,6 +316,11 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Sn
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
 	}
 
+	// The batch started with the publish switch on, and its tasks' changes are its pull request.
+	if s.Batch != nil && s.Batch.StartedAt != nil {
+		s.Switches.Publish = true
+	}
+
 	return s, events, nil
 }
 
@@ -329,6 +334,10 @@ func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batch
 	read := reads[place.BatchID]
 	if read == nil {
 		row, err := l.Store.Batch(ctx, place.BatchID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil // deleted since its place was read
+		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -360,10 +369,10 @@ func (l *Loop) batchFact(ctx context.Context, taskID int64, f Facts, reads batch
 func (l *Loop) batchFacts(ctx context.Context, row store.Batch) (*BatchFact, error) {
 	var err error
 
-	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks))}
+	b := &BatchFact{Batch: row, Facts: make([]Facts, len(row.Tasks)), last: make([]int64, len(row.Tasks))}
 
 	for i, task := range row.Tasks {
-		if _, b.Facts[i], err = l.factsOf(ctx, task); err != nil {
+		if b.last[i], b.Facts[i], err = l.factsOf(ctx, task); err != nil {
 			return nil, err
 		}
 	}
@@ -532,6 +541,12 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 		o.cfg.Repo.Head, o.cfg.Repo.Branch = head, v.Facts.PR.Branch
 	}
 
+	if v.Batch != nil {
+		if err := p.member(ctx, v, &o.cfg); err != nil {
+			return p.unconfigured(ctx, v, a, &row, err)
+		}
+	}
+
 	if v.Limits.capped() {
 		b := &o.cfg.Budget
 		b.Capped, b.MicroUSD, b.Prices = true, moneyLeft(v.Snapshot), v.prices
@@ -639,7 +654,7 @@ func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	claim := []draft{{PrepareStarted, actorEngine, PrepareStartedPayload{Why: a.Why}}}
 	if a.NewRun {
 		claim = slices.Insert(claim, 0, draft{RunStarted, actorEngine, RunStartedPayload{
-			Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests,
+			Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests, Start: o.cfg.Repo.Start,
 		}})
 	}
 
@@ -666,8 +681,14 @@ func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	}
 
 	// Set before prepared is written, so a crash in between redoes the prepare.
-	if v.Task.BaseCommit == "" && res.BaseCommit != "" {
-		if err := p.setBaseCommit(ctx, res.BaseCommit); err != nil {
+	if b := v.Batch; b != nil && b.BaseCommit == "" && res.BaseCommit != "" {
+		if err := p.setBatchBase(ctx, b.ID, res.BaseCommit); err != nil {
+			return err
+		}
+	}
+
+	if res.BaseCommit != "" && res.BaseCommit != v.Task.BaseCommit {
+		if err := p.setBaseCommit(ctx, res.BaseCommit, v.Batch != nil); err != nil {
 			return err
 		}
 	}
@@ -703,12 +724,15 @@ func (p *pass) setBaseline(ctx context.Context, projectID int64, commit string) 
 	return nil
 }
 
-func (p *pass) setBaseCommit(ctx context.Context, commit string) error {
+// setBaseCommit records the prepare's base commit on the task's row: once for a
+// plain task, and for a task of a batch, whose commit is the batch's, whenever
+// the row holds another.
+func (p *pass) setBaseCommit(ctx context.Context, commit string, member bool) error {
 	ctx, cancel := recording(ctx)
 	defer cancel()
 
 	t, err := p.Store.Task(ctx, p.taskID)
-	if err == nil && t.BaseCommit == "" {
+	if err == nil && t.BaseCommit != commit && (t.BaseCommit == "" || member) {
 		t.BaseCommit = commit
 		err = p.Store.UpdateTask(ctx, t)
 	}
@@ -718,6 +742,26 @@ func (p *pass) setBaseCommit(ctx context.Context, commit string) error {
 	}
 
 	return nil
+}
+
+// setBatchBase writes the batch's base commit while it has none, which is the
+// commit its first task's first prepare resolved.
+func (p *pass) setBatchBase(ctx context.Context, id int64, commit string) error {
+	ctx, cancel := recording(ctx)
+	defer cancel()
+
+	for range maxConflicts {
+		b, err := p.Store.Batch(ctx, id)
+		if err != nil || b.BaseCommit != "" {
+			return err
+		}
+
+		if _, err := p.Store.WriteBatch(ctx, id, store.BatchWrite{Version: b.Version, BaseCommit: &commit}); !errors.Is(err, store.ErrConflict) {
+			return err
+		}
+	}
+
+	return fmt.Errorf("task %d: batch %d's base commit: %w", p.taskID, id, ErrConflictCap)
 }
 
 // work starts or resumes the task's session, which every later work action

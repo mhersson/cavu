@@ -69,6 +69,12 @@ func Needs(s Snapshot) (string, time.Time) {
 			return f.OpenStop.Action, f.OpenStop.At
 		}
 	case StatusInReview:
+		// A task of a batch in review publishes into its batch's pull request or
+		// rests; only the watcher of a complete batch holds that pull request's need.
+		if b := s.Batch; b != nil && (!b.State.Complete || b.State.Watcher != b.Position-1) {
+			break
+		}
+
 		if f.PR == nil {
 			if !f.RunOpen && s.Task.ReplayID == 0 {
 				return NeedsTake, f.RunEndedAt
@@ -153,6 +159,8 @@ type BatchFact struct {
 	Position int // the task's, from 1
 	Facts    []Facts
 	State    BatchState
+
+	last []int64 // each task's newest event id, which its facts cover
 }
 
 // BatchState is what a batch's row and its tasks' facts add up to.
@@ -164,6 +172,17 @@ type BatchState struct {
 	PR       *PRFact  // the batch's pull request, its head the watcher's; nil before the first publish
 	Heads    []string // every head its tasks published or took back
 	Status   Status
+}
+
+// over reports a batch that is done or cancelled.
+func (s BatchState) over() bool { return s.Status == StatusDone || s.Status == StatusCancelled }
+
+// needlessHome reports whether the batch's task at i is verified and keeps a
+// home that no session of it needs once a later task is verified.
+func (b *BatchFact) needlessHome(i int) bool {
+	f := b.Facts[i]
+
+	return f.Verified && f.Home && b.State.Watcher > i
 }
 
 // BatchStateOf derives a batch's state from its row and its tasks' facts, one

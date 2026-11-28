@@ -178,6 +178,80 @@ func (l *Loop) relist(ctx context.Context, p *pass, b store.Batch, list []int64)
 	return appends, nil
 }
 
+// StartBatch starts the batch from the version the caller read; the engine
+// then starts its tasks, each in its turn. A batch that has started, one with
+// no task and one whose project does not publish its changes, which the
+// batch's one pull request needs, are refused.
+func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
+	return l.writeBatch(ctx, id, version, func(_ *pass, b store.Batch) (store.BatchWrite, error) {
+		w := store.BatchWrite{Version: b.Version, StartedAt: new(time.UnixMilli(l.Now().UnixMilli()))}
+
+		pr, err := l.Store.Project(ctx, b.ProjectID)
+		if err != nil {
+			return w, fmt.Errorf("batch %d: project %d: %w", id, b.ProjectID, err)
+		}
+
+		sw, err := resolveSwitches(pr, nil)
+		if err != nil {
+			return w, err
+		}
+
+		switch {
+		case b.StartedAt != nil:
+			return w, refuse("the batch has started")
+		case len(b.Tasks) == 0:
+			return w, refuse("the batch has no task")
+		case !sw.Publish:
+			return w, refuse("project %q does not publish its changes, and a batch puts its tasks' changes in one pull request", pr.Name)
+		}
+
+		return w, nil
+	})
+}
+
+// startTurn starts the batch's current task when DecideBatch says so and admit
+// takes it (nil takes all), in one write that loses to any change of the batch
+// or of the task since they were read. It refuses nothing a person's start
+// refuses: those are stops at the task's prepare, never a refusal at every pass.
+// It returns the batch as it read it.
+func (l *Loop) startTurn(ctx context.Context, row store.Batch, admit func(store.Task) bool) (*BatchFact, error) {
+	b, err := l.batchFacts(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+
+	a := DecideBatch(*b)
+	if a.Kind != KindStart {
+		return b, nil
+	}
+
+	if admit != nil {
+		t, err := l.Store.Task(ctx, a.Task)
+		if err != nil || !admit(t) {
+			return b, err
+		}
+	}
+
+	p, err := l.newPass(ctx, a.Task)
+	if err != nil {
+		return b, err
+	}
+
+	events, err := p.events(a.Task, 0, draft{TaskStarted, actorEngine, TaskStartedPayload{Batch: row.Name}})
+	if err != nil {
+		return b, err
+	}
+
+	_, err = l.Store.WriteBatch(ctx, row.ID, store.BatchWrite{Version: row.Version, Appends: []store.TaskAppend{
+		{TaskID: a.Task, ExpectLast: b.last[slices.Index(row.Tasks, a.Task)], Events: events},
+	}})
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+		return b, nil
+	}
+
+	return b, err
+}
+
 // DeleteBatch deletes a batch that has not started, from the version the
 // caller read. Its tasks stay, as plain drafts.
 func (l *Loop) DeleteBatch(ctx context.Context, id, version int64) error {
