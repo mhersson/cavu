@@ -121,6 +121,7 @@ type (
 		Reason   string   `json:"reason"`
 		Head     string   `json:"head,omitempty"`     // the pull request's head a fix run starts from
 		Requests []string `json:"requests,omitempty"` // a comments run's: the ids of the reviewers' requests it is given
+		Start    string   `json:"start,omitempty"`    // a task of a batch's: the commit after the setup, its batch's last verified one at its first run
 	}
 
 	PrepareStartedPayload struct {

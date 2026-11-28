@@ -1707,3 +1707,134 @@ func TestSnapshotOfATaskWhoseBatchIsDeletedMeanwhile(t *testing.T) {
 	assert.Nil(t, s.Batch)
 	assert.Zero(t, h.placeOf(d.ID))
 }
+
+// scriptRuns has each run's session, export and publish give the next of
+// heads, in order. The runner's looks show its first head unless a test
+// queues others.
+func (h *harness) scriptRuns(heads ...string) {
+	h.t.Helper()
+
+	for _, head := range heads {
+		w, x, p := workDone, exportOK, publishedOK
+		w.HeadCommit, x.HeadCommit, p.Head = head, head, head
+		h.runner.works = append(h.runner.works, step[engine.WorkResult]{res: w})
+		h.runner.exports = append(h.runner.exports, step[engine.ExportResult]{res: x})
+		h.runner.publishes = append(h.runner.publishes, step[engine.PublishResult]{res: p})
+	}
+}
+
+// verified reports whether every task is verified; it may run outside the
+// test's goroutine.
+func (h *harness) verified(ids ...int64) bool {
+	for _, id := range ids {
+		es, err := h.store.Events(context.Background(), id, 0, 0)
+		if err != nil || !engine.Reduce(es).Verified {
+			return false
+		}
+	}
+
+	return true
+}
+
+// runCalls are the task's calls of a run's actions, in order.
+func (h *harness) runCalls(id int64) []call {
+	var out []call
+
+	for _, c := range h.runner.calls {
+		if c.task == id && slices.Contains([]string{"prepare", "work", "verify", "review", "export", "publish"}, c.method) {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// Every config of a task of a batch has the batch's base commit, never the
+// task's own, and the start commit its first run recorded: so the setup, the
+// cache, the detection and the staged instructions never meet an earlier
+// task's commit. Its branch is its own, and it publishes whatever the project
+// says once the batch has started.
+func TestBatchConfigs(t *testing.T) {
+	t.Run("three tasks", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(3)
+		h.setBaseCommit(b.Tasks[0], "old111") // of an earlier life of each task
+		h.setBaseCommit(b.Tasks[1], "old222")
+
+		p := h.project()
+		p.Switches["publish"] = false
+		require.NoError(t, h.store.UpdateProject(t.Context(), p))
+
+		h.scriptRuns(observedOK.Head, "bbb222", "ccc333")
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return h.verified(b.Tasks...) })
+		require.NoError(t, s.stop())
+
+		titles, starts := []string{"Step 1", "Step 2", "Step 3"}, []string{"", observedOK.Head, "bbb222"}
+
+		for i, id := range b.Tasks {
+			calls := h.runCalls(id)
+
+			var methods, before []string
+
+			for _, c := range calls {
+				methods = append(methods, c.method)
+			}
+
+			require.Equal(t, []string{"prepare", "work", "verify", "export", "publish"}, methods, "task %d", i+1)
+
+			before = append(before, titles[:i]...)
+
+			for j, c := range calls {
+				base := preparedOK.BaseCommit
+				if i == 0 && j == 0 {
+					base = "" // the first prepare resolves the base branch's tip
+				}
+
+				assert.Equal(t, base, c.cfg.Repo.BaseCommit, "task %d %s", i+1, c.method)
+				assert.Equal(t, starts[i], c.cfg.Repo.Start, "task %d %s", i+1, c.method)
+				assert.Empty(t, c.cfg.Repo.Head)
+				assert.Equal(t, engine.BranchName(titles[i]), c.cfg.Repo.Branch)
+				assert.Equal(t, &engine.BatchContext{Name: "Tab bar", Position: i + 1, Size: 3, Before: before}, c.cfg.Batch, "task %d %s", i+1, c.method)
+			}
+
+			runs := h.recordedOf(id, engine.RunStarted)
+			require.Len(t, runs, 1)
+			assert.Equal(t, starts[i], payloadOf[engine.RunStartedPayload](t, runs[0]).Start, "recorded on the run's start")
+			assert.Equal(t, preparedOK.BaseCommit, h.taskRow(id).BaseCommit, "the task's row holds the batch's")
+		}
+
+		assert.Equal(t, preparedOK.BaseCommit, h.readBatch(b.ID).BaseCommit, "the first prepare's")
+	})
+
+	t.Run("a later run keeps its first run's start commit", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		h.scriptRuns(observedOK.Head)
+		h.runner.prepares = []step[engine.PrepareResult]{{res: preparedOK}, {res: engine.PrepareResult{BaseCommit: preparedOK.BaseCommit, FailedStep: "setup"}}}
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return h.statusOf(b.Tasks[1]) == engine.StatusBlocked })
+		assert.Equal(t, engine.StopEnvironment, h.lastStopOf(b.Tasks[1]).Reason)
+
+		// The batch's last verified commit moves, as a fix run on the first task would move it.
+		h.addTo(b.Tasks[0], now, engine.Published, engine.PublishedPayload{Branch: "cavu/tab-bar", Head: "zzz999", Number: 7})
+		require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[1]))
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsFor(b.Tasks[1])) > 0 && h.verified(b.Tasks[1]) })
+
+		prepares := slices.DeleteFunc(h.runCalls(b.Tasks[1]), func(c call) bool { return c.method != "prepare" })
+		require.Len(t, prepares, 2)
+
+		for _, c := range prepares {
+			assert.Equal(t, observedOK.Head, c.cfg.Repo.Start)
+		}
+
+		for _, e := range h.recordedOf(b.Tasks[1], engine.RunStarted) {
+			assert.Equal(t, observedOK.Head, payloadOf[engine.RunStartedPayload](t, e).Start)
+		}
+
+		assert.Empty(t, s.errs())
+	})
+}

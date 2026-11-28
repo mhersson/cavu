@@ -47,6 +47,7 @@ type Facts struct {
 	RunEndedAt                 time.Time // of the newest run_ended
 	Verified                   bool      // a run ended after it published its export; kept until a restore
 	BatchRun                   bool      // a run started while the task was in a batch, whose base commit it set up at
+	StartCommit                string    // what the task's first run recorded as its start commit, which every later run keeps
 
 	inBatch bool // the task joined a batch it has not left
 
@@ -183,6 +184,10 @@ func (f *Facts) apply(e store.Event) {
 		p := decode[RunStartedPayload](e.Payload)
 		if p.Head == "" {
 			f.SessionID, f.Role, f.Review = "", "", ReviewFact{}
+		}
+
+		if f.LastRun == 0 {
+			f.StartCommit = p.Start
 		}
 
 		f.resetRun()
