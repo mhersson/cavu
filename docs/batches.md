@@ -2,7 +2,7 @@
 
 A batch is a line of a project's draft tasks that you start once. CAVU runs them one at a time, each from the commit the task before it verified, into one pull request, which you read and merge once. Use one for the steps of one piece of work that build on each other: with `--depends-on` a task waits until the task it depends on is done, which for a task with a pull request is its merge, so ten steps stop for you ten times, while a batch stops only when a task needs you. Tasks that do not build on each other are better left as plain tasks, each with a pull request of its own, since a stop of one task holds back every task behind it in a batch.
 
-You make and run a batch through the [HTTP API](api.md#get-apibatches) or, from an agent, its [MCP tools](#over-mcp). A task of a batch is a task: it has its own page, events, budget and stops, and goes through a task's whole run: the readiness turn, the work, the verify command and the review ([Tasks](tasks.md)).
+You make and run a batch with the [command line](#from-the-command-line), through the [HTTP API](api.md#get-apibatches) or, from an agent, its [MCP tools](#over-mcp). A task of a batch is a task: it has its own page, events, budget and stops, and goes through a task's whole run: the readiness turn, the work, the verify command and the review ([Tasks](tasks.md)).
 
 ## Making a batch
 
@@ -49,6 +49,45 @@ A batch is complete once its last task is verified, or once you finish it. CAVU'
 When CAVU sees the merge, every verified task of the batch is `done`, and so is the batch. A merge before the batch is complete also cancels the task under way, and the tasks that never started are plain drafts again. `cavu task done` is refused for a task of a batch: the merge of its pull request makes it done. A close without a merge cancels the batch, as a cancel does.
 
 A cancelled task of a batch, restored to a draft, comes back out of the batch as a plain draft, and its fresh run starts from the base branch as it is then.
+
+## From the command line
+
+`cavu batch` makes and runs batches as the routes do. A verb that changes a batch reads its version itself and writes from it: when the batch changed in between, it is refused and says to run it again. A refusal is printed in CAVU's words.
+
+```
+cavu batch add web --name "Image attachments" --tasks 7,8,9
+cavu batch list --project web
+cavu batch show ID
+cavu batch edit ID --tasks 7,9,8
+cavu batch start ID
+cavu batch run ID
+cavu batch skip ID
+cavu batch finish ID
+cavu batch cancel ID
+cavu batch delete ID
+```
+
+- `batch add` makes a draft batch of the project's drafts, in the order `--tasks` gives them, and prints its id; with `--start` it is started as well.
+- `batch list` prints a line a batch: its project, its status, how many of its tasks are verified, what it needs of you and on which task, and its name. Without `--project` it lists every project's.
+- `batch show` prints the batch: its status and version, each task in its place with its mark and its stop's reason, what it needs of you, why it waits, its pull request with how many of its tasks it holds, its branch, and its tasks' time and cost summed.
+- `batch edit` changes the list, which `--tasks` gives whole and in order, and with `--name` the name, as `PATCH /api/batches/ID` does.
+- `batch start` starts a draft batch. Its tasks run once something drives them: `cavu batch run ID` or `cavu serve`.
+- `batch skip`, `batch finish` and `batch cancel` are the actions of [When a task stops](#when-a-task-stops). Each prints a line of what it did: the tasks it cancelled, the tasks that are plain drafts again, and for a cancel the pull request, which stays open.
+- `batch delete` deletes a batch that has not started, and names its tasks, which stay as plain drafts.
+
+`cavu task run` on a task of a batch is refused, and names the batch's `cavu batch run`.
+
+The verbs change the batch in CAVU's store and reach no server. Whatever drives the data directory, `cavu serve` or `cavu batch run`, acts on the change at its next pass, within 2 seconds under `cavu serve` and half a second under `cavu batch run`, and there cuts a session the change cancelled. With nothing driving, the change is recorded and its next step waits for a driver: after a skip, the next task starts once you run `cavu batch run ID` again, or `cavu serve`; a finished batch is complete, and its pull request is then `cavu serve`'s, as at the end of `batch run` below.
+
+### `batch run`
+
+`cavu batch run ID` starts the batch when it is a draft, and prints the events of each of its tasks in turn as `task run` prints a task's, with a line when the batch moves to its next task, as in `Task 2 of 3: Store images`. While `cavu serve` runs on the data directory, the server drives the tasks and `batch run` only prints them. Otherwise `batch run` drives them itself, holding the data directory's lock as `task run` does: it starts only the batch's tasks, one at a time, and takes no look at the pull request but the one before each push into it. It ends in one of three places, and prints the batch there as `batch show` does, and which place it is:
+
+- Every task is verified: it names the pull request and exits 0. The pull request is `cavu serve`'s from here, as a task's is: marking it ready, the fix runs and recording the merge. So a batch that `batch run` alone ran to its end stays a draft pull request until `cavu serve` runs.
+- A task needs you: it exits 3, prints the task's stop as `task run` does, and names what to run: the verb that clears the stop, or `cavu batch skip ID` where the batch can skip the task, then `cavu batch run ID` again; or `cavu batch finish ID` or `cavu batch cancel ID`, where the batch can take them.
+- The batch has ended, done or cancelled. A cancelled batch exits 3.
+
+On a batch that is complete or has ended, it prints that end at once. Ctrl-C stops it, and the next `cavu batch run ID` carries on where it stopped; while `cavu serve` drives, the server carries on.
 
 ## Over MCP
 
