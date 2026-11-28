@@ -17,7 +17,7 @@ export const PROJECTS: Project[] = [
     baseline: { commit: '0e41aa7c95d2', passed: true, at: '2026-11-19T14:40:00Z', output: '' },
     check: { requested_at: '2026-11-19T16:30:00Z', started_at: '2026-11-19T16:31:10Z', tools: ['node'], ignored_tools: [], failed_step: '', verify_suggestion: 'npm test', fault: '', commit: '0e41aa7c95d2', output: '' } },
   { id: 3, name: 'docs-site', repo_url: 'https://github.com/acme/docs-site.git', base_branch: 'main', setup_command: 'npm ci', verify_command: 'npm run build', verify_waived: false,
-    tool_overrides: {}, egress_hosts: ['registry.npmjs.org', 'npm.pkg.github.com'], env: {}, secret_vars: [], switches: { ...SWITCHES, review: false },
+    tool_overrides: {}, egress_hosts: ['registry.npmjs.org', 'npm.pkg.github.com'], env: {}, secret_vars: [], switches: { ...SWITCHES, review: false, publish: false },
     caps: {}, no_ci: true, ignored_checks: [], review_bots: [], forge_credential: 'acme-org', runnable: false, baseline: null,
     check: { requested_at: null, started_at: null, tools: ['node'], ignored_tools: ['ruby'], failed_step: 'setup', verify_suggestion: 'npm test', fault: '', commit: '77ab01c4de90',
       output: 'npm error code E401\nnpm error Unable to authenticate, need: Basic realm="GitHub Package Registry"\nnpm error A complete log of this run can be found in: /home/agent/.npm/_logs/2026-11-19T18_02_11_301Z-debug-0.log' } },
@@ -358,6 +358,16 @@ export const BATCHES: Batch[] = [
     needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T19:52:00Z', needs_task: 92, needs_position: 3, stop_reason: 'question',
     pull_request: pr(61, 'Note search', '3b7f20c9e8a1'), can: { ...none, edit: true, skip: true, finish: true, cancel: true }, cost_estimate_usd: 0.96,
   }),
+  // Stopped on a usage limit, which needs no person: the batch goes on by itself.
+  batch(7, 'homelander', 'Offline mode', 'blocked', '2026-11-19T19:10:00Z', [
+    [95, 'Cache the last board in the browser', 'verified', 12],
+    [96, 'Show a banner while offline', 'blocked', 8, { stop_reason: 'usage_limit', waiting: 'The usage limit has not reset yet.' }],
+    [97, 'Queue edits made offline', 'waiting', 0, after(2)],
+  ], { waiting: 'The usage limit has not reset yet.', pull_request: pr(62, 'Offline mode', '6c1d93e0a4b7'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 0.44 }),
+  // Cancelled after its first task started: that task is cancelled and can be restored alone.
+  batch(8, 'cavu', 'Export notes', 'cancelled', '2026-11-19T11:20:00Z', [[98, 'Export a note as Markdown', 'cancelled', 5]], { cost_estimate_usd: 0.12 }),
+  // A draft of a project whose publish switch is off, so it cannot start.
+  batch(9, 'docs-site', 'Docs search', 'draft', null, [[99, 'Index the docs at build time', 'draft']], { can: { ...none, edit: true, rename: true, delete: true } }),
 ];
 
 // GET /api/tasks/{id} of tasks of batches: the pull request is the batch's, with a head only once the task published.
@@ -429,3 +439,4 @@ EVENTS[64] = [
   ev(64, 71, '17:31:00', 'stopped', 'engine', 'verify_failed: The change did not pass the verify command.'),
   ev(64, 71, '17:31:00', 'run_ended', 'engine', 'the run ended: verify_failed'),
 ]
+VIEWS[98] = member(BATCHES[7], 98, { body: 'Download a note as a Markdown file named after its title.', restore: 'available', turns: 4, cost_estimate_usd: 0.12 })

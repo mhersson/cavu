@@ -275,6 +275,11 @@ function Page({ id }: { id: number }) {
         {!narrow && batch.started_at && <code>{batch.branch}</code>}
         {batch.started_at && <span>{usd(batch.cost_estimate_usd)} estimated</span>}
       </div>
+      {/* A stop that needs no person, such as a usage limit, has no box: the wait says the batch goes on by itself. */}
+      {batch.needs_task === null && batch.waiting && <p className="waitline">{batch.waiting}</p>}
+      {draft && n > 0 && !can.start && (
+        <p className="waitline cannot-start">Start needs the publish switch of {batch.project} on: a batch's tasks go into one pull request.</p>
+      )}
       {box}
       {narrow ? (
         <>

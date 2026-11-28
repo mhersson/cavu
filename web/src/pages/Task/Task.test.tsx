@@ -831,7 +831,9 @@ test.each(['review', 'take'] as const)('a verified member offers no %s of its ow
   expect(screen.queryByRole('article')).toBeNull()
   expect(cancelButton()).toBeNull()
   expect(document.querySelector('.task-meta .st')).toHaveClass('verified')
+  // Its own line, not the one that sends a started task to its batch's page.
   expect(document.querySelector('.waitline')).not.toBeNull()
+  expect(document.querySelector('.waitline a')).toBeNull()
 })
 
 test.each([
@@ -879,4 +881,12 @@ test('an event of another task of its batch reads the task and its batch again, 
   expect(counts()).toEqual([tasks + 1, batches + 1])
   await send(3, 7)
   expect(counts()).toEqual([tasks + 2, batches + 2])
+})
+
+test('a cancelled task of an ended batch offers Restore to draft and sends nobody to its batch', async () => {
+  const task: Task = { ...base, status: 'cancelled', restore: 'available', batch: place }
+  serveMember({ task, batch: batchOf(['verified', 'cancelled'], { status: 'cancelled', can: none }, [5, 7]) })
+  await show()
+  expect(headButtons()).toEqual(['Restore to draft'])
+  expect(document.querySelector('.waitline')).toBeNull()
 })

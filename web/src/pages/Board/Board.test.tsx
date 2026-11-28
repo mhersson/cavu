@@ -507,3 +507,11 @@ test('New batch opens its dialog with the project the board shows, and hands a p
   expect(screen.queryByRole('dialog', { name: 'New batch' })).toBeNull()
   expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument()
 })
+
+test("a cancelled batch's opened row raises none of its tasks", async () => {
+  serve({ tasks: [], batches: [batch(7, 'cancelled', [[71, 'verified'], [72, 'cancelled']])] })
+  await show('/board?finished=1')
+  fireEvent.click(within(group('cancelled')).getByRole('button', { name: /Batch 7/ }))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(taskLinks('cancelled').map((l) => l.getAttribute('aria-current'))).toEqual([null, null])
+})

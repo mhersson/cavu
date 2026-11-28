@@ -222,6 +222,8 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
           <ReviewFacts review={task.review} />
         </div>
       ) : (
+        // On its batch's page the watcher's own paths are not the batch's.
+        !batch &&
         flagged.length > 0 &&
         flagged.map((p) => (
           <span key={p} className="flag">

@@ -294,7 +294,7 @@ function BatchItem({ batch: b, showProject, open, view, toggle }: {
   // A batch's pull request is the whole batch's to review, so only a stop names its task.
   if (b.needs !== 'review' && b.needs_position) needs = `Task ${b.needs_position}: ${needs[0].toLowerCase()}${needs.slice(1)}`
   const v = view?.batch
-  const current = v?.started_at && !v.complete ? v.tasks.findIndex((t) => t.mark !== 'verified') : -1
+  const current = v?.started_at && !v.complete && v.status !== 'cancelled' ? v.tasks.findIndex((t) => t.mark !== 'verified') : -1
   return (
     <>
       <div className="board-row batch-row">

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import App from '../../App.tsx'
 import type { Batch, BatchMark, Row, Task } from '../../api/types.ts'
@@ -267,8 +267,11 @@ test("a complete batch's item is the watcher's review, with no Skip and no Finis
   const done = view('in_review', [[51, 'verified'], [52, 'verified']], { cancel: true }, {
     complete: true, needs_you: true, needs: 'review', needs_task: 52, needs_position: 2, pull_request: pr({ checks: 'passed', ready: true }),
   })
-  const watcher = taskView(52, { status: 'in_review', needs: 'review', pull_request: pr({ checks: 'passed', ready: true }) })
+  // The watcher's own change touches a workflow; the box does not show it as the batch's.
+  const change = { head_commit: 'abc', files_changed: 1, diff_stat: [], flagged: { workflows: ['.github/workflows/ci.yaml'], instructions: [], large: [] } }
+  const watcher = taskView(52, { status: 'in_review', needs: 'review', pull_request: pr({ checks: 'passed', ready: true }), change })
   await show({ batch: done, tasks: { 52: watcher } })
+  expect(box()!.querySelector('.flag')).toBeNull()
   expect(within(box()!).getByRole('link', { name: 'Open pull request' })).toHaveAttribute('href', 'https://github.com/acme/web/pull/84')
   for (const name of [/skip/i, /finish/i, /move/i, /take/i, /add a task/i]) expect(button(name)).toBeNull()
   expect(within(box()!).queryByRole('button', { name: /cancel/i })).toBeNull()
@@ -490,4 +493,25 @@ test('a batch gone from the server says so in place of the batch last read', asy
   expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
   expect(page().getByText('batch 2 does not exist')).toBeInTheDocument()
   expect(writes(calls)).toHaveLength(1)
+})
+
+test('a batch whose task waits for no person says what it waits for, and a stop that needs one shows its box instead', async () => {
+  const served = 'The usage limit has not reset yet.'
+  const waits = view('blocked', [[51, 'verified'], [52, 'blocked'], [53, 'waiting']], { edit: true, finish: true, cancel: true }, { waiting: served, pull_request: pr() })
+  await show({ batch: waits })
+  expect(document.querySelector('.batch-page > .waitline')).toHaveTextContent(served)
+  expect(box()).toBeNull()
+  cleanup()
+
+  await show({ batch: { ...failed(), waiting: served }, tasks: { 53: failedTask() } })
+  expect(box()).not.toBeNull()
+  expect(document.querySelector('.batch-page > .waitline')).toBeNull()
+})
+
+test.each([
+  ['cannot start', { edit: true, rename: true, delete: true }, true],
+  ['can start', { edit: true, rename: true, start: true, delete: true }, false],
+])('a draft batch that %s says why only when it cannot', async (_, can, said) => {
+  await show({ batch: view('draft', [[51, 'draft']], can) })
+  expect(document.querySelector('.cannot-start') !== null).toBe(said)
 })

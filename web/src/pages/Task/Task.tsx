@@ -324,7 +324,7 @@ function Page({ id }: { id: number }) {
     said = `It has no Start of its own: it starts ${mark === 'waiting' ? 'in its turn, from the commit the task before it leaves,' : `with ${place.name},`} as task ${pos} of ${size}. Taken out of the batch, it is a plain draft again, with a Start of its own.`
   else if (place && mark === 'verified')
     said = b?.complete ? `Verified. ${place.name} is complete, and its pull request holds this task.` : `Verified. It rests while ${place.name} runs, and the batch's pull request holds it.`
-  else if (place && mark !== 'done')
+  else if (place && mark !== 'done' && mark !== 'cancelled')
     said = (
       <>
         It cannot be cancelled on its own: <Link to={`/batches/${place.id}`}>its batch's page</Link>{' '}
@@ -351,7 +351,8 @@ function Page({ id }: { id: number }) {
       Take out of the batch
     </button>
   )
-  const taskAction = !place && task.status !== 'done' && (!cancelled || task.restore) && (
+  // A cancelled task of an ended batch is restored alone, and the restore takes it out of the batch.
+  const taskAction = (!place || cancelled) && task.status !== 'done' && (!cancelled || task.restore) && (
     <button className="btn danger" disabled={sending || restoring} onClick={() => cancelled ? void act('restore') : setAsking(true)}>
       {cancelled ? restoreLabel : 'Cancel task'}
     </button>
