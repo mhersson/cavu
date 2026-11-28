@@ -196,6 +196,13 @@ func (b *BatchFact) needlessHome(i int) bool {
 	return f.Verified && f.Home && b.State.Watcher > i
 }
 
+// wakes reports whether the batch's resting task at i has a step that no
+// event of its own brings: a needless home, or as the newest verified task
+// with no stop open, the batch's text, due once a row's change completes the batch.
+func (b *BatchFact) wakes(i int) bool {
+	return b.needlessHome(i) || i == b.State.Watcher && b.Facts[i].OpenStop == nil && b.State.textDue()
+}
+
 // BatchStateOf derives a batch's state from its row and its tasks' facts, one
 // per task in b.Tasks' order. It reads nothing but its arguments.
 func BatchStateOf(b store.Batch, facts []Facts) BatchState {

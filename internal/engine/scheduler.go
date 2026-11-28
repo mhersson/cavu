@@ -366,8 +366,8 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 
 // advance takes the next step of each started batch that has not ended, once
 // per pass: a start of its current task, which takes no slot. A verified task
-// rests, read again only on an event of its own, so it is read once a later
-// task makes its home needless, unless a failure's clock holds it.
+// rests, read again only on an event of its own, so it is read once it has a
+// step that no event of its own brings, unless a failure's clock holds it.
 func (s *Scheduler) advance(ctx context.Context, r *round) {
 	bs, err := s.Loop.Store.Batches(ctx, store.BatchFilter{Ended: new(false)})
 	if err != nil {
@@ -387,7 +387,7 @@ func (s *Scheduler) advance(ctx context.Context, r *round) {
 		}
 
 		for i, id := range b.Tasks {
-			if read != nil && read.needlessHome(i) && r.rereads[id].next.IsZero() {
+			if read != nil && read.wakes(i) && r.rereads[id].next.IsZero() {
 				delete(r.seen, id)
 			}
 		}

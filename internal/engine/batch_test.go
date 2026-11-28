@@ -2325,12 +2325,13 @@ func TestBatchTextWrittenOnceMoreAtCompletion(t *testing.T) {
 		h.eventually(func() bool {
 			return h.statusOf(b.Tasks[2]) == engine.StatusBlocked && len(h.described(b.Tasks[1])) == 1
 		})
-		require.NoError(t, s.stop())
+		s.passes(t, 2) // the second task rests
 
+		// Finished at the batch's row alone, with no event on any task.
 		_, err := h.store.WriteBatch(t.Context(), b.ID, store.BatchWrite{Version: -1, FinishedAt: new(now)})
 		require.NoError(t, err)
 
-		s = h.schedule(nil)
+		s.Nudge()
 		h.eventually(func() bool { return len(h.described(b.Tasks[1])) == 2 })
 		s.passes(t, 5)
 
