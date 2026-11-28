@@ -209,8 +209,10 @@ func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
 	})
 }
 
-// step takes the batch's next step when DecideBatch gives one and admit takes
-// the task it is on, the first for a settle (nil takes all). A start is one
+// step takes the batch's next step when DecideBatch gives one: its settle, or
+// the start of its current task when admit takes that task (nil takes all). A
+// scheduler that admits only some tasks watches none of a batch's unless it
+// admits them, so the only settle it finds is one a stop cut. A start is one
 // write that loses to any change of the batch or of the task since they were
 // read, and refuses nothing a person's start refuses: those are stops at the
 // task's prepare, never a refusal at every pass. It returns the batch as it
@@ -223,22 +225,18 @@ func (l *Loop) step(ctx context.Context, row store.Batch, admit func(store.Task)
 
 	a := DecideBatch(*b)
 
-	switch {
-	case a.Kind == KindNone:
+	switch a.Kind {
+	case KindNone:
 		return b, nil
-	case a.Kind == KindSettle && len(row.Tasks) > 0:
-		a.Task = row.Tasks[0]
+	case KindSettle:
+		return b, l.settle(ctx, b)
 	}
 
-	if admit != nil && a.Task != 0 {
+	if admit != nil {
 		t, err := l.Store.Task(ctx, a.Task)
 		if err != nil || !admit(t) {
 			return b, err
 		}
-	}
-
-	if a.Kind == KindSettle {
-		return b, l.settle(ctx, b)
 	}
 
 	p, err := l.newPass(ctx, a.Task)
