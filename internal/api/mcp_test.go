@@ -473,7 +473,12 @@ func TestMCPCreateBatch(t *testing.T) {
 		task := f.task(t, `{"project": "quiet", "title": "Held"}`)
 		batches, nudges := f.batchIDs(t, ""), f.nudges.Load()
 
-		refused(t, call(t, cs, "create_batch", map[string]any{"project": "quiet", "name": "Held", "tasks": []int64{task}, "start": true}))
+		status, body := f.call(t, "POST /api/batches", fmt.Sprintf(`{"project": "quiet", "name": "Held", "tasks": [%d], "start": true}`, task))
+		require.Equal(t, http.StatusBadRequest, status, body)
+
+		res := call(t, cs, "create_batch", map[string]any{"project": "quiet", "name": "Held", "tasks": []int64{task}, "start": true})
+		refused(t, res)
+		assert.Equal(t, object(t, body)["error"], res.Content[0].(*mcp.TextContent).Text, "the tool refuses as the route does")
 		assert.Equal(t, batches, f.batchIDs(t, ""), "no batch is made")
 		assert.Nil(t, f.view(t, task)["batch"])
 		assert.Equal(t, nudges, f.nudges.Load())
