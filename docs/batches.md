@@ -1,0 +1,63 @@
+# Batches
+
+A batch is a line of a project's draft tasks that you start once. CAVU runs them one at a time, each from the commit the task before it verified, into one pull request, which you read and merge once. Use one for the steps of one piece of work that build on each other: with `--depends-on` a task waits until the task it depends on is done, which for a task with a pull request is its merge, so ten steps stop for you ten times, while a batch stops only when a task needs you. Tasks that do not build on each other are better left as plain tasks, each with a pull request of its own, since a stop of one task holds back every task behind it in a batch.
+
+You make and run a batch through the [HTTP API](api.md#get-apibatches) or, from an agent, its [MCP tools](#over-mcp). A task of a batch is a task: it has its own page, events, budget and stops, and goes through a task's whole run: the readiness turn, the work, the verify command and the review ([Tasks](tasks.md)).
+
+## Making a batch
+
+Add each step as a draft task first, without `--start` and without `--depends-on`: the batch's order is theirs, and a task with dependencies cannot join one. Then make the batch of them, in the order they are to run:
+
+```
+POST /api/batches
+{"project": "web", "name": "Image attachments", "tasks": [7, 8, 9]}
+```
+
+The name is one line of at most 200 characters. It is the title of the batch's pull request, and its branch is `cavu/` and a slug of it (`cavu/image-attachments`). A batch holds 1 to 50 tasks, each a draft of the project that is in no other batch. The answer is the batch, with its `id` and its `version`. Every change you make to a batch sends the version you read, so that two changes made at once cannot undo each other: a change from a version that is no longer the batch's is refused with 409, and you read the batch again (`GET /api/batches/ID`) and send it again.
+
+Until it starts, a batch is a draft. Change its name or its list with `PATCH /api/batches/ID`, which takes the whole list in order: a task you leave out is a plain draft again, and a task you add joins. `{"action": "delete"}` on `POST /api/batches/ID/actions` deletes a batch that has not started, and its tasks stay as plain drafts.
+
+Start it with `{"action": "start", "version": 1}` on the same route, or make it started with `"start": true` beside its tasks. A batch needs its project's switch `publish` on, since its tasks' changes go into one pull request. A task of a batch starts with its batch: its own start is refused.
+
+## While it runs
+
+- CAVU starts one task of the batch at a time, as a slot is free: the first from the base branch, and each later one only once every task before it is verified, that is, its change passed verify and was pushed. A batch's task shares the slots with other batches and plain tasks.
+- Each task starts from the batch's last verified commit, so its workspace already holds the commits of the verified tasks before it. Its agent is told that it is task 2 of 3 in the batch, which tasks came before it, and that their commits are in the workspace.
+- The first task's publish opens the batch's pull request as a draft, on the batch's branch and titled with its name, and each later task's publish pushes its commits on top. CAVU writes the pull request's text and keeps it true while the batch runs: it says which tasks the pull request holds so far, such as tasks 1 to 3 of 10, and gives each verified task a section of what a task's pull request says of it ([Security](security.md)).
+- Until the batch is complete, CAVU looks at its pull request only for a merge or a close. It marks nothing ready, starts no fix run and stops on no check, conflict or reviewer's request: checks that fail on the draft and reviewers' comments wait for the end.
+- `GET /api/batches/ID` shows the batch: its status on the task's scale (`draft`, `running`, `blocked`, `in_review`, `done` or `cancelled`), each task's mark in order (`verified`, `waiting` for a task whose turn has not come, else the task's status), what it needs of you and on which task, its pull request, and its time and cost summed.
+
+## When a task stops
+
+A task that stops holds the batch at that task, and the tasks behind it have not started. The batch then needs you on that task alone: the task needs you as any stopped task does, and the batch shows which task it is and its place. Its notification names the batch and the place, as in `Image attachments, task 2 of 3: Store images`. Nothing a task verified runs again. You can do one of four things:
+
+- **Answer or retry the task**, as any task: answer its question, or clear the cause and retry it. The batch goes on from the same verified commit.
+- **Skip the task** (`{"action": "skip"}`), at a stop that needs you: the task is cancelled and taken out of the batch, and the next task starts from the same verified commit. It is refused for the last task left to verify, which only finishing or cancelling the batch ends.
+- **Finish the batch here** (`{"action": "finish"}`), once a task is verified, at a stop or while a task runs: the current task is cancelled and taken out, every task behind it is a plain draft again, and the batch is complete with the tasks it verified.
+- **Cancel the batch** (`{"action": "cancel"}`): every task that started is cancelled, the tasks that never did are plain drafts again, and the pull request stays open while CAVU no longer watches it.
+
+Each is one change, made whole or not at all, from the version you read. A task of a started batch cannot be cancelled on its own: its cancel is refused with what to do instead, which is to take a task whose turn has not come out of the batch first, and to end a task that started with the batch's actions above.
+
+## Changing a running batch
+
+The tasks whose turn has not come are still drafts. You can edit each on its own, as any draft, and with `PATCH /api/batches/ID` reorder them, take them out or add more drafts behind the tasks that started. A task that has started keeps its place. The name is fixed from the start, since it names the pull request and its branch. A started batch keeps a task to verify, so the last one is taken out only by finishing the batch, and a complete batch takes no change to its list. CAVU's start of a task is a change of the batch too, so a change you send from the version before it is refused with 409: read the batch again.
+
+## The end
+
+A batch is complete once its last task is verified, or once you finish it. CAVU's next write of its pull request's text says the batch is complete, and after it CAVU never touches the text again: you may edit it. From then on CAVU watches the pull request as a task's ([The pull request](tasks.md#the-pull-request)), on the batch's newest verified task: it marks the pull request ready for review, starts fix runs for failed checks and follow-up runs for reviewers' requests in that task's session, and stops that task as it would stop a task. A pull request that is ready shows as one item that needs you, for the batch.
+
+When CAVU sees the merge, every verified task of the batch is `done`, and so is the batch. A merge before the batch is complete also cancels the task under way, and the tasks that never started are plain drafts again. `cavu task done` is refused for a task of a batch: the merge of its pull request makes it done. A close without a merge cancels the batch, as a cancel does.
+
+A cancelled task of a batch, restored to a draft, comes back out of the batch as a plain draft, and its fresh run starts from the base branch as it is then.
+
+## Over MCP
+
+An agent can make a batch: it adds each task with `create_task`, with no `depends_on`, then calls `create_batch` with the project, the name, the task ids in order and `start` to start it. `get_batch` reads a batch, `run_batch` starts a draft one and `cancel_batch` cancels one. A stopped task is answered with `answer_task` and retried with `run_task`, as any task. Reordering a batch, skipping a task, finishing a batch early and deleting one are yours: no tool does them. `cancel_task` on a task of a batch that has not started takes it out as it cancels it ([MCP](api.md#mcp)).
+
+## Limits you can meet
+
+- The tools, the ecosystems and the hosts the agent may reach are the base commit's for the whole batch. Every task of a batch is set up at the batch's base commit, the base branch's commit its first task was set up on, and only then moved to the tasks' verified work, so a task that adds a new ecosystem, such as a frontend in a Go repository, leaves the tasks after it without its tools and its registry. Merge such a change on its own first.
+- A dependency an earlier task added is not installed by the setup command, which ran at the base commit. The agent is told so, and installs it in its own session, as it does within one task.
+- A conflict with the base branch is found only at the end, once the batch is complete, as a `conflict` stop. CAVU resolves none.
+- A branch a person moves in the middle stops the batch: CAVU looks at the pull request before each push into it, and finding a commit there it did not push, stops the task as `push_rejected`. Move the branch back to the commit the explanation names and retry, or finish the batch there, after which CAVU sees your commit, stops as `taken_over`, and its retry takes your commit as the pull request's head.
+- `CAVU_BASE_COMMIT` is the batch's base commit for every task of it ([Projects](configuration.md#projects)).

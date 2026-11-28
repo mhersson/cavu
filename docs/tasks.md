@@ -21,6 +21,8 @@ A task can wait for others: `--depends-on ID[,ID]` makes it wait until every tas
 cavu task add web --title "Test the login redirect" --depends-on ID --start
 ```
 
+Steps of one piece of work that build on each other run better as a [batch](batches.md): CAVU runs them one at a time, each from the commit the one before it verified, into one pull request, and stops only when a task needs you.
+
 `cavu task edit ID` changes only the title, body or dependencies it is given, until a new or restored task is started or cancelled; `--depends-on ""` removes every dependency.
 
 ```
@@ -31,7 +33,7 @@ Images, such as screenshots of a bug, are attached to a task in the web app: pas
 
 `task run` drives only the task it names, so run a dependency first: on a task that waits for one, `task run` prints why and waits until that task is done or you interrupt it.
 
-With the switch `publish` on, `task run` ends where the pull request opens, and `cavu serve` records its merge, which makes the task `done`; `cavu task done` is refused for a task with a pull request. With `cavu project set web --switch publish=off`, a task in `in_review` has its change ready: read the diff, fetch its branch into your clone from the bundle `task show` prints (`git fetch BUNDLE 'refs/heads/cavu/*:refs/heads/cavu/*'`; `GET /api/tasks/ID/change?format=bundle` hands over the same bundle, and `format=diff` the diff), then push the branch and merge it yourself. Then record the merge, which makes the task `done`:
+With the switch `publish` on, `task run` ends where the pull request opens, and `cavu serve` records its merge, which makes the task `done`; `cavu task done` is refused for a task with a pull request, and for a task of a batch, which the merge of its batch's pull request makes done. With `cavu project set web --switch publish=off`, a task in `in_review` has its change ready: read the diff, fetch its branch into your clone from the bundle `task show` prints (`git fetch BUNDLE 'refs/heads/cavu/*:refs/heads/cavu/*'`; `GET /api/tasks/ID/change?format=bundle` hands over the same bundle, and `format=diff` the diff), then push the branch and merge it yourself. Then record the merge, which makes the task `done`:
 
 ```
 cavu task done ID
@@ -47,11 +49,11 @@ cavu task cancel ID                 # give up on it
 
 Then `cavu task run ID` again for an answer or a retry. A retry of one of the pull request's stops but `push_rejected` is taken up by `cavu serve` at its next look, and `task run` returns at once there ([below](#the-pull-request)). A verb that drives containers holds the data directory's lock while it runs, so a second one is refused with a message naming the lock.
 
-Open a cancelled task in the web app and press **Restore to draft**. The task keeps its number, details, dependencies, images and history. If the cancelled run is still releasing its resources, restoration finishes automatically after cleanup. Press **Start** when you want a fresh run. If an earlier run recorded a base commit, the fresh run uses that commit.
+Open a cancelled task in the web app and press **Restore to draft**. The task keeps its number, details, dependencies, images and history. If the cancelled run is still releasing its resources, restoration finishes automatically after cleanup. Press **Start** when you want a fresh run. If an earlier run recorded a base commit, the fresh run uses that commit, but for a task restored from a batch, which comes back out of it and starts from the base branch as it is then.
 
 ## The pull request
 
-`task run` ends where the pull request opens. From there `cavu serve` watches it ([Running the server](running.md)), so keep one running; when it starts, it looks at once at every pull request CAVU watches.
+`task run` ends where the pull request opens. From there `cavu serve` watches it ([Running the server](running.md)), so keep one running; when it starts, it looks at once at every pull request CAVU watches. A task of a batch shares its batch's pull request, which CAVU watches as below only once the batch is complete, and before that only for a merge or a close ([Batches](batches.md)).
 
 The pull request opens as a draft. GitHub does not offer draft pull requests in every repository: when GitHub answers the draft with status 422, CAVU asks once more without the draft, so the pull request opens ready for review and CAVU's ready-marking below then changes nothing.
 
