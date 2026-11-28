@@ -3448,14 +3448,20 @@ func TestFinishHere(t *testing.T) {
 		b, s := h.stopAt(4, 3)
 		watcher, stopped, behind := b.Tasks[1], b.Tasks[2], b.Tasks[3]
 
-		// Two days on, the watcher's newest look shows the checks still running.
+		// Two days on, the watcher's newest look shows the checks still running,
+		// and a write of the text has failed on it.
 		looks := len(h.runner.callsOf("observe"))
 		h.clock.Advance(48 * time.Hour)
 		s.Nudge()
 		h.eventually(func() bool { return len(h.runner.callsOf("observe")) > looks })
 		s.passes(t, 2)
+		h.addTo(watcher, h.clock.Now(), engine.Stopped, engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry})
 
 		require.NoError(t, h.loop.FinishBatch(t.Context(), b.ID, b.Version))
+
+		f := engine.Reduce(h.recorded(watcher))
+		assert.False(t, f.PR.Looked, "its watch waits for a look after the person's action")
+		assert.Nil(t, f.OpenStop, "its stop is closed")
 
 		row := h.readBatch(b.ID)
 		assert.Equal(t, b.Tasks[:2], row.Tasks)
@@ -3481,9 +3487,6 @@ func TestFinishHere(t *testing.T) {
 		s.Nudge()
 		h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
 		s.passes(t, 3)
-
-		order := h.runner.trace()
-		assert.Less(t, lastOf(order, "describe"), slices.Index(order, "ready"), "the text before the ready-marking")
 		assert.Empty(t, h.runCalls(behind))
 
 		v := h.batchView(b.ID, nil)
@@ -3503,6 +3506,9 @@ func TestFinishHere(t *testing.T) {
 		g.let(t, "work", b.Tasks[0])
 		h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[1]}) && h.verified(b.Tasks[0]) })
 
+		// Green checks, which nothing acts on before the batch is complete.
+		h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
+
 		require.NoError(t, h.loop.FinishBatch(t.Context(), b.ID, h.readBatch(b.ID).Version))
 		s.Nudge()
 		h.eventually(func() bool { return slices.Equal(g.cutOf("work"), []int64{b.Tasks[1]}) && h.over(b.Tasks[1]) }, "its session is cut")
@@ -3513,14 +3519,12 @@ func TestFinishHere(t *testing.T) {
 		h.takenOutBy("user", b.Tasks[2])
 		require.Len(t, h.recordedOf(b.Tasks[0], engine.BatchFinished), 1)
 
-		h.eventually(func() bool {
-			return slices.Contains(h.described(b.Tasks[0]), engine.DescribedPayload{Tasks: 1, Complete: true})
-		})
-		h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
 		h.clock.Advance(2 * time.Minute)
 		s.Nudge()
 		h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
 		s.passes(t, 3)
+
+		assert.Contains(t, h.described(b.Tasks[0]), engine.DescribedPayload{Tasks: 1, Complete: true})
 
 		order := h.runner.trace()
 		assert.Less(t, lastOf(order, "describe"), slices.Index(order, "ready"), "the text before the ready-marking")
@@ -3770,6 +3774,24 @@ func TestBatchActionsAreAllOrNothing(t *testing.T) {
 			require.Error(t, err)
 			require.NotErrorIs(t, err, engine.ErrRefused, "the write failed, not the action's rule")
 			assert.Equal(t, before, h.written(b))
+		})
+	}
+}
+
+// Finish here and Cancel the batch while the current task's session writes
+// its progress: the write that loses to it reads again and is made.
+func TestBatchActionsBeatAProgressEvent(t *testing.T) {
+	for _, act := range batchActs[1:] {
+		t.Run(act.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchAt(3, 1)
+			current := b.Tasks[1]
+			h.loop.Store = &joining{Store: h.spy, hook: func() {
+				h.addTo(current, now, engine.AgentText, engine.AgentTextPayload{Text: "Reading the code."})
+			}}
+
+			require.NoError(t, act.do(h.loop, t.Context(), b))
+			h.cancelledBy(current, "user")
 		})
 	}
 }
