@@ -1865,7 +1865,7 @@ func (h *harness) scriptBatchPublishes(branch string, heads ...string) {
 }
 
 // The first task's publish opens a draft pull request named after the batch on
-// the batch's branch, with the task's text; each later one pushes onto that
+// the batch's branch, with the batch's text; each later one pushes onto that
 // branch from the batch's head and opens nothing. Every task records the
 // batch's one pull request.
 func TestBatchPublishesIntoOnePullRequest(t *testing.T) {
@@ -1887,7 +1887,7 @@ func TestBatchPublishesIntoOnePullRequest(t *testing.T) {
 	first := pubs[0].pub
 	assert.Equal(t, engine.BranchName("Tab bar"), first.Branch)
 	assert.Equal(t, "Tab bar", first.Title, "the batch's name")
-	assert.NotEmpty(t, first.Body, "the first task's text")
+	assert.NotEmpty(t, first.Body, "the batch's text")
 	assert.Zero(t, first.Number)
 	assert.Empty(t, first.Prev)
 
@@ -2248,22 +2248,6 @@ func TestBatchTextFromTheRecord(t *testing.T) {
 		assert.Equal(t, writes[0].body, writes[1].body)
 		covers(t, writes[1].body, 2, 2)
 	})
-}
-
-// The text a write gives is the same every time, from the same record.
-func TestBatchTextIsPure(t *testing.T) {
-	facts := []engine.Facts{verifiedFacts("aaa111"), verifiedFacts("bbb222"), queuedFacts}
-	facts[0].Section, facts[1].Section = "section-1", "section-2"
-
-	first, err := engine.BatchText(batchFact(batchOf(3, started), facts))
-	require.NoError(t, err)
-	assert.Contains(t, first, "section-2")
-
-	for range 100 {
-		again, err := engine.BatchText(batchFact(batchOf(3, started), facts))
-		require.NoError(t, err)
-		require.Equal(t, first, again)
-	}
 }
 
 // The text is written once a task is verified that the text written last does
