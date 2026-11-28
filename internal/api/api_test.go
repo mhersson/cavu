@@ -490,7 +490,7 @@ func TestRouteLimit(t *testing.T) {
 	routes := api.Routes()
 	f := newServer(t)
 
-	assert.LessOrEqual(t, len(routes), 25)
+	assert.LessOrEqual(t, len(routes), 28)
 
 	for i, route := range routes {
 		assert.NotContains(t, routes[:i], route, "a route is listed once")

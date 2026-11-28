@@ -25,11 +25,11 @@ An error under `/api/`, and a 401 at `/mcp`, is a JSON object with one field, a 
 
 | Status | Meaning |
 |--------|---------|
-| 400 | The body is not the JSON the route takes (not JSON, the wrong shape, a field the route does not take, or more than one value), or what it holds is refused, such as a project field that holds what a project may not, which the line names, or an action the task's state makes meaningless, or a project removal refused because the project has open tasks, or a credential removal refused because a project names it; or the query names a project or a status that does not exist; or a query value or header that must be a whole number, a boolean or one of the words its route names is not one, or is absent when the route requires it; or an image's `name` is not 1 to 255 bytes once cleaned, or is `.` or `..`, or its upload ended before its body did. |
+| 400 | The body is not the JSON the route takes (not JSON, the wrong shape, a field the route does not take, or more than one value), or what it holds is refused, such as a project field that holds what a project may not, which the line names, or an action the task's or the batch's state makes meaningless, or a project removal refused because the project has open tasks, or a credential removal refused because a project names it; or the query names a project or a status that does not exist; or a query value or header that must be a whole number, a boolean or one of the words its route names is not one, or is absent when the route requires it; or a write to a batch names no `version`; or an image's `name` is not 1 to 255 bytes once cleaned, or is `.` or `..`, or its upload ended before its body did. |
 | 401 | The request has neither a known API token nor a live session cookie, or, at `/mcp`, no known API token; or a login named the wrong name or password. |
 | 403 | The request has the session cookie, is not `GET` or `HEAD`, and lacks `X-CAVU-CSRF`. |
 | 404 | No route matches the method and the path, the id in the path names nothing, or the task the query names does not exist; or the task shows no change, or the change's file is gone; or the task has no image with the id. |
-| 409 | The write conflicts with what is stored: another project has the name, or events kept being recorded on the task between an action's or an edit's read and its write every time the server tried. Or a task restoration overlaps removal of its project, or the container runtime would not remove the project's volumes. Nothing was written; send it again. Or an image was sent to a task that is cancelled or has been started since creation or restoration, and is not kept. |
+| 409 | The write conflicts with what is stored: another project has the name, or events kept being recorded on the task between an action's or an edit's read and its write every time the server tried. Or a write to a batch names a version that is not the batch's, or events kept being recorded on a task the write checks between its read and its write every time the server tried; read the batch again. Or a task restoration overlaps removal of its project, or the container runtime would not remove the project's volumes. Nothing was written; send it again. Or an image was sent to a task that is cancelled or has been started since creation or restoration, and is not kept. |
 | 413 | The body is larger than 1 MiB, or an image's is larger than 10 MiB or would take the task's images past 32 MiB together. |
 | 415 | An image's first bytes are not those of a PNG, JPEG, GIF or WebP. |
 | 429 | Too many failed logins; `Retry-After` gives the seconds to wait. |
@@ -171,10 +171,11 @@ Answers 200 with every task but a replay's shadow tasks, oldest first:
 ```json
 {"tasks": [{"id": 7, "project": "web", "title": "Add a footer", "status": "blocked", "needs_you": true, "needs": "answer",
             "needs_you_since": "2030-01-02T04:00:00Z", "stop_reason": "question",
-            "waiting": "", "waiting_until": null, "pull_request_ready": false, "created_at": "2030-01-02T03:04:05Z"}]}
+            "waiting": "", "waiting_until": null, "pull_request_ready": false, "created_at": "2030-01-02T03:04:05Z",
+            "batch": null, "excerpt": "Below the fold, on every page.", "image_count": 0}]}
 ```
 
-The query `project=NAME` keeps the tasks of one project, `status=STATUS` the tasks with one status, or with any of several separated by commas (`status=draft,queued`), and `needs_you=true` the tasks that need a person. `order=newest` lists the newest first; `order=oldest` is the default. `limit=N` keeps the first N of the tasks the other queries keep, so `limit=20&needs_you=true` is 20 tasks that need a person; 0 or absent keeps every one. There is no cursor: a longer list is a larger limit. A project that does not exist, a status that is not one of [the task's](#the-task), a `needs_you` that is not a boolean, an `order` that is neither `oldest` nor `newest`, or a `limit` that is not a whole number is 400. `stop_reason` is the open stop's reason, else `""`; `pull_request_ready` is the `ready` of the task's `pull_request`, false for a task with none; `needs`, `needs_you_since`, `waiting` and `waiting_until` are the task's.
+The query `project=NAME` keeps the tasks of one project, `status=STATUS` the tasks with one status, or with any of several separated by commas (`status=draft,queued`), `needs_you=true` the tasks that need a person, and `batch=none` the tasks that are in no [batch](#the-batch). `order=newest` lists the newest first; `order=oldest` is the default. `limit=N` keeps the first N of the tasks the other queries keep, so `limit=20&needs_you=true` is 20 tasks that need a person; 0 or absent keeps every one. There is no cursor: a longer list is a larger limit. A project that does not exist, a status that is not one of [the task's](#the-task), a `needs_you` that is not a boolean, an `order` that is neither `oldest` nor `newest`, a `batch` other than `none`, or a `limit` that is not a whole number is 400. `stop_reason` is the open stop's reason, else `""`; `pull_request_ready` is the `ready` of the task's `pull_request`, false for a task with none; `needs`, `needs_you_since`, `waiting`, `waiting_until` and `batch` are the task's; `excerpt` is the first line of the body that is not blank, trimmed and cut to 160 characters, `""` for none; and `image_count` is the number of the task's images.
 
 ### `POST /api/tasks`
 
@@ -210,12 +211,12 @@ Records a person's action on the task:
 
 | Action | What it does | Refused when |
 |--------|--------------|--------------|
-| `start` | Starts a draft task, which can no longer be edited until it is cancelled and restored; a task already started is left as it is. | The task is cancelled, its project is not runnable, or its images hold more than 32 MiB together, as only images kept before that limit can; remove images to start it. |
+| `start` | Starts a draft task, which can no longer be edited until it is cancelled and restored; a task already started is left as it is. | The task is cancelled, it is a draft in a batch, which starts it in its turn, its project is not runnable, or its images hold more than 32 MiB together, as only images kept before that limit can; remove images to start it. |
 | `answer` | Answers the question that stopped the task with `text`. | The task has no open question, or `text` is blank. |
 | `retry` | Clears the open stop, so the task carries on. | The task is cancelled, or has no open stop. |
-| `cancel` | Cancels the task. | The task is cancelled or done. |
+| `cancel` | Cancels the task, and takes it out of its batch. | The task is cancelled or done, or it is in a batch that has started. |
 | `restore` | Returns the cancelled task to an editable draft. If its run still has resources to release, restoration finishes automatically after cleanup. | The task has any other status, its project has been removed, or it is a replay’s copy of a task. |
-| `done` | Records that the task's change was merged. | The task is not `in_review`, or has a pull request. |
+| `done` | Records that the task's change was merged. | The task is not `in_review`, has a pull request, or is in a batch, whose pull request's merge makes it done. |
 
 Only `answer` reads `text`. Answers 200 with the task, 400 for an unknown action or one that is refused, or 409 if the project is being removed during restoration or events kept being recorded on the task, such as the server's own progress, between the action's read and its write every time the server tried. A 409 records nothing and the request may be sent again.
 
@@ -223,7 +224,7 @@ Only `answer` reads `text`. Answers 200 with the task, 400 for an unknown action
 
 ```json
 {"id": 7, "project": "web", "title": "Add a footer", "body": "Below the fold, on every page.", "requester": "api",
- "created_at": "2030-01-02T03:04:05Z", "status": "blocked", "last_event_id": 52, "needs_you": true, "needs": "answer", "needs_you_since": "2030-01-02T04:00:00Z",
+ "created_at": "2030-01-02T03:04:05Z", "status": "blocked", "batch": null, "last_event_id": 52, "needs_you": true, "needs": "answer", "needs_you_since": "2030-01-02T04:00:00Z",
  "waiting": "", "waiting_until": null,
  "dependencies": [{"id": 3, "status": "done"}],
  "stop": {"reason": "question", "explanation": "Which pages should the footer link to?", "action": "answer", "resets_at": null},
@@ -251,18 +252,19 @@ A list is `[]` when empty, never null.
 | `requester` | What created the task: `cli` for a `cavu task add`, `api` for `POST /api/tasks`, `mcp` for the MCP tool `create_task`. |
 | `created_at` | When the task was created. |
 | `status` | Where the task stands: `cancelled` from cancellation until restored, started or not; else `draft` until started; `done` once its change is merged; `blocked` while a stop is open; `in_review` once its change is exported, or while it has a pull request and no run is open; `queued` while no run is open; else `running`. |
+| `batch` | The task's place in a [batch](#the-batch), or null for a task in none: the batch's `id` and `name`, the task's `position` in it from 1, and the batch's `size`. |
 | `restore` | `available` when this cancelled task can be restored, or `pending` while its run releases resources. Omitted for other tasks, including those of removed projects and replay copies. |
 | `last_event_id` | The newest task event included in this view, excluding progress events. Omitted for a task with no such event. |
 | `needs_you` | Whether the task waits for a person: it is `blocked` on a stop that only a person clears, which is any stop but a usage limit, which resets by itself, and a `sandbox` stop or a failed model endpoint while CAVU still retries it; its `pull_request` is `ready`; or it is `in_review` with an exported change and no pull request, as with the switch `publish` off, once no run is open (while the exported run is still open, before its publish or finish, it does not), which waits for a person to take the change and record `done`. |
 | `needs` | In what way the task needs a person: `answer` or `retry`, the `action` of its stop; `review`, when its `pull_request` is `ready`; `take`, when its change was exported with no pull request; else `""`. It is `""` exactly when `needs_you` is false. |
 | `needs_you_since` | When the task came to need a person, as a UTC time, null when `needs` is `""`: the time of the stop for `answer` and `retry`; the end of the newest run for `take`; for `review` the later of the newest look at the pull request and the end of the newest run. |
-| `waiting` | Why a task that would act does not, such as a dependency that is not done, a usage limit that has not reset, another task's stop on the model endpoint, or every slot taken; for a task whose pull request CAVU watches, what the watch waits for, or the error of the last look at the pull request and when the next look comes; else `""`. |
+| `waiting` | Why a task that would act does not, such as a draft of a started batch whose turn has not come, a dependency that is not done, a usage limit that has not reset, another task's stop on the model endpoint, or every slot taken; for a task whose pull request CAVU watches, what the watch waits for, or the error of the last look at the pull request and when the next look comes; else `""`. |
 | `waiting_until` | When the wait in `waiting` ends on a clock: the reset of the usage limit of the task, or of another task that holds it, the next try after a fault, local midnight under a spent daily cap, or the end of the time the pull request's checks are given to start or to finish; else null. |
 | `dependencies` | The tasks that must be done before this one runs, each with its `id` and its `status`. `POST` and `PATCH` take their ids as `depends_on`. |
 | `stop` | The open stop, or null: its `reason` (`question`, `environment`, `verify_failed`, `budget`, `timeout`, `no_change`, `agent_error`, `usage_limit`, `endpoint`, `sandbox`, `cancelled`, `dependency`, `images`, `push_rejected`, `ci_failed`, `ci_timeout`, `no_checks`, `conflict`, `taken_over` or `changes_requested`), a one-line `explanation`, the one `action` that clears it (`answer`, `retry`, or `none` for a stop that a clock ends or that stays), and `resets_at`, the time a usage limit resets, else null. |
 | `questions` | While the open stop is `question`, every question the agent asked, of which the explanation holds the first, each with the `suggested_answer` the agent would assume, `""` where it gave none; else `[]`. |
 | `review` | The newest run's review, or null until a review gives a verdict or fails to give one: `rounds`, the fix rounds after its findings since a person last acted; `failed`, why the newest review gave no verdict, else `""`; `open`, the critical and important findings left open; and `minor`, the minor ones, which never start a fix round. A finding has a `severity` (`critical`, `important` or `minor`), `where`, `what` and `why`. A review that a usage limit, a timeout or the like cut short shows as the stop instead. |
-| `pull_request` | The task's pull request on GitHub, or null until a run publishes after creation or restoration: its `number`, `url`, `branch` and `head`, the commit CAVU has on the branch; `state`, `open`, `merged` or `closed` as CAVU's newest look at the pull request shows it, `open` before any look; `checks`, `none`, `pending`, `passed` or `failed`, the checks of `head`, where `""` means they were not read yet, as between a publish and the first look at it or when the newest look shows another commit; `failed_checks`, the names of the failed ones, `[]` for none; and `ready`, true only when the newest look shows `head`, the pull request is open and no draft, no request of a reviewer is waiting for a follow-up run, its checks are `passed` (or `none`, on a project with `no_ci`), and the task waits for a person: no run or stop is open, and it is neither done nor cancelled. |
+| `pull_request` | The task's pull request on GitHub, or null until a run publishes after creation or restoration: its `number`, `url`, `branch` and `head`, the commit CAVU has on the branch; `state`, `open`, `merged` or `closed` as CAVU's newest look at the pull request shows it, `open` before any look; `checks`, `none`, `pending`, `passed` or `failed`, the checks of `head`, where `""` means they were not read yet, as between a publish and the first look at it or when the newest look shows another commit; `failed_checks`, the names of the failed ones, `[]` for none; and `ready`, true only when the newest look shows `head`, the pull request is open and no draft, no request of a reviewer is waiting for a follow-up run, its checks are `passed` (or `none`, on a project with `no_ci`), and the task waits for a person: no run or stop is open, and it is neither done nor cancelled. A task of a batch shows the batch's `pull_request`, as [the batch](#the-batch) has it, with only `head` its own: the commit the task's own publish left on the branch, `""` before it published. |
 | `change` | The change the task shows, or null: the export CAVU published last whenever the task has a pull request, in the middle of a fix run too, else the newest exported change. After a retry that gave the branch back to CAVU (a takeover, or a conflict a person resolved) the pull request's `head` is the person's commit and `change` is still CAVU's last export, so the two differ until CAVU publishes again. Its fields: its `head_commit`, the number of `files_changed`, `diff_stat`, git's summary of the diff: a line per file, a long list cut short, then the totals, and `flagged`, the paths a person should know of before a merge, at most 20 in each list and `[]` for none: `workflows`, a path under `.github/workflows/`; `instructions`, a file named `AGENTS.md` or `CLAUDE.md`, or a path under a `.claude/` directory, in any directory; and `large`, a file the change adds that is over 1 MiB. The first two name a path the change deletes too, and a rename counts as deleting the old path and adding the new one. |
 | `turns` | The turns of all the task's agent sessions. |
 | `duration_ms` | The milliseconds from the most recent start to the last event of that attempt, excluding agent progress. A restored draft keeps the previous duration until started again. A task that has never started shows 0. |
@@ -338,8 +340,114 @@ Of the payloads, a client may rely on these fields and no others:
 | `verify_ended` | `result` (`passed`, `failed`, `timeout` or `waived`), `command`, `exit_code`, `output`, what the command printed, its middle cut out when it is long, and `duration_ms`. |
 | `prepare_failed` | `step`, the step that failed (`clone`, `toolchain`, `setup` or `baseline`), and `output`. |
 | `session_ended` | `summary`, the agent's summary of the session, `""` when it gave none; `assumptions`, the choices it made without asking, a list that may be null; and `where_to_look`, the parts of the change a reviewer should read first, left out when it named none. |
+| `published` | `section`, for a task of a batch, its own part of the text of the batch's pull request, in Markdown, rendered at the publish; left out for a plain task. |
+| `described` | `tasks`, how many of the batch's tasks, from the first, the text CAVU wrote on the batch's pull request holds; and `complete`, true when it says the batch is complete, else left out. |
+| `task_started` | `batch`, the name of the batch whose turn started the task, left out for a person's start. |
+| `human_cancelled` | `batch`, the name of the batch the task was cancelled through, and `why`, a sentence saying why; both left out for a cancel of the task itself. |
+| `merged` | `batch`, the name of the batch whose pull request's merge held the task's change, left out for a person's `done`. |
+| `batch_joined`, `batch_left`, `batch_finished` | `name`, the batch's. |
 
-A task's pull request leaves these events: `publish_started` and `published` for a push of the branch and the pull request opened or updated by it, `pr_observed` for what GitHub showed of the pull request: CAVU's first look since its push, its ready-marking or a person's action, each later look that differs from the last record, and the look before a push that finds the pull request merged or closed or its branch moved by a person, and `ready_started` and `pr_ready` for CAVU marking it ready for review. After a follow-up run for reviewers' requests, `reply_started` and `replied` record CAVU's one comment on the pull request that answers them. `home_removed` records that the task's home volume was removed after the task finished, was cancelled, or exported its change with no pull request to follow, as with the switch `publish` off.
+A task's pull request leaves these events: `publish_started` and `published` for a push of the branch and the pull request opened or updated by it, `pr_observed` for what GitHub showed of the pull request: CAVU's first look since its push, its ready-marking or a person's action, each later look that differs from the last record, and the look before a push that finds the pull request merged or closed or its branch moved by a person, and `ready_started` and `pr_ready` for CAVU marking it ready for review. After a follow-up run for reviewers' requests, `reply_started` and `replied` record CAVU's one comment on the pull request that answers them. `batch_joined` records that the task joined a batch, as the batch was made or its list edited, and `batch_left` that it left one: taken out by an edit or by the batch's `skip`, `finish` or `cancel`, cancelled or restored, with its batch deleted, or by the engine once the batch's pull request was merged or closed; each names the batch. In a started batch the engine records each task's `task_started` in its turn. `described` records a text CAVU wrote on the batch's pull request: the first in the publish that opens it, and each later one after a `describe_started`, on the batch's newest verified task, once a task is verified or the batch is finished early, until a text has said that the batch is complete. `batch_finished`, a person's, on the newest verified task, records that the batch was finished there. A task cancelled through its batch, by a person's `skip`, `finish` or `cancel`, or by the engine once the batch's pull request was merged or closed, has a `human_cancelled` that names the batch and says why; at the merge the engine records a `merged` that names the batch on each task whose change the merge holds. `home_removed` records that the task's home volume was removed after the task finished, was cancelled, or exported its change with no pull request to follow, as with the switch `publish` off.
+
+### `GET /api/batches`
+
+Answers 200 with every batch, oldest first:
+
+```json
+{"batches": [{"id": 3, "project": "web", "name": "Image attachments", "status": "blocked", "version": 7, "size": 3, "verified": 1,
+              "marks": ["verified", "blocked", "waiting"], "needs_you": true, "needs": "retry", "needs_you_since": "2030-01-02T05:00:00Z",
+              "needs_task": 8, "needs_position": 2, "stop_reason": "verify_failed", "task_ids": [7, 8, 9], "waiting": "",
+              "pull_request_ready": false, "created_at": "2030-01-02T03:04:05Z", "started_at": "2030-01-02T03:10:00Z"}]}
+```
+
+The query `project=NAME`, `status=STATUS`, `order` and `limit=N` keep and order the batches as they do the tasks on `GET /api/tasks`, by the batch's `status`. A project that does not exist, a status that is not one of the task's, an `order` that is neither `oldest` nor `newest`, or a `limit` that is not a whole number is 400. Each row holds the fields of [the batch](#the-batch) before `tasks`.
+
+### `POST /api/batches`
+
+Makes a draft batch of a project's tasks, in the order they are to run:
+
+```json
+{"project": "web", "name": "Image attachments", "tasks": [7, 8, 9], "start": true}
+```
+
+`name` is required: at most 200 characters, with no line break or other control character. `tasks` names 1 to 50 tasks, each once, and each a draft of the project that is in no batch and has no dependencies. With `start` set to `true` the batch is made started, in the same write, as the action `start` would start it, so its project's switch `publish` must be on; a refused start makes nothing. Answers 201 with the batch, 400 when the project does not exist, the name, a task or the start is refused, or 409 when a task had events recorded between the check and the write every time the server tried.
+
+### `GET /api/batches/{id}`
+
+Answers 200 with the batch.
+
+### `PATCH /api/batches/{id}`
+
+Changes the `name` or the list of `tasks` the body names, from the `version` the client read, which is required:
+
+```json
+{"version": 7, "name": "Image attachments", "tasks": [7, 9, 8]}
+```
+
+A field left out or sent as null keeps its value. `tasks` is the whole list in order: a task left out is taken out and is a plain draft again, and a task added joins, as on `POST`. The name can change until the batch is started; from then on it is fixed, since it names the pull request and its branch. A task that has started keeps its place, and the others may move or be taken out. A started batch keeps a task that is not verified, and a complete batch takes no change to its list. Answers 200 with the batch, 400 for a name or a list that is refused, or 409 when `version` is not the batch's or events kept being recorded on a task the edit checks every time the server tried. A refused edit writes nothing.
+
+### `POST /api/batches/{id}/actions`
+
+Records a person's action on the batch, from the `version` the client read, which is required:
+
+```json
+{"action": "start", "version": 7}
+```
+
+| Action | What it does | Refused when |
+|--------|--------------|--------------|
+| `start` | Starts a draft batch. CAVU then starts its tasks one at a time, in order, each once the task before it is verified: the first from the base branch, and each later one from the commit the task before it verified, into one pull request. A stop of a task holds the batch at that task, and the task's own actions, `answer` and `retry`, carry it on, or the batch's `skip`, `finish` and `cancel`. | The batch has started or has no task, or its project's switch `publish` is off, since a batch puts its tasks' changes in one pull request. |
+| `skip` | Cancels the batch's current task, the first that is not verified, while it waits for a person, and takes it out of the batch. The next task then starts from the same verified commit. | The batch has not started, has ended or is complete, its current task does not wait for a person, or that task is the last to verify, which `finish` or `cancel` ends. |
+| `finish` | Completes the batch with the tasks it has verified: its current task is cancelled, a running session of it is stopped, and it is taken out with every task behind it, which are plain drafts again. CAVU then writes the pull request's text once more and watches the pull request as a complete batch's, from this moment. | The batch has not started, has ended or is complete, or none of its tasks is verified; `cancel` ends such a batch. |
+| `cancel` | Ends the batch: every task of it that started is cancelled, a running session stopped, and stays in the batch; the others are taken out as plain drafts. Its pull request stays open, and CAVU no longer watches it. | The batch has not started, or has ended, or its pull request was merged or closed. |
+| `delete` | Deletes a batch that has not started. Its tasks stay, as plain drafts. | The batch has started. |
+
+A delete answers 204 with no body, and every other action 200 with the batch as it is then. An unknown action, or one that is refused, is 400; a `version` that is not the batch's is 409, and nothing is written.
+
+### The batch
+
+A batch is a project's draft tasks put in an order and started once: CAVU runs them one at a time, each from the commit the one before it verified, into one pull request ([Batches](batches.md)).
+
+```json
+{"id": 3, "project": "web", "name": "Image attachments", "status": "blocked", "version": 7, "size": 3, "verified": 1,
+ "marks": ["verified", "blocked", "waiting"], "needs_you": true, "needs": "retry", "needs_you_since": "2030-01-02T05:00:00Z",
+ "needs_task": 8, "needs_position": 2, "stop_reason": "verify_failed", "task_ids": [7, 8, 9], "waiting": "",
+ "pull_request_ready": false, "created_at": "2030-01-02T03:04:05Z", "started_at": "2030-01-02T03:10:00Z",
+ "tasks": [{"id": 7, "project": "web", "title": "Store images", "status": "in_review", "...": "...", "mark": "verified", "duration_ms": 412000}],
+ "complete": false,
+ "pull_request": {"number": 12, "url": "https://github.com/acme/web/pull/12", "branch": "cavu/image-attachments", "head": "9fceb02",
+                  "state": "open", "ready": false, "checks": "", "failed_checks": []},
+ "branch": "cavu/image-attachments",
+ "can": {"edit": true, "rename": false, "start": false, "skip": true, "finish": true, "cancel": true, "delete": false},
+ "duration_ms": 905000, "cost_estimate_usd": 1.42, "cost_missing_sessions": 0}
+```
+
+A list is `[]` when empty, never null.
+
+| Field | Meaning |
+|-------|---------|
+| `id` | The batch's id. |
+| `project` | The name of the batch's project. |
+| `name` | The batch's name, the title of its pull request. |
+| `status` | Where the batch stands, on the task's scale: `draft` until it is started; `done` once CAVU found its pull request merged; `cancelled` once a person cancelled it or CAVU found its pull request closed; else `blocked` while its current task, the first that is not verified, has an open stop, or `running`, which covers a current task that waits for a slot; once it is complete, the status of its newest verified task. |
+| `version` | The batch's version, raised by every write to the batch. A write sends the version it read. |
+| `size` | The number of its tasks. |
+| `verified` | How many of its tasks are verified. A task is verified from the end of its first run that published its change, and stays verified through later runs and stops. |
+| `marks` | Each task's mark, in order: `verified` for a verified task that is neither done nor cancelled, `waiting` for a draft of a started batch, else the task's status. |
+| `needs_you`, `needs`, `needs_you_since` | Those of the task the batch waits on, as [the task](#the-task) has them: its current task, or once it is complete its newest verified task. |
+| `needs_task`, `needs_position` | The id of that task and its place in the batch from 1 while it needs a person, else null. |
+| `stop_reason` | The reason of that task's open stop while it needs a person, else `""`. |
+| `task_ids` | The ids of its tasks, in order. |
+| `waiting` | The `waiting` of the task the batch waits on. |
+| `pull_request_ready` | The `ready` of its `pull_request`, false while it has none. |
+| `created_at`, `started_at` | When the batch was made, and when it was started, null before. |
+| `tasks` | Its tasks in order, each as `GET /api/tasks` lists it, with its `mark` and its `duration_ms` as the task has it. |
+| `complete` | Whether a started batch has no task left to verify. Once true, it stays true. |
+| `pull_request` | The batch's pull request, with the fields of the task's, or null until a task of it has published: opened by the first task's publish, named after the batch, and pushed to by each later task's. Its `head` is the newest verified task's, and it is `ready` only once the batch is complete. |
+| `branch` | The branch of its pull request; before the first publish, `cavu/` and the slug of the name. |
+| `can` | What a person can do with the batch now: `edit` its list of tasks until it is complete; `rename` and `delete` it until it is started; `start` it while it is a draft with a task, of a project that publishes; and `skip`, `finish` and `cancel` it when those actions would not be refused. |
+| `duration_ms` | The milliseconds from its start to its tasks' newest event, 0 before it is started. |
+| `cost_estimate_usd`, `cost_missing_sessions` | The sums of its tasks'. |
 
 ### `PUT /api/push`
 
@@ -358,7 +466,7 @@ Answers 200 with the id of the device, the same for every call with that endpoin
 
 A later call with the same endpoint replaces the keys and the origin. An `endpoint` that is not an `https` URL with a host, a `p256dh` that is not a P-256 public key, or an `auth` that is not 16 octets, each in base64url, is 400, and the line does not quote the endpoint.
 
-While `cavu serve` runs, it looks every 2 seconds for the tasks that need a person and sends each new need, a task's `needs` with its `needs_you_since`, once, to every registered device but those being looked at: a device whose page last said it has focus while an event stream opened with its id is open ([`GET /api/events`](#get-apievents)). A push is encrypted for the subscription (RFC 8291) and signed with the instance's VAPID key, whose token names the `origin` of a registered page as its subject; it holds `{"title": "Needs an answer · web", "body": "Add a footer", "url": "/tasks/7", "tag": "task-7"}`, at most 2 KiB with the body cut to fit, the title being `Needs an answer`, `Ready for review`, `Stopped` or `A change to take` for `answer`, `review`, `retry` and `take`, then the project, and the body the task's title. A device whose push service answers 404 or 410 is removed, and a push that fails otherwise is logged and not sent again. A need found while no device is registered is recorded and never sent. Only `cavu serve` sends notifications: a need that arises while it is not running, such as one of a task `cavu task run` drives then, is sent when it next starts, if the task still needs a person.
+While `cavu serve` runs, it looks every 2 seconds for the tasks that need a person and sends each new need, a task's `needs` with its `needs_you_since`, once, to every registered device but those being looked at: a device whose page last said it has focus while an event stream opened with its id is open ([`GET /api/events`](#get-apievents)). A push is encrypted for the subscription (RFC 8291) and signed with the instance's VAPID key, whose token names the `origin` of a registered page as its subject; it holds `{"title": "Needs an answer · web", "body": "Add a footer", "url": "/tasks/7", "tag": "task-7"}`, at most 2 KiB with the body cut to fit, the title being `Needs an answer`, `Ready for review`, `Stopped` or `A change to take` for `answer`, `review`, `retry` and `take`, then the project, and the body the task's title. For a task of a [batch](#the-batch) the body begins with the batch's name and the task's place, as in `Image attachments, task 2 of 3: Store images`, and a `review` of a complete batch's newest verified task is the batch's: its body is the batch's name and its `url` `/batches/3`. A device whose push service answers 404 or 410 is removed, and a push that fails otherwise is logged and not sent again. A need found while no device is registered is recorded and never sent. Only `cavu serve` sends notifications: a need that arises while it is not running, such as one of a task `cavu task run` drives then, is sent when it next starts, if the task still needs a person.
 
 ### `DELETE /api/push/{id}`
 
@@ -366,9 +474,9 @@ Removes the device and answers 204 with no body; an id that names no device is 4
 
 ## MCP
 
-`POST /mcp` serves eight tools to an MCP client over the streamable HTTP transport. It takes only an API token, as `Authorization: Bearer <token>`: a request without a token the server knows is 401 with the JSON error above, whatever cookie it carries, and no request there needs `X-CAVU-CSRF`. The server is stateless: it keeps no session between requests and sets no `Mcp-Session-Id`. It advertises the tools and nothing else: no `listChanged`, no logging, no resources or prompts, so a client has no reason to open a stream and the server holds none. It answers each call with one JSON message, and any method but `POST` with 405.
+`POST /mcp` serves twelve tools to an MCP client over the streamable HTTP transport. It takes only an API token, as `Authorization: Bearer <token>`: a request without a token the server knows is 401 with the JSON error above, whatever cookie it carries, and no request there needs `X-CAVU-CSRF`. The server is stateless: it keeps no session between requests and sets no `Mcp-Session-Id`. It advertises the tools and nothing else: no `listChanged`, no logging, no resources or prompts, so a client has no reason to open a stream and the server holds none. It answers each call with one JSON message, and any method but `POST` with 405.
 
-A tool that does what a REST route does calls that route's code, so it refuses what the route refuses, and every tool gives a task as [the task](#the-task) shows it:
+A tool that does what a REST route does calls that route's code, so it refuses what the route refuses, and every tool gives a task as [the task](#the-task) shows it and a batch as [the batch](#the-batch) does:
 
 | Tool | Input | What it does |
 |------|-------|--------------|
@@ -376,9 +484,13 @@ A tool that does what a REST route does calls that route's code, so it refuses w
 | `get_task` | `id` | Answers with the task. |
 | `list_tasks` | optionally `project`, `status` and `needs_you` | Answers with the list `GET /api/tasks` gives for that query. |
 | `edit_task` | `id`, and any of `title`, `body`, `depends_on` and `remove_images` | Changes the fields it is given and removes the images it names, together or not at all, as `PATCH /api/tasks/{id}` does, with the same refusals, and answers with the task. No tool adds an image. |
-| `run_task` | `id` | Records the action `start` for a task with no open stop, else the action `retry`, as `POST /api/tasks/{id}/actions` does, and answers with the task. A task stopped on a question is refused with a line saying it needs an answer, which the tool `answer_task`, the action `answer` or `cavu task answer ID` gives. |
-| `cancel_task` | `id` | Records the action `cancel` as `POST /api/tasks/{id}/actions` does, and answers with the task. |
+| `run_task` | `id` | Records the action `start` for a task with no open stop, else the action `retry`, as `POST /api/tasks/{id}/actions` does, and answers with the task. A task stopped on a question is refused with a line saying it needs an answer, which the tool `answer_task`, the action `answer` or `cavu task answer ID` gives. A draft in a batch is refused as the action `start` refuses it, with a line naming the batch: `run_batch` starts a draft batch, and a started batch starts the task in its turn. |
+| `cancel_task` | `id` | Records the action `cancel` as `POST /api/tasks/{id}/actions` does, and answers with the task. A task of a batch that has started is refused as that action refuses it, with a line naming the batch; an agent cancels the whole batch instead, with `cancel_batch`. |
 | `answer_task` | `id` and `answer` | Records the action `answer` with that text for a task whose open stop is a question, as `POST /api/tasks/{id}/actions` does, and answers with the task. Any other task is refused with a line naming the stop it has, or that it has none. |
+| `create_batch` | `project`, `name`, `tasks`, and optionally `start` | Makes a batch as `POST /api/batches` does, and answers with the batch. The tasks are filed with `create_task` first. |
+| `get_batch` | `id` | Answers with the batch. |
+| `run_batch` | `id` | Records the action `start` for the batch, as `POST /api/batches/{id}/actions` does, from the version the batch has when the call arrives, and answers with the batch. A stopped task of the batch is retried with `run_task` and answered with `answer_task`, as any task. No tool reorders a batch, skips a task of one, finishes one early or deletes one; `cancel_task` on a task of a batch that has not started takes it out as it cancels it. |
+| `cancel_batch` | `id` | Records the action `cancel` for the batch, as `POST /api/batches/{id}/actions` does, from the version the batch has when the call arrives, and answers with the batch. |
 | `list_projects` | none | Answers with each project's name, `repo_url` and `base_branch` and whether it is [runnable](#the-project): `{"projects": [{"name": "web", "repo_url": "https://example.com/web.git", "base_branch": "main", "runnable": true}]}`. |
 
-A tool's answer is its structured content, and the same JSON as its text. A call the server refuses, for what it holds, for the task's state, or for a task or project that does not exist, is a tool result marked `isError` whose text is one line saying why, the line a REST route answers for the same refusal, except the refusal `answer_task` gives, which its row describes; a failure of the server's own is `internal error`. An argument the tool does not take, of the wrong type, or missing, is refused before the tool runs. A request the transport cannot take is refused with an HTTP status and a plain-text line, such as 413 for a body over 1 MiB or 415 for a `Content-Type` other than `application/json`, and a call of a tool that does not exist is a JSON-RPC error. A refused call writes nothing.
+A tool's answer is its structured content, and the same JSON as its text. A call the server refuses, for what it holds, for the task's or the batch's state, or for a task, batch or project that does not exist, is a tool result marked `isError` whose text is one line saying why, the line a REST route answers for the same refusal, except the refusal `answer_task` gives, which its row describes; a failure of the server's own is `internal error`. An argument the tool does not take, of the wrong type, or missing, is refused before the tool runs. A request the transport cannot take is refused with an HTTP status and a plain-text line, such as 413 for a body over 1 MiB or 415 for a `Content-Type` other than `application/json`, and a call of a tool that does not exist is a JSON-RPC error. A refused call writes nothing.
