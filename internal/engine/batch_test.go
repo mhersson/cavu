@@ -1697,6 +1697,23 @@ func TestOnlyFilterHoldsBatchesBack(t *testing.T) {
 		h.eventually(func() bool { return len(h.startsOf(b.Tasks[0])) == 1 })
 		assert.Empty(t, s.errs())
 	})
+
+	// It watches none of the batch's tasks, so the only settle it finds is one
+	// a stop of the server cut.
+	t.Run("a merge seen, none of the batch's tasks admitted", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchAt(2, 2)
+		h.sawPR(b.Tasks[1], engine.Observation{State: engine.PRMerged, Head: "bbb222"})
+
+		s := h.schedule(func(s *engine.Scheduler) { s.Only = func(store.Task) bool { return false } })
+		h.eventually(func() bool { return h.ended(b.ID) })
+
+		for _, id := range b.Tasks {
+			assert.Equal(t, engine.StatusDone, h.statusOf(id))
+		}
+
+		assert.Empty(t, s.errs())
+	})
 }
 
 // placing is the store that has hook run just after a read of a task's place
