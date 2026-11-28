@@ -24,6 +24,10 @@ func EventText(e store.Event) string {
 	case HumanRetried:
 		return "a person asked for another try"
 	case HumanCancelled:
+		if p := decode[HumanCancelledPayload](e.Payload); p.Batch != "" {
+			return fmt.Sprintf("the batch %q cancelled the task: %s", p.Batch, p.Why)
+		}
+
 		return "a person cancelled the task"
 	case HumanRestored:
 		return "a person requested a return to draft"
@@ -42,6 +46,10 @@ func EventText(e store.Event) string {
 
 		return fmt.Sprintf("exported %s, head %s", counted(p.FilesChanged, "changed file"), shortCommit(p.HeadCommit))
 	case Merged:
+		if name := decode[MergedPayload](e.Payload).Batch; name != "" {
+			return fmt.Sprintf("the pull request of the batch %q was merged with the task's change in it", name)
+		}
+
 		return "a person marked the task's change as merged"
 	case RunEnded:
 		p := decode[RunEndedPayload](e.Payload)

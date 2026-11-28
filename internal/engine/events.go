@@ -12,7 +12,7 @@ const (
 	TaskStarted     = "task_started"     // user, or engine in a batch's turn
 	HumanAnswered   = "human_answered"   // user
 	HumanRetried    = "human_retried"    // user
-	HumanCancelled  = "human_cancelled"  // user
+	HumanCancelled  = "human_cancelled"  // user, or engine at a batch's merge or close
 	HumanRestored   = "human_restored"   // user
 	RunStarted      = "run_started"      // engine
 	PrepareStarted  = "prepare_started"  // engine
@@ -40,7 +40,7 @@ const (
 	Replied         = "replied"          // runner
 	DescribeStarted = "describe_started" // engine
 	Described       = "described"        // runner
-	Merged          = "merged"           // user
+	Merged          = "merged"           // user, or engine at a batch's merge
 	Stopped         = "stopped"          // engine
 	RunEnded        = "run_ended"        // engine
 	HomeRemoved     = "home_removed"     // engine
@@ -117,6 +117,19 @@ type (
 
 	HumanAnsweredPayload struct {
 		Text string `json:"text"`
+	}
+
+	// HumanCancelledPayload names, for the engine's cancel of a task of a batch
+	// at its merge or close, the batch and why; a person's cancel has neither.
+	HumanCancelledPayload struct {
+		Batch string `json:"batch,omitempty"`
+		Why   string `json:"why,omitempty"`
+	}
+
+	// MergedPayload names, for the engine's merge of a task of a batch, the
+	// batch whose pull request held its change; a person's merge has none.
+	MergedPayload struct {
+		Batch string `json:"batch,omitempty"`
 	}
 
 	RunStartedPayload struct {

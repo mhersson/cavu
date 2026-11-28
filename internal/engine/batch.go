@@ -145,7 +145,7 @@ func (l *Loop) relist(ctx context.Context, p *pass, b store.Batch, list []int64)
 		case slices.Contains(list, id):
 			appends = append(appends, store.TaskAppend{TaskID: id, ExpectLast: last[i]})
 		default:
-			a, err := l.leave(p, b.Name, id, last[i])
+			a, err := l.leave(p, actorUser, b.Name, id, last[i])
 			if err != nil {
 				return nil, err
 			}
@@ -209,27 +209,36 @@ func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
 	})
 }
 
-// startTurn starts the batch's current task when DecideBatch says so and admit
-// takes it (nil takes all), in one write that loses to any change of the batch
-// or of the task since they were read. It refuses nothing a person's start
-// refuses: those are stops at the task's prepare, never a refusal at every pass.
-// It returns the batch as it read it.
-func (l *Loop) startTurn(ctx context.Context, row store.Batch, admit func(store.Task) bool) (*BatchFact, error) {
+// step takes the batch's next step when DecideBatch gives one and admit takes
+// the task it is on, the first for a settle (nil takes all). A start is one
+// write that loses to any change of the batch or of the task since they were
+// read, and refuses nothing a person's start refuses: those are stops at the
+// task's prepare, never a refusal at every pass. It returns the batch as it
+// read it.
+func (l *Loop) step(ctx context.Context, row store.Batch, admit func(store.Task) bool) (*BatchFact, error) {
 	b, err := l.batchFacts(ctx, row)
 	if err != nil {
 		return nil, err
 	}
 
 	a := DecideBatch(*b)
-	if a.Kind != KindStart {
+
+	switch {
+	case a.Kind == KindNone:
 		return b, nil
+	case a.Kind == KindSettle && len(row.Tasks) > 0:
+		a.Task = row.Tasks[0]
 	}
 
-	if admit != nil {
+	if admit != nil && a.Task != 0 {
 		t, err := l.Store.Task(ctx, a.Task)
 		if err != nil || !admit(t) {
 			return b, err
 		}
+	}
+
+	if a.Kind == KindSettle {
+		return b, l.settle(ctx, b)
 	}
 
 	p, err := l.newPass(ctx, a.Task)
@@ -252,6 +261,69 @@ func (l *Loop) startTurn(ctx context.Context, row store.Batch, admit func(store.
 	return b, err
 }
 
+// settle ends a batch whose pull request was merged or closed, from its tasks'
+// facts, each step safe to repeat after a stop in the middle: a merge in the
+// log of each verified task whose change the merge holds; the cancel of every
+// other task that started, which cuts a running session as a person's cancel
+// does; then, in one write with the batch's end, the tasks that never started
+// taken out as plain drafts. The engine writes each, naming the batch.
+func (l *Loop) settle(ctx context.Context, b *BatchFact) error {
+	p, err := l.newPass(ctx, 0)
+	if err != nil {
+		return err
+	}
+
+	what := "was closed without a merge"
+	if b.State.Status == StatusDone {
+		what = "was merged before this task's change was in it"
+	}
+
+	why := "The batch's pull request " + what + "."
+	if pr := b.State.PR; pr != nil {
+		why = fmt.Sprintf("Pull request %s %s.", pr.URL, what)
+	}
+
+	held := b.held()
+	w := store.BatchWrite{Version: b.Version, Tasks: &[]int64{}, EndedAt: new(time.UnixMilli(l.Now().UnixMilli()))}
+
+	for i, id := range b.Tasks {
+		f := b.Facts[i]
+
+		var d draft
+
+		switch {
+		case !f.Started:
+			a, err := l.leave(p, actorEngine, b.Name, id, b.last[i])
+			if err != nil {
+				return err
+			}
+
+			w.Appends = append(w.Appends, a)
+
+			continue
+		case f.Merged || f.Cancelled:
+		case f.Verified && i <= held:
+			d = draft{Merged, actorEngine, MergedPayload{Batch: b.Name}}
+		default:
+			d = draft{HumanCancelled, actorEngine, HumanCancelledPayload{Batch: b.Name, Why: why}}
+		}
+
+		*w.Tasks = append(*w.Tasks, id)
+
+		if d.typ != "" {
+			if err := p.record(ctx, id, d); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := l.Store.WriteBatch(ctx, b.ID, w); err != nil && !errors.Is(err, store.ErrConflict) {
+		return fmt.Errorf("batch %d: settle: %w", b.ID, err)
+	}
+
+	return nil
+}
+
 // DeleteBatch deletes a batch that has not started, from the version the
 // caller read. Its tasks stay, as plain drafts.
 func (l *Loop) DeleteBatch(ctx context.Context, id, version int64) error {
@@ -267,7 +339,7 @@ func (l *Loop) DeleteBatch(ctx context.Context, id, version int64) error {
 				return w, fmt.Errorf("task %d: %w", task, err)
 			}
 
-			a, err := l.leave(p, b.Name, task, last)
+			a, err := l.leave(p, actorUser, b.Name, task, last)
 			if err != nil {
 				return w, err
 			}
@@ -352,10 +424,10 @@ func (l *Loop) join(ctx context.Context, p *pass, projectID, batchID int64, name
 	return store.TaskAppend{TaskID: taskID, ExpectLast: last, Events: events}, err
 }
 
-// leave is the append that records the task leaving the batch called name,
-// written only while last is its newest event.
-func (l *Loop) leave(p *pass, name string, taskID, last int64) (store.TaskAppend, error) {
-	events, err := p.events(taskID, 0, draft{BatchLeft, actorUser, BatchLeftPayload{Name: name}})
+// leave is the append that records the task leaving the batch called name, by
+// actor, written only while last is its newest event.
+func (l *Loop) leave(p *pass, actor, name string, taskID, last int64) (store.TaskAppend, error) {
+	events, err := p.events(taskID, 0, draft{BatchLeft, actor, BatchLeftPayload{Name: name}})
 
 	return store.TaskAppend{TaskID: taskID, ExpectLast: last, Events: events}, err
 }

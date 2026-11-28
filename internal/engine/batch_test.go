@@ -1148,6 +1148,7 @@ func TestBatchView(t *testing.T) {
 	})
 
 	// A look in flight at a handover can land on the task that watched before.
+	// It makes no task done: the batch's settle does.
 	t.Run("merged as an earlier task saw it", func(t *testing.T) {
 		h := newHarness(t)
 		a, b := h.draft(), h.draft()
@@ -1161,7 +1162,7 @@ func TestBatchView(t *testing.T) {
 		v := h.batchView(got.ID, nil)
 
 		assert.Equal(t, engine.StatusDone, v.Status)
-		assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDone), engine.MarkVerified}, v.Marks)
+		assert.Equal(t, []engine.BatchMark{engine.MarkVerified, engine.MarkVerified}, v.Marks)
 		require.NotNil(t, v.PullRequest)
 		assert.Equal(t, engine.PRMerged, v.PullRequest.State)
 		assert.False(t, v.PullRequest.Ready)
@@ -1397,30 +1398,35 @@ func TestStartBatch(t *testing.T) {
 }
 
 type decideBatchCase struct {
-	name  string
-	batch store.Batch
-	facts []engine.Facts
-	start int64 // the task DecideBatch starts, 0 for none
+	name   string
+	batch  store.Batch
+	facts  []engine.Facts
+	start  int64 // the task DecideBatch starts, 0 for none
+	settle bool
 }
 
 func decideBatchCases() []decideBatchCase {
 	v1 := verifiedFacts("aaa111")
 	merged := withFacts(v1, func(f *engine.Facts) { f.Merged = true })
+	seenMerged := withFacts(v1, func(f *engine.Facts) { f.MergedHead = "aaa111" })
 	closed := withFacts(v1, func(f *engine.Facts) { f.Cancelled = true })
 	ended := func(b *store.Batch) { started(b); b.CancelledAt, b.EndedAt = new(now), new(now) }
 	finished := func(b *store.Batch) { started(b); b.FinishedAt = new(now) }
+	settled := func(b *store.Batch) { started(b); b.EndedAt = new(now) }
 
 	return []decideBatchCase{
-		{"a draft", batchOf(2, nil), []engine.Facts{waitingFacts, waitingFacts}, 0},
-		{"started", batchOf(2, started), []engine.Facts{waitingFacts, waitingFacts}, 10},
-		{"its first task verified", batchOf(3, started), []engine.Facts{v1, waitingFacts, waitingFacts}, 11},
-		{"its current task started", batchOf(2, started), []engine.Facts{v1, queuedFacts}, 0},
-		{"its current task stopped", batchOf(2, started), []engine.Facts{v1, stoppedFacts}, 0},
-		{"complete", batchOf(1, started), []engine.Facts{v1}, 0},
-		{"finished early", batchOf(2, finished), []engine.Facts{v1, waitingFacts}, 0},
-		{"merged before the next task's turn", batchOf(2, started), []engine.Facts{merged, waitingFacts}, 0},
-		{"closed before the next task's turn", batchOf(2, started), []engine.Facts{closed, waitingFacts}, 0},
-		{"cancelled", batchOf(2, ended), []engine.Facts{v1, waitingFacts}, 0},
+		{"a draft", batchOf(2, nil), []engine.Facts{waitingFacts, waitingFacts}, 0, false},
+		{"started", batchOf(2, started), []engine.Facts{waitingFacts, waitingFacts}, 10, false},
+		{"its first task verified", batchOf(3, started), []engine.Facts{v1, waitingFacts, waitingFacts}, 11, false},
+		{"its current task started", batchOf(2, started), []engine.Facts{v1, queuedFacts}, 0, false},
+		{"its current task stopped", batchOf(2, started), []engine.Facts{v1, stoppedFacts}, 0, false},
+		{"complete", batchOf(1, started), []engine.Facts{v1}, 0, false},
+		{"finished early", batchOf(2, finished), []engine.Facts{v1, waitingFacts}, 0, false},
+		{"merged before the next task's turn", batchOf(2, started), []engine.Facts{merged, waitingFacts}, 0, true},
+		{"a merge seen by a task the merge did not make done", batchOf(3, started), []engine.Facts{seenMerged, v1, queuedFacts}, 0, true},
+		{"closed before the next task's turn", batchOf(2, started), []engine.Facts{closed, waitingFacts}, 0, true},
+		{"merged and settled", batchOf(2, settled), []engine.Facts{merged, merged}, 0, false},
+		{"cancelled", batchOf(2, ended), []engine.Facts{v1, waitingFacts}, 0, false},
 	}
 }
 
@@ -1433,6 +1439,12 @@ func TestDecideBatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := engine.DecideBatch(batchFact(tc.batch, tc.facts))
 			assert.NotEmpty(t, a.Why)
+
+			if tc.settle {
+				assert.Equal(t, engine.KindSettle, a.Kind)
+
+				return
+			}
 
 			if tc.start == 0 {
 				assert.Equal(t, engine.KindNone, a.Kind)
@@ -1954,8 +1966,8 @@ func TestBatchPublishesIntoOnePullRequest(t *testing.T) {
 
 // The look before a push into the batch's pull request is judged on the
 // batch's heads and recorded on the newest verified task. A merge or a close
-// drops the push: the publishing task is neither verified nor done, and rests
-// with a reason.
+// drops the push: the publishing task is never verified nor done, and the
+// settle cancels it.
 func TestPublishLooksAtTheBatchPullRequestFirst(t *testing.T) {
 	for name, tc := range map[string]struct {
 		state  string
@@ -1970,27 +1982,22 @@ func TestPublishLooksAtTheBatchPullRequestFirst(t *testing.T) {
 			h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222")
 			h.atPrepare(b.Tasks[1], func(o *engine.Observation) { o.State = tc.state })
 
-			s := h.schedule(nil)
 			// The watcher's own look or the one before the push sees it first.
-			h.eventually(func() bool {
-				es, err := h.store.Events(context.Background(), b.Tasks[1], 0, 0)
-
-				return err == nil && engine.Reduce(es).Exported && h.saw(b.Tasks[0], tc.state)
-			})
+			s := h.schedule(nil)
+			h.eventually(func() bool { return h.ended(b.ID) && h.stoppedAs(b.Tasks[1], engine.StopCancelled) })
 			s.passes(t, 3)
 
+			assert.True(t, h.saw(b.Tasks[0], tc.state))
 			assert.Len(t, h.runner.callsOf("publish"), 1, "the second task's push is dropped")
 			assert.Empty(t, h.recordedOf(b.Tasks[1], engine.PRObserved), "never on the publishing task")
 
 			f := engine.Reduce(h.recorded(b.Tasks[1]))
 			assert.False(t, f.Verified)
 			assert.False(t, f.Merged)
-			assert.False(t, f.Cancelled)
-			assert.True(t, f.RunOpen)
-			assert.Nil(t, f.OpenStop)
+			assert.False(t, f.RunOpen)
+			assert.Len(t, h.enginesOf(b.Tasks[1], engine.HumanCancelled), 1)
 
 			row := h.rowOf(engine.ListQuery{}, b.Tasks[1])
-			assert.NotEmpty(t, row.Waiting, "it says why it rests")
 			assert.False(t, row.NeedsYou)
 			assert.Equal(t, tc.status, h.batchView(b.ID, nil).Status)
 			assert.Empty(t, s.errs())
@@ -2621,6 +2628,8 @@ func TestWatchBeforeComplete(t *testing.T) {
 		})
 	}
 
+	// The batch's settle acts on them, which TestMergeMakesEveryTaskDone and
+	// TestCloseCancelsTheBatch show.
 	for state, status := range map[string]engine.Status{engine.PRMerged: engine.StatusDone, engine.PRClosed: engine.StatusCancelled} {
 		t.Run("pull request "+state, func(t *testing.T) {
 			h := newHarness(t)
@@ -2630,10 +2639,10 @@ func TestWatchBeforeComplete(t *testing.T) {
 			_, err := h.loop.Observe(t.Context(), b.Tasks[0])
 			require.NoError(t, err)
 
-			_, err = h.loop.RunTask(t.Context(), b.Tasks[0])
+			snap, err := h.loop.Snapshot(t.Context(), b.Tasks[0])
 			require.NoError(t, err)
-			assert.Equal(t, status, h.statusOf(b.Tasks[0]))
-			assert.Equal(t, status, h.batchView(b.ID, nil).Status)
+			assert.Equal(t, status, snap.Batch.State.Status)
+			assert.Equal(t, engine.KindSettle, engine.DecideBatch(*snap.Batch).Kind)
 		})
 	}
 }
@@ -2843,6 +2852,13 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 		assert.Len(t, h.recordedOf(id, engine.RunStarted), 1, "task %d ran once", i+1)
 	}
 
+	h.endPR(s, engine.PRMerged)
+	h.eventually(func() bool { return h.ended(b.ID) })
+
+	for i, id := range b.Tasks {
+		assert.Equal(t, engine.StatusDone, h.statusOf(id), "task %d", i+1)
+	}
+
 	assert.Empty(t, s.errs())
 }
 
@@ -2855,4 +2871,272 @@ func lastOf(xs []string, x string) int {
 	}
 
 	return -1
+}
+
+// endPR has a person merge or close the batch's pull request, and the
+// watcher's next look come due.
+func (h *harness) endPR(s *running, state string) {
+	h.t.Helper()
+	h.runner.forge.set(func(o *engine.Observation) { o.State = state })
+	h.clock.Advance(2 * time.Minute)
+	s.Nudge()
+}
+
+// stoppedAs reports whether the task's open stop has the reason; it may run
+// outside the test's goroutine.
+func (h *harness) stoppedAs(id int64, reason string) bool {
+	es, err := h.store.Events(context.Background(), id, 0, 0)
+	f := engine.Reduce(es)
+
+	return err == nil && f.OpenStop != nil && f.OpenStop.Reason == reason
+}
+
+// ended reports whether the batch has ended; it may run outside the test's goroutine.
+func (h *harness) ended(id int64) bool {
+	b, err := h.store.Batch(context.Background(), id)
+
+	return err == nil && b.EndedAt != nil
+}
+
+// enginesOf are the task's events of type typ that the engine wrote, each
+// naming the batch.
+func (h *harness) enginesOf(id int64, typ string) []store.Event {
+	h.t.Helper()
+
+	events := h.recordedOf(id, typ)
+	for _, e := range events {
+		assert.Equal(h.t, "engine", e.Actor, "task %d's %s", id, typ)
+		assert.Equal(h.t, "Tab bar", payloadOf[engine.MergedPayload](h.t, e).Batch, "task %d's %s names the batch", id, typ)
+	}
+
+	return events
+}
+
+// takenOut asserts the tasks are plain drafts that the engine took out of the batch.
+func (h *harness) takenOut(ids ...int64) {
+	h.t.Helper()
+
+	for _, id := range ids {
+		assert.Equal(h.t, engine.StatusDraft, h.statusOf(id))
+		assert.Zero(h.t, h.placeOf(id), "task %d is in no batch", id)
+
+		left := h.recordedOf(id, engine.BatchLeft)
+		require.Len(h.t, left, 1)
+		assert.Equal(h.t, "engine", left[0].Actor)
+	}
+}
+
+// A merge settles the batch: each verified task, the newest too, gets a merge
+// in its own log, the engine's and naming the batch, which makes it done; then
+// the batch ends. Its marks read done.
+func TestMergeMakesEveryTaskDone(t *testing.T) {
+	h := newHarness(t)
+	b := h.batchUnderWay(3)
+	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 })
+
+	h.endPR(s, engine.PRMerged)
+	h.eventually(func() bool { return h.ended(b.ID) })
+	h.eventually(func() bool { return !engine.Reduce(h.recorded(b.Tasks[2])).Home }, "the newest's home goes")
+	s.passes(t, 3)
+
+	for i, id := range b.Tasks {
+		assert.Len(t, h.enginesOf(id, engine.Merged), 1, "task %d", i+1)
+		assert.Equal(t, engine.StatusDone, h.statusOf(id), "task %d", i+1)
+	}
+
+	v := h.batchView(b.ID, nil)
+	assert.Equal(t, engine.StatusDone, v.Status)
+	assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusDone)}, v.Marks)
+	assert.Equal(t, b.Tasks, h.readBatch(b.ID).Tasks, "every task stays in it")
+	assert.False(t, v.NeedsYou)
+	assert.Empty(t, s.errs())
+}
+
+// A settle cut after the second task's merge, as by a stop of the server, is
+// finished by the next scheduler: each step is safe to repeat, and the end
+// comes last.
+func TestSettleFinishesAfterARestart(t *testing.T) {
+	h := newHarness(t)
+	p := h.project()
+	p.Switches["verify_fix"] = false
+	require.NoError(t, h.store.UpdateProject(t.Context(), p))
+
+	b := h.batchUnderWay(5)
+	h.scriptBatchPublishes("cavu/tab-bar", heads[:4]...)
+	h.runner.verifies = []step[engine.VerifyResult]{{res: verifyOK}, {res: verifyOK}, {res: verifyOK}, {res: engine.VerifyResult{Result: engine.ResultFailed}}}
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.statusOf(b.Tasks[3]) == engine.StatusBlocked })
+
+	var cut atomic.Bool
+
+	h.spy.mu.Lock()
+	h.spy.failAppend = func(events []store.Event) error {
+		if events[0].Type == engine.Merged && events[0].TaskID == b.Tasks[2] {
+			cut.Store(true)
+
+			return errors.New("the server stopped")
+		}
+
+		return nil
+	}
+	h.spy.mu.Unlock()
+
+	h.endPR(s, engine.PRMerged)
+	h.eventually(cut.Load)
+	require.NoError(t, s.stop())
+
+	for i, n := range []int{1, 1, 0} {
+		assert.Len(t, h.recordedOf(b.Tasks[i], engine.Merged), n, "task %d", i+1)
+	}
+
+	assert.False(t, h.ended(b.ID), "the end comes last")
+	assert.Equal(t, engine.StatusBlocked, h.statusOf(b.Tasks[3]))
+	assert.Equal(t, b.Tasks, h.readBatch(b.ID).Tasks)
+
+	h.spy.mu.Lock()
+	h.spy.failAppend = nil
+	h.spy.mu.Unlock()
+
+	again := h.schedule(nil)
+	h.eventually(func() bool { return h.ended(b.ID) })
+	again.passes(t, 3)
+
+	for i, id := range b.Tasks[:3] {
+		assert.Len(t, h.enginesOf(id, engine.Merged), 1, "task %d, once", i+1)
+		assert.Equal(t, engine.StatusDone, h.statusOf(id))
+	}
+
+	assert.Len(t, h.enginesOf(b.Tasks[3], engine.HumanCancelled), 1)
+	assert.Equal(t, engine.StatusCancelled, h.statusOf(b.Tasks[3]))
+	h.takenOut(b.Tasks[4])
+	assert.Equal(t, b.Tasks[:4], h.readBatch(b.ID).Tasks)
+	assert.Empty(t, again.errs())
+}
+
+// A merge before the batch is complete settles it too, and makes done only
+// the verified tasks whose commits it holds. The current task is cancelled by
+// the engine with a reason of its own, its running session cut as a person's
+// cancel cuts it, and the tasks that never started leave as plain drafts.
+func TestMergeInTheMiddle(t *testing.T) {
+	t.Run("while the current task works", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(5)
+		h.scriptBatchPublishes("cavu/tab-bar", heads[:3]...)
+		g := h.gate("work")
+
+		s := h.schedule(nil)
+
+		for _, id := range b.Tasks[:2] {
+			h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{id}) })
+			g.let(t, "work", id)
+		}
+
+		h.eventually(func() bool {
+			return slices.Equal(g.held("work"), []int64{b.Tasks[2]}) && len(h.described(b.Tasks[1])) == 1
+		})
+
+		h.endPR(s, engine.PRMerged)
+		h.eventually(func() bool { return h.ended(b.ID) && h.stoppedAs(b.Tasks[2], engine.StopCancelled) })
+		s.passes(t, 3)
+
+		assert.Equal(t, []int64{b.Tasks[2]}, g.cutOf("work"), "the session is cut")
+
+		var merges []int64
+
+		for _, id := range b.Tasks[:2] {
+			m := h.enginesOf(id, engine.Merged)
+			require.Len(t, m, 1)
+			assert.Equal(t, engine.StatusDone, h.statusOf(id))
+
+			merges = append(merges, m[0].ID)
+		}
+
+		cancels := h.enginesOf(b.Tasks[2], engine.HumanCancelled)
+		require.Len(t, cancels, 1)
+		assert.NotEmpty(t, payloadOf[engine.HumanCancelledPayload](t, cancels[0]).Why)
+
+		stop := h.lastStopOf(b.Tasks[2])
+		assert.Equal(t, engine.StopCancelled, stop.Reason)
+		assert.Equal(t, engine.ClearNone, stop.Action)
+		assert.Contains(t, stop.Explanation, publishedOK.URL, "it names the pull request")
+
+		h.takenOut(b.Tasks[3:]...)
+		assert.Greater(t, h.recordedOf(b.Tasks[3], engine.BatchLeft)[0].ID, slices.Max(merges), "the merges, then the take-outs")
+
+		v := h.batchView(b.ID, nil)
+		assert.Equal(t, engine.StatusDone, v.Status)
+		assert.Equal(t, b.Tasks[:3], h.readBatch(b.ID).Tasks)
+		assert.Equal(t, []engine.BatchMark{engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusDone), engine.BatchMark(engine.StatusCancelled)}, v.Marks)
+		assert.False(t, v.NeedsYou)
+		assert.Empty(t, s.errs())
+	})
+
+	t.Run("between the look before a push and the push", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		h.scriptBatchPublishes("cavu/tab-bar", heads[:2]...)
+		h.runner.onCall = func(c call) {
+			if c.method == "publish" && c.task == b.Tasks[1] {
+				h.runner.forge.set(func(o *engine.Observation) { o.State = engine.PRMerged })
+			}
+		}
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return h.ended(b.ID) })
+		s.passes(t, 3)
+
+		assert.Len(t, h.enginesOf(b.Tasks[0], engine.Merged), 1)
+		assert.Equal(t, engine.StatusDone, h.statusOf(b.Tasks[0]))
+
+		f := engine.Reduce(h.recorded(b.Tasks[1]))
+		assert.True(t, f.Verified, "its push landed on the merged branch")
+		assert.False(t, f.Merged, "the merge did not hold its commit")
+		assert.Equal(t, engine.StatusCancelled, engine.StatusOf(f))
+		assert.Len(t, h.enginesOf(b.Tasks[1], engine.HumanCancelled), 1)
+		assert.Empty(t, s.errs())
+	})
+}
+
+// A close without a merge cancels the batch: every task that started is
+// cancelled, the engine naming the batch for each that the look did not, the
+// tasks that never started leave as plain drafts, and the batch ends; no stop
+// waits for a person.
+func TestCloseCancelsTheBatch(t *testing.T) {
+	h := newHarness(t)
+	p := h.project()
+	p.Switches["verify_fix"] = false
+	require.NoError(t, h.store.UpdateProject(t.Context(), p))
+
+	b := h.batchUnderWay(4)
+	h.scriptBatchPublishes("cavu/tab-bar", heads[:3]...)
+	h.runner.verifies = []step[engine.VerifyResult]{{res: verifyOK}, {res: verifyOK}, {res: engine.VerifyResult{Result: engine.ResultFailed}}}
+
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.statusOf(b.Tasks[2]) == engine.StatusBlocked })
+
+	h.endPR(s, engine.PRClosed)
+	h.eventually(func() bool { return h.ended(b.ID) && h.statusOf(b.Tasks[2]) == engine.StatusCancelled })
+	s.passes(t, 3)
+
+	assert.True(t, h.saw(b.Tasks[1], engine.PRClosed), "the newest verified task saw it")
+
+	for i, n := range []int{1, 0, 1} {
+		id := b.Tasks[i]
+		assert.Len(t, h.enginesOf(id, engine.HumanCancelled), n, "task %d", i+1)
+		assert.Equal(t, engine.StatusCancelled, h.statusOf(id), "task %d", i+1)
+		assert.Empty(t, h.recordedOf(id, engine.Merged))
+
+		snap, err := h.loop.Snapshot(t.Context(), id)
+		require.NoError(t, err)
+		assert.False(t, engine.NeedsYou(snap), "task %d", i+1)
+	}
+
+	h.takenOut(b.Tasks[3])
+	assert.Equal(t, engine.StatusCancelled, h.batchView(b.ID, nil).Status)
+	assert.Equal(t, b.Tasks[:3], h.readBatch(b.ID).Tasks)
+	assert.Empty(t, s.errs())
 }

@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/mhersson/cavu/internal/store"
@@ -203,6 +205,29 @@ func (b *BatchFact) wakes(i int) bool {
 	return b.needlessHome(i) || i == b.State.Watcher && b.Facts[i].OpenStop == nil && b.State.textDue()
 }
 
+// held is the index of the newest task whose change the merge of the batch's
+// pull request holds, -1 for a batch that is not done: the newest whose heads
+// hold the head the merge's look showed, or for a head no task pushed, as a
+// person's commit on top, the newest verified task.
+func (b *BatchFact) held() int {
+	if b.State.Status != StatusDone {
+		return -1
+	}
+
+	var head string
+	for _, f := range b.Facts {
+		head = cmp.Or(head, f.MergedHead)
+	}
+
+	for i, f := range slices.Backward(b.Facts) {
+		if f.PR != nil && slices.Contains(f.PR.Heads, head) {
+			return i
+		}
+	}
+
+	return b.State.Watcher
+}
+
 // BatchStateOf derives a batch's state from its row and its tasks' facts, one
 // per task in b.Tasks' order. It reads nothing but its arguments.
 func BatchStateOf(b store.Batch, facts []Facts) BatchState {
@@ -223,7 +248,7 @@ func BatchStateOf(b store.Batch, facts []Facts) BatchState {
 			s.Heads = append(s.Heads, f.PR.Heads...)
 		}
 
-		merged, closed = merged || f.Merged, closed || f.Cancelled
+		merged, closed = merged || f.Merged || f.MergedHead != "", closed || f.Cancelled
 		s.Described.Tasks, s.Described.Complete = max(s.Described.Tasks, f.Described.Tasks), s.Described.Complete || f.Described.Complete
 	}
 
