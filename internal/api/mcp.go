@@ -161,7 +161,7 @@ func (s *server) runBatch(ctx context.Context, in batchRef) (engine.BatchView, e
 		return engine.BatchView{}, err
 	}
 
-	if err := s.startBatch(ctx, in.ID, b.Version); err != nil {
+	if err := s.nudged(s.Loop.StartBatch(ctx, in.ID, b.Version)); err != nil {
 		return engine.BatchView{}, err
 	}
 

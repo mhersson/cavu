@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -59,6 +60,19 @@ func (f *fixture) readBatch(t *testing.T, id int64) map[string]any {
 	t.Helper()
 
 	return object(t, f.get(t, fmt.Sprintf("/api/batches/%d", id)))
+}
+
+// verify makes the task one of the started batch that published its change
+// and ended its run: verified.
+func (f *fixture) verify(t *testing.T, taskID int64, batch string) {
+	t.Helper()
+
+	f.add(t, taskID, engine.TaskStarted, engine.TaskStartedPayload{Batch: batch})
+	f.add(t, taskID, engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+	f.add(t, taskID, engine.Published, engine.PublishedPayload{
+		Branch: engine.BranchName(batch), Head: "9fceb02", Number: 12, URL: "https://example.com/site/pull/12",
+	})
+	f.add(t, taskID, engine.RunEnded, engine.RunEndedPayload{KeptHome: true})
 }
 
 // batchIDs lists the batches with the query and gives their ids in order.
@@ -162,6 +176,84 @@ func TestBatchActions(t *testing.T) {
 		assert.Zero(t, f.count(t, first, engine.TaskStarted), "the scheduler starts the first task, in its pass")
 	})
 
+	// started makes a started batch of n tasks and gives its id and its tasks.
+	started := func(t *testing.T, name string, n int) (int64, []int64) {
+		t.Helper()
+
+		tasks := make([]int64, n)
+		for i := range tasks {
+			tasks[i] = f.task(t, fmt.Sprintf(`{"project": "site", "title": "Step %d"}`, i+1))
+		}
+
+		list, err := json.Marshal(tasks)
+		require.NoError(t, err)
+
+		return f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": %q, "tasks": %s, "start": true}`, name, list)), tasks
+	}
+
+	// act sends the action from the batch's version, requires 200, checks that
+	// the answer is the batch as it is now and that the scheduler was nudged,
+	// which starts the next task and cuts a running session, and gives the answer.
+	act := func(t *testing.T, id int64, action string) map[string]any {
+		t.Helper()
+
+		nudges := f.nudges.Load()
+
+		status, body := f.call(t, fmt.Sprintf("POST /api/batches/%d/actions", id),
+			fmt.Sprintf(`{"action": %q, "version": %v}`, action, f.readBatch(t, id)["version"]))
+		require.Equal(t, http.StatusOK, status, body)
+
+		got := object(t, body)
+		assert.Equal(t, got, f.readBatch(t, id))
+		assert.Equal(t, nudges+1, f.nudges.Load(), "the action nudges the scheduler")
+
+		return got
+	}
+
+	t.Run("skip", func(t *testing.T) {
+		id, tasks := started(t, "Three steps", 3)
+		f.verify(t, tasks[0], "Three steps")
+		f.ask(t, tasks[1], "Which colour?")
+
+		got := act(t, id, "skip")
+		assert.Equal(t, []any{float64(tasks[0]), float64(tasks[2])}, got["task_ids"])
+		assert.Equal(t, []any{"verified", "waiting"}, got["marks"])
+		assert.Equal(t, "running", got["status"])
+		assert.Equal(t, "cancelled", f.view(t, tasks[1])["status"])
+		assert.Nil(t, f.view(t, tasks[1])["batch"], "the skipped task is out of the batch")
+	})
+
+	t.Run("finish", func(t *testing.T) {
+		id, tasks := started(t, "Finished early", 3)
+		f.verify(t, tasks[0], "Finished early")
+		f.add(t, tasks[1], engine.TaskStarted, engine.TaskStartedPayload{Batch: "Finished early"})
+		f.add(t, tasks[1], engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+
+		got := act(t, id, "finish")
+		assert.Equal(t, []any{float64(tasks[0])}, got["task_ids"])
+		assert.Equal(t, []any{"verified"}, got["marks"])
+		assert.Equal(t, true, got["complete"])
+		assert.Equal(t, "cancelled", f.view(t, tasks[1])["status"])
+		assert.Equal(t, "draft", f.view(t, tasks[2])["status"])
+
+		for _, task := range tasks[1:] {
+			assert.Nil(t, f.view(t, task)["batch"], "the tasks behind the verified ones are out of the batch")
+		}
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		id, tasks := started(t, "Called off", 2)
+		f.add(t, tasks[0], engine.TaskStarted, engine.TaskStartedPayload{Batch: "Called off"})
+		f.add(t, tasks[0], engine.RunStarted, engine.RunStartedPayload{Reason: "initial"})
+
+		got := act(t, id, "cancel")
+		assert.Equal(t, "cancelled", got["status"])
+		assert.Equal(t, []any{float64(tasks[0])}, got["task_ids"], "a started task stays in its cancelled batch")
+		assert.Equal(t, []any{"cancelled"}, got["marks"])
+		assert.Equal(t, "draft", f.view(t, tasks[1])["status"])
+		assert.Nil(t, f.view(t, tasks[1])["batch"], "a task that never started leaves as a plain draft")
+	})
+
 	t.Run("delete", func(t *testing.T) {
 		task := f.task(t, `{"project": "site", "title": "Alone"}`)
 		id := f.newBatch(t, fmt.Sprintf(`{"project": "site", "name": "Short-lived", "tasks": [%d]}`, task))
@@ -192,16 +284,18 @@ func TestBatchCreateAndStart(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, body)
 	assert.Equal(t, "running", object(t, body)["status"])
 	assert.NotNil(t, object(t, body)["started_at"])
+	assert.InDelta(t, 1, object(t, body)["version"], 0, "made and started in one write")
 	assert.Equal(t, int32(1), f.nudges.Load())
 
 	t.Run("a project that does not publish", func(t *testing.T) {
 		tasks := []int64{f.task(t, `{"project": "quiet", "title": "One"}`), f.task(t, `{"project": "quiet", "title": "Two"}`)}
 		list := fmt.Sprintf("[%d, %d]", tasks[0], tasks[1])
+		before := f.written(t)
 
 		status, body := f.call(t, "POST /api/batches", `{"project": "quiet", "name": "Held", "tasks": `+list+`, "start": true}`)
 		require.Equal(t, http.StatusBadRequest, status, body)
 		assertError(t, body)
-		assert.Equal(t, []int64{1}, f.batchIDs(t, ""), "no batch is made")
+		assert.Equal(t, before, f.written(t), "a refused start makes nothing and writes on no task")
 		assert.Equal(t, int32(1), f.nudges.Load())
 
 		for _, id := range tasks {
@@ -279,8 +373,8 @@ func TestBatchRequestsRefused(t *testing.T) {
 		{"an edit of a version that is not the batch's", edit(draft), `{"version": 0, "name": "Renamed"}`, http.StatusConflict},
 		{"an edit to a name with a line break", edit(draft), `{"version": 1, "name": "Re\nnamed"}`, http.StatusBadRequest},
 		{"an edit with an unknown field", edit(draft), `{"version": 1, "project": "api"}`, http.StatusBadRequest},
-		{"an edit that renames a started batch", edit(started), `{"version": 2, "name": "Renamed"}`, http.StatusBadRequest},
-		{"an edit that moves a started task", edit(started), fmt.Sprintf(`{"version": 2, "tasks": [%d, %d]}`, waiting, running), http.StatusBadRequest},
+		{"an edit that renames a started batch", edit(started), `{"version": 1, "name": "Renamed"}`, http.StatusBadRequest},
+		{"an edit that moves a started task", edit(started), fmt.Sprintf(`{"version": 1, "tasks": [%d, %d]}`, waiting, running), http.StatusBadRequest},
 		{"an edit of a batch that does not exist", edit(99), `{"version": 1, "name": "Renamed"}`, http.StatusNotFound},
 		{"an edit of an id that is not a number", "PATCH /api/batches/one", `{"version": 1, "name": "Renamed"}`, http.StatusNotFound},
 		{"an unknown action", act(draft), `{"action": "merge", "version": 1}`, http.StatusBadRequest},
@@ -288,8 +382,17 @@ func TestBatchRequestsRefused(t *testing.T) {
 		{"an action on a version that is not the batch's", act(draft), `{"action": "start", "version": 0}`, http.StatusConflict},
 		{"a delete of a version that is not the batch's", act(draft), `{"action": "delete", "version": 0}`, http.StatusConflict},
 		{"an action with an unknown field", act(draft), `{"action": "start", "version": 1, "force": true}`, http.StatusBadRequest},
-		{"a start of a started batch", act(started), `{"action": "start", "version": 2}`, http.StatusBadRequest},
-		{"a delete of a started batch", act(started), `{"action": "delete", "version": 2}`, http.StatusBadRequest},
+		{"a start of a started batch", act(started), `{"action": "start", "version": 1}`, http.StatusBadRequest},
+		{"a delete of a started batch", act(started), `{"action": "delete", "version": 1}`, http.StatusBadRequest},
+		{"a skip in a draft batch", act(draft), `{"action": "skip", "version": 1}`, http.StatusBadRequest},
+		{"a skip of a task that waits for no person", act(started), `{"action": "skip", "version": 1}`, http.StatusBadRequest},
+		{"a skip of a version that is not the batch's", act(started), `{"action": "skip", "version": 0}`, http.StatusConflict},
+		{"a finish of a draft batch", act(draft), `{"action": "finish", "version": 1}`, http.StatusBadRequest},
+		{"a finish with no task verified", act(started), `{"action": "finish", "version": 1}`, http.StatusBadRequest},
+		{"a finish of a version that is not the batch's", act(started), `{"action": "finish", "version": 0}`, http.StatusConflict},
+		{"a cancel of a draft batch", act(draft), `{"action": "cancel", "version": 1}`, http.StatusBadRequest},
+		{"a cancel of a version that is not the batch's", act(started), `{"action": "cancel", "version": 0}`, http.StatusConflict},
+		{"a cancel of a batch that does not exist", act(99), `{"action": "cancel", "version": 1}`, http.StatusNotFound},
 		{"a start of a project's batch that does not publish", act(held), `{"action": "start", "version": 1}`, http.StatusBadRequest},
 		{"an action on a batch that does not exist", act(99), `{"action": "start", "version": 1}`, http.StatusNotFound},
 		{"a batch that does not exist", "GET /api/batches/99", "", http.StatusNotFound},

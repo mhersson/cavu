@@ -72,27 +72,20 @@ func (s *server) createBatch(w http.ResponseWriter, r *http.Request) error {
 	return s.replyBatch(w, r, id, http.StatusCreated)
 }
 
-// addBatch makes the batch, and starts it when in asks. A start the batch
-// cannot take makes nothing, as a task's does: the batch is deleted again.
+// addBatch makes the batch, and starts it in the same write when in asks.
 func (s *server) addBatch(ctx context.Context, in newBatch) (int64, error) {
 	project, err := s.projectNamed(ctx, in.Project)
 	if err != nil {
 		return 0, err
 	}
 
-	b, err := s.Loop.CreateBatch(ctx, project, in.Name, in.Tasks, false)
+	b, err := s.Loop.CreateBatch(ctx, project, in.Name, in.Tasks, in.Start)
 	if err != nil {
 		return 0, err
 	}
 
 	if in.Start {
-		if err := s.startBatch(ctx, b.ID, b.Version); err != nil {
-			if err := s.Loop.DeleteBatch(ctx, b.ID, b.Version); err != nil {
-				return 0, err
-			}
-
-			return 0, err
-		}
+		s.Nudge()
 	}
 
 	return b.ID, nil
@@ -156,36 +149,45 @@ func (s *server) actOnBatch(w http.ResponseWriter, r *http.Request) error {
 		return errNoVersion
 	}
 
+	var act func(context.Context, int64, int64) error
+
 	switch in.Action {
 	case "start":
-		if err := s.startBatch(r.Context(), id, *in.Version); err != nil {
-			return err
-		}
-
-		return s.replyBatch(w, r, id, http.StatusOK)
+		act = s.Loop.StartBatch
+	case "skip":
+		act = s.Loop.SkipBatchTask
+	case "finish":
+		act = s.Loop.FinishBatch
+	case "cancel":
+		act = s.Loop.CancelBatch
 	case "delete":
 		if err := s.Loop.DeleteBatch(r.Context(), id, *in.Version); err != nil {
 			return err
 		}
 
 		w.WriteHeader(http.StatusNoContent)
+
+		return nil
 	default:
-		return &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start or delete", in.Action)}
+		return &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start, skip, finish, cancel or delete", in.Action)}
 	}
 
-	return nil
-}
-
-// startBatch starts the batch from the version read and nudges the scheduler,
-// which starts its tasks in their turns.
-func (s *server) startBatch(ctx context.Context, id, version int64) error {
-	if err := s.Loop.StartBatch(ctx, id, version); err != nil {
+	if err := s.nudged(act(r.Context(), id, *in.Version)); err != nil {
 		return err
 	}
 
-	s.Nudge()
+	return s.replyBatch(w, r, id, http.StatusOK)
+}
 
-	return nil
+// nudged nudges the scheduler after a batch's action that err did not refuse:
+// the engine leaves it to the caller, and without it the next task's start
+// and the cut of a running session wait for the scheduler's tick.
+func (s *server) nudged(err error) error {
+	if err == nil {
+		s.Nudge()
+	}
+
+	return err
 }
 
 // replyBatch answers with the batch as it is now.
