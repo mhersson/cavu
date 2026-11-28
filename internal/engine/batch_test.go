@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -3506,8 +3507,14 @@ func TestFinishHere(t *testing.T) {
 		g.let(t, "work", b.Tasks[0])
 		h.eventually(func() bool { return slices.Equal(g.held("work"), []int64{b.Tasks[1]}) && h.verified(b.Tasks[0]) })
 
-		// Green checks, which nothing acts on before the batch is complete.
+		// A look shows green checks, which nothing acts on before the batch is complete.
 		h.runner.forge.set(func(o *engine.Observation) { o.Checks = engine.ChecksPassed })
+
+		looks := len(h.runner.callsOf("observe"))
+		h.clock.Advance(time.Hour)
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsOf("observe")) > looks })
+		s.passes(t, 2)
 
 		require.NoError(t, h.loop.FinishBatch(t.Context(), b.ID, h.readBatch(b.ID).Version))
 		s.Nudge()
@@ -3796,30 +3803,52 @@ func TestBatchActionsBeatAProgressEvent(t *testing.T) {
 	}
 }
 
-// listing is the store that has hook run once as the batches are listed,
-// after they are read.
+// listing is the store that has hook run once, just before a read of the
+// events of the task at once the batches have been listed.
 type listing struct {
 	engine.Store
 
-	hook func()
+	mu     sync.Mutex
+	at     int64
+	listed bool
+	hook   func()
 }
 
 func (s *listing) Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error) {
 	bs, err := s.Store.Batches(ctx, f)
-	callOnce(&s.hook)
+
+	s.mu.Lock()
+	s.listed = true
+	s.mu.Unlock()
 
 	return bs, err
 }
 
-// Skip or Finish here landing between the scheduler's read of the batch and
-// its read of the batch's tasks: the task it cancelled and took out is still
-// in the list the scheduler holds, which is no close, and nothing is settled.
+func (s *listing) EventsOmitting(ctx context.Context, taskID int64, types ...string) ([]store.Event, error) {
+	var hook func()
+
+	s.mu.Lock()
+	if s.listed && taskID == s.at {
+		hook, s.hook = s.hook, nil
+	}
+	s.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
+
+	return s.Store.EventsOmitting(ctx, taskID, types...)
+}
+
+// Skip or Finish here landing while the scheduler reads the batch's tasks,
+// after it read the batch: the task it cancelled and took out is still in the
+// list the scheduler holds, which is no close, and nothing is settled.
 func TestSettleIsNotFooledByAPersonsWrite(t *testing.T) {
 	for _, act := range batchActs[:2] {
 		t.Run(act.name, func(t *testing.T) {
 			h := newHarness(t)
 			b := h.stopFor(h.batchAt(3, 1), 1)
-			h.loop.Store = &listing{Store: h.spy, hook: func() { assert.NoError(t, act.do(h.loop, context.Background(), b)) }}
+			h.loop.Store = &listing{Store: h.spy, at: b.Tasks[1], hook: func() { assert.NoError(t, act.do(h.loop, context.Background(), b)) }}
 
 			s := h.schedule(nil)
 			s.passes(t, 1)
