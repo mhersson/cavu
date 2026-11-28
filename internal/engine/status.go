@@ -67,7 +67,12 @@ func Needs(s Snapshot) (string, time.Time) {
 
 	switch StatusOf(f) {
 	case StatusBlocked:
-		if f.OpenStop.Action != ClearNone && !f.retriesFault(s.Caps) {
+		// Decide retries no fault of a verified task of a batch once a later task
+		// is verified: that task's text covers its own.
+		b := s.Batch
+		retried := f.retriesFault(s.Caps) && (b == nil || !f.Verified || f.RunOpen || b.State.Watcher == b.Position-1)
+
+		if f.OpenStop.Action != ClearNone && !retried {
 			return f.OpenStop.Action, f.OpenStop.At
 		}
 	case StatusInReview:

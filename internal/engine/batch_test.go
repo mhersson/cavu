@@ -2873,6 +2873,71 @@ func lastOf(xs []string, x string) int {
 	return -1
 }
 
+// Needs you holds one item per way a batch waits for a person: a stopped
+// current task's, and for a complete batch whose pull request is ready one
+// review item, on its newest verified task. A verified task is never a take
+// or a review item of its own, also on a pull request that opened ready; a
+// failed write of the text left on one that a later task's text covers is an
+// item, since no rule retries it there.
+func TestBatchNeedsYou(t *testing.T) {
+	ready := func(head string) engine.Observation {
+		return engine.Observation{State: engine.PROpen, Head: head, Checks: engine.ChecksPassed}
+	}
+	needs := func(h *harness) map[int64]string {
+		rows, err := h.loop.List(h.t.Context(), engine.ListQuery{NeedsYou: true}, nil)
+		require.NoError(h.t, err)
+
+		out := map[int64]string{}
+		for _, r := range rows {
+			out[r.ID] = r.Needs
+		}
+
+		return out
+	}
+
+	t.Run("a stopped current task", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchAt(3, 2)
+
+		for i := range 2 {
+			h.sawPR(b.Tasks[i], ready(heads[i]))
+		}
+
+		h.addTo(b.Tasks[2], now, engine.Stopped, engine.StoppedPayload{Reason: engine.StopVerifyFailed, Explanation: "Verify failed.", Action: engine.ClearRetry})
+
+		assert.Equal(t, map[int64]string{b.Tasks[2]: engine.ClearRetry}, needs(h))
+
+		v := h.batchView(b.ID, nil)
+		assert.Equal(t, engine.ClearRetry, v.Needs)
+		assert.Equal(t, &b.Tasks[2], v.NeedsTask)
+	})
+
+	t.Run("a complete batch whose pull request is ready", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchAt(2, 2)
+
+		for i := range 2 {
+			h.sawPR(b.Tasks[i], ready(heads[i]))
+		}
+
+		assert.Equal(t, map[int64]string{b.Tasks[1]: engine.NeedsReview}, needs(h))
+
+		v := h.batchView(b.ID, nil)
+		assert.Equal(t, engine.NeedsReview, v.Needs)
+		assert.Equal(t, &b.Tasks[1], v.NeedsTask)
+	})
+
+	t.Run("a failed write of the text on an earlier task", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchAt(3, 2)
+		fault := engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry}
+		h.addTo(b.Tasks[0], now, engine.Stopped, fault)
+		h.addTo(b.Tasks[1], now, engine.Stopped, fault)
+
+		assert.Equal(t, map[int64]string{b.Tasks[0]: engine.ClearRetry}, needs(h), "the newest's is retried after its pause")
+	})
+}
+
 // endPR has a person merge or close the batch's pull request, and the
 // watcher's next look come due.
 func (h *harness) endPR(s *running, state string) {
