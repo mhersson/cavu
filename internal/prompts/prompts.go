@@ -120,11 +120,13 @@ type ReviewComment struct {
 type CommentsData struct{ Comments []ReviewComment }
 
 // ReplyData fills CAVU's comment after a follow-up run: the task, its
-// session's summary, and whether the run changed the code.
+// session's summary, whether the run changed the code, and the name of the
+// batch whose pull request it is, "" for a plain task.
 type ReplyData struct {
 	TaskID  int64
 	Summary string
 	Changed bool
+	Batch   string
 }
 
 var (
