@@ -3,37 +3,56 @@
   font-weight: 500;
 }
 
-.st::before {
+.st::before,
+.marks i {
   content: '';
   display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  margin-right: 7px;
   background: var(--s, var(--grey0));
 }
 
-.st.running {
+.st::before {
+  margin-right: 7px;
+}
+
+/* A batch has up to 50 tasks, more than a phone's row holds in one line. */
+.marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+}
+
+:is(.st, .marks i).running {
   --s: var(--purple);
 }
 
-.st.queued {
+:is(.st, .marks i).queued {
   --s: var(--yellow);
 }
 
-.st.blocked {
+:is(.st, .marks i).blocked {
   --s: var(--red);
 }
 
-.st.in_review {
+:is(.st, .marks i).in_review {
   --s: var(--blue);
 }
 
-.st.done {
+:is(.st, .marks i):is(.done, .verified) {
   --s: var(--green);
 }
 
-.st.draft,
-.st.cancelled {
+:is(.st, .marks i):is(.draft, .cancelled) {
   --s: var(--grey0);
+}
+
+/* A task whose turn in its batch has not come: the draft's square, hollow. */
+.st.waiting::before,
+.marks i.waiting {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--grey0);
 }

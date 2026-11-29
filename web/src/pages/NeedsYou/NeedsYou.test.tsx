@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
-import type { Row, Task } from '../../api/types.ts'
+import type { BatchRow, Row, Task } from '../../api/types.ts'
 import { FakeEventSource, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 
 afterEach(() => {
@@ -24,6 +24,9 @@ function row(id: number, more: Partial<Row> = {}): Row {
     waiting_until: null,
     pull_request_ready: false,
     created_at: '2030-01-02T03:00:00Z',
+    batch: null,
+    excerpt: '',
+    image_count: 0,
     ...more,
   }
 }
@@ -74,15 +77,17 @@ function task(r: Row): Task {
     usage: [],
     budget: { turns: 0, max_turns: 0, minutes: 0, max_minutes: 0 },
     images: [],
+    batch: r.batch,
   }
 }
 
 const isNeeding = (c: Call) => c.path === '/api/tasks?needs_you=true'
-const isWorking = (c: Call) => c.path === '/api/tasks?status=queued,running,blocked,in_review'
+const isWorking = (c: Call) => c.path === '/api/tasks?status=queued,running,blocked,in_review&batch=none'
+const isBatches = (c: Call) => c.path === '/api/batches?status=queued,running,blocked,in_review'
 const reads = (calls: Call[], id: number) => calls.filter((c) => c.method === 'GET' && c.path === `/api/tasks/${id}`)
 const taskReads = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && /^\/api\/tasks\/\d+$/.test(c.path))
 
-type World = { needing: Row[]; working: Row[] }
+type World = { needing: Row[]; working: Row[]; batches?: BatchRow[] }
 
 // The server answers from world, which a test changes between reads; more answers first.
 function serve(world: World, more: (c: Call) => Response | undefined = () => undefined) {
@@ -91,6 +96,7 @@ function serve(world: World, more: (c: Call) => Response | undefined = () => und
     if (answer) return answer
     if (isNeeding(c)) return json({ tasks: world.needing })
     if (isWorking(c)) return json({ tasks: world.working })
+    if (isBatches(c)) return json({ batches: world.batches ?? [] })
     const id = Number(c.path.match(/^\/api\/tasks\/(\d+)$/)?.[1])
     const r = world.needing.find((x) => x.id === id)
     if (c.method === 'GET' && r) return json(task(r))
@@ -368,4 +374,86 @@ test('New task opens the dialog', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'New task' }))
   expect(screen.getByRole('dialog')).toBeInTheDocument()
+})
+
+// Task 1 as the fourth of ten tasks of batch 3.
+const place = { id: 3, name: 'Image attachments', position: 4, size: 10 }
+const batchRow = (id: number, more: Partial<BatchRow> = {}): BatchRow => ({
+  id, project: 'web', name: `Batch ${id}`, status: 'running', version: 1, size: 4, verified: 2, marks: ['verified', 'verified', 'running', 'waiting'],
+  needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', task_ids: [11, 12, 13, 14], waiting: '',
+  pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', started_at: '2030-01-02T03:10:00Z', ...more,
+})
+// The watcher of batch 4, complete, whose pull request is ready: the batch's one item.
+const whole = () => ({ ...ready(72, '2030-01-02T07:00:00Z'), batch: { id: 4, name: 'Usage limits', position: 3, size: 3 } })
+const links = (el: HTMLElement) => within(el).getAllByRole('link').map((a) => a.getAttribute('href'))
+
+test.each([false, true])("an item of a task in a batch carries the batch's name and place, and a link to the batch's page beside the task's (phone: %s)", async (phone) => {
+  vi.useFakeTimers()
+  narrow(phone)
+  const member = row(1, { needs: 'retry', stop_reason: 'verify_failed', batch: place })
+  const pr = { number: 84, url: 'https://example.test/pull/84', branch: 'b', head: '', state: 'open' as const, checks: '' as const, failed_checks: [], ready: false }
+  serve({ needing: [member], working: [] }, (c) => (c.path === '/api/tasks/1' ? json({ ...task(member), pull_request: pr }) : undefined))
+  await show()
+  if (!phone) {
+    const item = listed()[0]
+    expect(item).toHaveTextContent('Image attachments')
+    expect(item).toHaveTextContent(/4\D+10/)
+    // Its batch's page says what the batch's pull request holds and whether it is still a draft; the task's view cannot.
+    expect(within(document.querySelector<HTMLElement>('.detail')!).queryByRole('heading', { name: 'Pull request' })).toBeNull()
+  }
+  const box = document.querySelector<HTMLElement>(phone ? 'article' : '.detail')!
+  expect(links(box)).toEqual(expect.arrayContaining(['/tasks/1', '/batches/3']))
+  expect(within(box).getByRole('link', { name: /Image attachments/ })).toHaveTextContent(/4\D+10/)
+  expect(within(box).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+})
+
+test.each([false, true])("a complete batch whose pull request is ready is one item, shown as the batch's (phone: %s)", async (phone) => {
+  vi.useFakeTimers()
+  narrow(phone)
+  // The watcher's own change, a part of the batch's, which its item does not show.
+  const change = { head_commit: 'abc', files_changed: 2, diff_stat: [' a.go | 1 +', ' 1 file changed'], flagged: { workflows: ['.github/workflows/ci.yaml'], instructions: [], large: [] } }
+  serve({ needing: [whole(), stopped(2, '2030-01-02T05:00:00Z')], working: [] }, (c) => (c.path === '/api/tasks/72' ? json({ ...task(whole()), change }) : undefined))
+  await show()
+  if (!phone) {
+    const items = screen.getAllByRole('button', { name: /^Usage limits/ })
+    expect(items).toHaveLength(1)
+    expect(items[0]).toHaveAttribute('aria-current', 'true')
+  }
+  const box = document.querySelector<HTMLElement>(phone ? 'article' : '.detail')!
+  expect(within(box).getByRole('link', { name: 'Usage limits' })).toHaveAttribute('href', '/batches/4')
+  expect(within(box).getByRole('link', { name: 'Open pull request' })).toHaveAttribute('href', 'https://example.test/pull/72')
+  expect(links(box)).not.toContain('/tasks/72')
+  expect(within(box).queryByRole('heading', { name: 'Change' })).toBeNull()
+  expect(box.querySelector('.stat, .flag')).toBeNull()
+})
+
+test.each([false, true])('a plain item shows nothing of a batch (phone: %s)', async (phone) => {
+  vi.useFakeTimers()
+  narrow(phone)
+  serve({ needing: [row(1), stopped(2, '2030-01-02T05:00:00Z'), ready(3, '2030-01-02T06:00:00Z')], working: [] })
+  await show()
+  if (!phone) for (const id of [1, 2, 3]) {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Task ${id}`) }))
+    await settle()
+    expect(document.querySelector('a[href^="/batches/"]')).toBeNull()
+  }
+  expect(document.querySelector('a[href^="/batches/"]')).toBeNull()
+})
+
+test('what works without you leaves the tasks of batches out and lists each batch as one line', async () => {
+  vi.useFakeTimers()
+  const working = [row(5, { status: 'running', needs: '', needs_you: false, needs_you_since: null, stop_reason: '' })]
+  const batches = [batchRow(8), batchRow(9, { status: 'blocked', needs_you: true, needs: 'retry', needs_you_since: '2030-01-02T05:00:00Z', needs_task: 13, needs_position: 3 })]
+  const calls = serve({ needing: [], working, batches })
+  await show()
+  expect(calls.filter(isWorking)).toHaveLength(1)
+  expect(calls.filter(isBatches)).toHaveLength(1)
+  const rows = screen.getAllByRole('row')
+  expect(rows.map((r) => within(r).getByRole('link').getAttribute('href'))).toEqual(['/batches/8', '/tasks/5'])
+  expect(rows[0]).toHaveTextContent(/2\D+4/)
+  cleanup()
+
+  serve({ needing: [row(1)], working, batches })
+  await show()
+  expect(links(document.querySelector<HTMLElement>('.plist')!)).toEqual(['/batches/8', '/tasks/5'])
 })

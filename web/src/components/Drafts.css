@@ -1,0 +1,136 @@
+.drafts {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.drafts input[type=search] {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--bg3);
+  border-radius: 6px;
+  background: var(--bg0);
+  color: var(--fg);
+}
+
+.drafts input[type=search]::placeholder {
+  color: var(--grey0);
+}
+
+.pick-list {
+  border-top: 1px solid var(--bg2);
+}
+
+.pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--bg2);
+  cursor: pointer;
+}
+
+.pick:hover {
+  background: var(--bg1);
+}
+
+.pick input {
+  margin: 0;
+  accent-color: var(--aqua);
+}
+
+.pick .pk-t {
+  display: block;
+  font-weight: 550;
+}
+
+.pick .pk-t .mono {
+  margin-right: 6px;
+  color: var(--grey1);
+}
+
+.pick .pk-d {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--grey2);
+  font-size: 12.5px;
+}
+
+.pick .pk-d > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.img-count {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--bg3);
+  border-radius: 4px;
+  color: var(--grey2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.img-count .ic {
+  width: 12px;
+  height: 12px;
+}
+
+.pick-none {
+  margin: 0;
+  padding: 10px 2px;
+  color: var(--grey1);
+  font-size: 13px;
+}
+
+.no-drafts {
+  margin: 0 0 14px;
+  padding: 18px 18px 16px;
+  border: 1px dashed var(--bg4);
+  border-radius: 8px;
+  color: var(--grey2);
+}
+
+.no-drafts b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.no-drafts .btn {
+  margin-top: 12px;
+}
+
+/* In a dialog the list of drafts scrolls and the buttons under it stay in view. */
+.dialog.pick-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 100%);
+  max-height: calc(100dvh - 108px);
+}
+
+.pick-dialog > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pick-dialog .drafts {
+  flex: 0 1 auto;
+  min-height: 180px;
+}
+
+.pick-dialog .pick-list {
+  min-height: 0;
+  overflow-y: auto;
+}

@@ -122,7 +122,11 @@ export type Task = {
   usage: Usage[]
   budget: Budget
   images: Image[]
+  batch: BatchPlace | null
 }
+
+// A task's place in its batch.
+export type BatchPlace = { id: number; name: string; position: number; size: number }
 
 // An item of GET /api/tasks: some of the task's fields.
 export type Row = {
@@ -138,6 +142,50 @@ export type Row = {
   waiting_until: string | null
   pull_request_ready: boolean
   created_at: string
+  batch: BatchPlace | null
+  // The body's first non-empty line, at most 160 characters.
+  excerpt: string
+  image_count: number
+}
+
+// One per task of a batch, in order. 'waiting' is a draft whose turn has not come in a started batch.
+export type BatchMark = 'verified' | 'waiting' | Status
+
+// An item of GET /api/batches.
+export type BatchRow = {
+  id: number
+  project: string
+  name: string
+  status: Status
+  version: number
+  size: number
+  verified: number
+  marks: BatchMark[]
+  needs_you: boolean
+  needs: Needs
+  needs_you_since: string | null
+  // The task the item is on, its place in the batch from 1, and the reason of its open stop.
+  needs_task: number | null
+  needs_position: number | null
+  stop_reason: StopReason | ''
+  // The batch's tasks in order.
+  task_ids: number[]
+  waiting: string
+  pull_request_ready: boolean
+  created_at: string
+  started_at: string | null
+}
+
+// GET /api/batches/{id}: the pull request is the batch's.
+export type Batch = BatchRow & {
+  tasks: (Row & { mark: BatchMark; duration_ms: number })[]
+  complete: boolean
+  pull_request: PullRequest | null
+  branch: string
+  can: { edit: boolean; rename: boolean; start: boolean; skip: boolean; finish: boolean; cancel: boolean; delete: boolean }
+  duration_ms: number
+  cost_estimate_usd: number
+  cost_missing_sessions: number
 }
 
 export type TaskEvent = {

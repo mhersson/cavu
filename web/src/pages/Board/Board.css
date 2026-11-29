@@ -159,6 +159,62 @@
 .row-notes { grid-area: notes; display: grid; gap: 2px; margin-top: 3px }
 .board-row .ic { align-self: flex-start; width: 13px; height: 13px; margin-top: 2px }
 .board-row > .ic { grid-area: arrow; align-self: center; margin: 0; color: var(--grey1); transform: rotate(-90deg) }
+/* A batch: one row whose opener covers it, and its tasks below it when opened. */
+.batch-row { position: relative }
+.batch-row .row-id .ic { margin: 0; color: var(--grey1) }
+/* The name leads to the batch's page, so it sits above the opener that covers the row. */
+.batch-row a.row-title { position: relative; z-index: 1; justify-self: start; color: var(--fg) }
+.batch-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12.5px; color: var(--grey2) }
+
+/* The group heads draw a status as an icon; a batch's marks keep their squares, its own status in lower case. */
+.board-group :is(.batch-progress, .batch-tasks) .st { display: inline; font-weight: 500 }
+.board-group :is(.batch-progress, .batch-tasks) .st::before { display: inline-block }
+.batch-tasks .st > span { display: inline-block }
+
+.batch-toggle {
+  grid-area: arrow;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin: -9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--grey1);
+}
+
+.batch-toggle::after { content: ''; position: absolute; inset: 0 }
+.batch-toggle .ic { width: 13px; height: 13px; margin: 0; align-self: center }
+.batch-toggle[aria-expanded=false] .ic { transform: rotate(-90deg) }
+
+.batch-tasks {
+  margin: -6px 0 0;
+  padding: 0 13px 10px calc(13px + 4ch + 14px);
+  list-style: none;
+}
+
+.batch-tasks a {
+  display: grid;
+  grid-template: "pos mark title fact" auto / 2.5ch 84px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: var(--fg);
+  font-size: 13.5px;
+}
+
+.batch-tasks a:hover { background: var(--bg0); text-decoration: none }
+.batch-tasks a[aria-current] { background: var(--bg1) }
+.batch-tasks .pos { grid-area: pos; text-align: right; color: var(--grey1); font: 12px var(--font-mono) }
+.batch-tasks .st { grid-area: mark; font-size: 12.5px }
+.batch-tasks .title { grid-area: title; min-width: 0; overflow-wrap: anywhere }
+.batch-tasks .fact { grid-area: fact; max-width: 28ch; color: var(--grey2); font-size: 12.5px; text-align: right }
+.batch-tasks .fact.act { color: var(--wait-yellow) }
+.batch-error { padding: 4px 8px; color: var(--grey2); font-size: 13px }
+.batch-tasks + .board-row { border-top: 1px solid var(--bg2) }
 .board-empty { display: grid; justify-items: center; gap: 12px; padding: 40px 12px; border-block: 1px solid var(--bg2) }
 .board-limit { margin: 0 0 10px; color: var(--grey2); font-size: 13px }
 
@@ -209,4 +265,13 @@
   }
   .row-title { font-size: 14px; margin-bottom: 3px }
   .row-notes { margin-top: 3px }
+  .batch-tasks { padding: 0 9px 10px }
+
+  .batch-tasks a {
+    grid-template: "pos title title" auto "pos mark fact" auto / 2.5ch auto minmax(0, 1fr);
+    row-gap: 1px;
+    padding: 6px 4px;
+  }
+
+  .batch-tasks .fact { max-width: none; text-align: left }
 }

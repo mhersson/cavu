@@ -119,6 +119,65 @@
   min-width: 0;
 }
 
+.strip .l1 .place {
+  color: var(--grey1);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* A task of a batch shown away from its page: its place, which links to the batch. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--bg3);
+  border-radius: 4px;
+  color: var(--grey2);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+a.chip:hover {
+  border-color: var(--aqua);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.chip .ic {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+}
+
+.chip b {
+  font: 500 11px/19px var(--font-mono);
+  color: var(--grey1);
+  letter-spacing: 0;
+}
+
+.needs .in-batch {
+  display: flex;
+  margin-top: 4px;
+}
+
+.needs.flat .in-batch {
+  margin: -12px 0 16px;
+}
+
+.strip .batch-acts {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.strip .wait {
+  margin: 8px 0 0;
+  color: var(--grey2);
+  font-size: 13px;
+}
+
 .strip .l2 {
   display: flex;
   gap: 12px;

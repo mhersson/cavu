@@ -218,6 +218,7 @@ const draft: Task = {
   usage: [],
   budget: { turns: 0, max_turns: 100, minutes: 0, max_minutes: 60 },
   images: [{ id: 1, name: 'b.png', type: 'image/png', size: 4 }],
+  batch: null,
 }
 
 test('on a desktop the form holds chosen, dropped and pasted images as thumbnails of the files, and an × removes one at once', async () => {

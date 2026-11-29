@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { api } from '../../api/client.ts'
+import { api, listBatches } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
-import type { Needs, Row, Task } from '../../api/types.ts'
+import type { BatchRow, Needs, Row, Status, Task } from '../../api/types.ts'
+import { ListIcon } from '../../components/icons.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
@@ -11,7 +12,10 @@ import { ago, clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
 import './NeedsYou.css'
 
-type Lists = { needing: Row[]; working: Row[] }
+// The tasks of batches work as their batches: a batch is one line of its own.
+type Lists = { needing: Row[]; working: Row[]; batches: BatchRow[] }
+
+const open: Status[] = ['queued', 'running', 'blocked', 'in_review']
 
 const kinds: Record<Needs, string> = {
   '': '',
@@ -25,7 +29,12 @@ const kinds: Record<Needs, string> = {
 const since = (r: Row) => r.needs_you_since!
 const kind = (r: Row) =>
   kinds[r.needs] + (r.needs === 'retry' ? ', ' + r.stop_reason.replace(/_/g, ' ') : '') + ', ' + ago(since(r))
-const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one}` : `${n} tasks ${many}`)
+// "2 tasks wait", "1 batch waits" or "2 tasks and 1 batch wait".
+const some = (t: number, b: number, one: string, many: string) =>
+  [(t || !b) && (t === 1 ? '1 task' : `${t} tasks`), b && (b === 1 ? '1 batch' : `${b} batches`)].filter(Boolean).join(' and ') +
+  ' ' + (t + b === 1 ? one : many)
+// The review of a complete batch is on its newest verified task and is the batch's one item.
+const whole = (r: Row) => r.batch !== null && r.needs === 'review'
 
 export default function NeedsYou() {
   const narrow = useNarrow()
@@ -38,6 +47,7 @@ export default function NeedsYou() {
 
   const needing = lists?.needing ?? []
   const working = lists?.working ?? []
+  const batches = lists?.batches ?? []
   const listed = needing.map((r) => r.id)
   const boxes = held && !listed.includes(held) ? [held, ...listed] : listed
   const shown = narrow ? boxes : chosen ? [chosen] : []
@@ -52,11 +62,12 @@ export default function NeedsYou() {
   const readLists = () => {
     Promise.all([
       api<{ tasks: Row[] }>('GET', '/tasks?needs_you=true'),
-      api<{ tasks: Row[] }>('GET', '/tasks?status=queued,running,blocked,in_review'),
+      api<{ tasks: Row[] }>('GET', `/tasks?status=${open.join(',')}&batch=none`),
+      listBatches(open),
     ])
-      .then(([n, w]) => {
+      .then(([n, w, b]) => {
         const rows = n.tasks.toSorted((a, b) => Date.parse(since(b)) - Date.parse(since(a)))
-        setLists({ needing: rows, working: w.tasks.filter((r) => !r.needs_you) })
+        setLists({ needing: rows, working: w.tasks.filter((r) => !r.needs_you), batches: b.filter((x) => !x.needs_you) })
         // The choice holds while its task is listed, so a task that comes in does not take it away.
         setChosen((c) => ((held > 0 && c === held) || rows.some((r) => r.id === c) ? c : (rows[0]?.id ?? 0)))
       })
@@ -89,9 +100,11 @@ export default function NeedsYou() {
   }, [])
 
   const n = needing.length
+  const wholes = needing.filter(whole).length
   const empty = lists !== null && n === 0 && !held
-  const sub = n ? tasks(n, 'waits', 'wait') + ' for you' + (narrow ? '.' : ', the most recent first.') : '\u00a0'
-  const nobody = tasks(working.length, 'is', 'are') + ' working without you.'
+  const sub = n ? some(n - wholes, wholes, 'waits', 'wait') + ' for you' + (narrow ? '.' : ', the most recent first.') : '\u00a0'
+  const nobody = some(working.length, batches.length, 'is', 'are') + ' working without you.'
+  const others = working.length + batches.length
 
   if (narrow) {
     return (
@@ -129,12 +142,30 @@ export default function NeedsYou() {
             {nobody} This page fills when a task needs you to answer it, retry it, review its pull request or take
             its change.
           </div>
-          {working.length > 0 && (
+          {others > 0 && (
             <>
               <h2 className="sec">Working without you</h2>
-              <p className="sub">{tasks(working.length, 'that needs', 'that need')} nothing from you now.</p>
+              <p className="sub">{some(working.length, batches.length, 'that needs', 'that need')} nothing from you now.</p>
               <table className="rows">
                 <tbody>
+                  {batches.map((b) => (
+                    <tr key={'b' + b.id}>
+                      <td className="id">
+                        <ListIcon />
+                      </td>
+                      <td className="proj">{b.project}</td>
+                      <td>
+                        <Link to={`/batches/${b.id}`}>{b.name}</Link>
+                      </td>
+                      <td>
+                        <StatusMark status={b.status} />
+                      </td>
+                      <td className="wait">
+                        {b.verified} of {b.size} verified
+                      </td>
+                      <td className="until" />
+                    </tr>
+                  ))}
                   {working.map((r) => (
                     <tr key={r.id}>
                       <td className="id">{r.id}</td>
@@ -170,12 +201,36 @@ export default function NeedsYou() {
               >
                 <i className="mk" />
                 <span>
-                  <span className="t1">{r.title}</span>
+                  <span className="t1">{r.batch && whole(r) ? r.batch.name : r.title}</span>
                   <span className="t2">{kind(r)}</span>
+                  {r.batch && (
+                    <span className="t3">
+                      <span className="chip">
+                        <ListIcon />
+                        {whole(r) ? `Batch of ${r.batch.size} ${r.batch.size === 1 ? 'task' : 'tasks'}` : r.batch.name}
+                        {!whole(r) && (
+                          <b>
+                            {r.batch.position}/{r.batch.size}
+                          </b>
+                        )}
+                      </span>
+                    </span>
+                  )}
                 </span>
               </button>
             ))}
-            {working.length > 0 && <h3>Working without you</h3>}
+            {others > 0 && <h3>Working without you</h3>}
+            {batches.map((b) => (
+              <Link key={'b' + b.id} className="pitem" to={`/batches/${b.id}`}>
+                <ListIcon />
+                <span>
+                  <span className="t1">{b.name}</span>
+                  <span className="t2">
+                    <StatusMark status={b.status} /> {b.verified} of {b.size} verified
+                  </span>
+                </span>
+              </Link>
+            ))}
             {working.map((r) => (
               <Link key={r.id} className="pitem" to={`/tasks/${r.id}`}>
                 <span />
