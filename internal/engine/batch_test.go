@@ -2090,7 +2090,7 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.verified(b.Tasks...) })
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 }, "the newest writes the complete text")
 	h.eventually(func() bool {
 		return !engine.Reduce(h.recorded(b.Tasks[0])).Home && !engine.Reduce(h.recorded(b.Tasks[1])).Home
 	}, "the homes of the tasks before the newest go")
@@ -2099,8 +2099,8 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 
 	var order []int64
 
-	// The calls of the tasks' runs: a text's write and a watch's look are made
-	// with no run open and may come after the next task's run.
+	// The calls of the tasks' runs. A text's write and a watch's look are made with
+	// no run open, and a home's release names an old run: each may come after the next task's run.
 	for _, c := range h.runner.calls {
 		if c.runID != 0 && c.method != "release" && (len(order) == 0 || order[len(order)-1] != c.task) {
 			order = append(order, c.task)
