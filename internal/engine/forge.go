@@ -286,7 +286,12 @@ func (p *pass) reply(ctx context.Context, v view, a Action) error {
 	o := openRun{task: v.Task, row: v.run, cfg: cfg}
 
 	// Decide replies only after an ended session; in a fix run its Changed says the head moved.
-	body, err := prompts.Render(prompts.Reply, prompts.ReplyData{TaskID: v.Task.ID, Summary: f.Session.Summary, Changed: f.Session.Changed})
+	d := prompts.ReplyData{TaskID: v.Task.ID, Summary: f.Session.Summary, Changed: f.Session.Changed}
+	if v.Batch != nil {
+		d.Batch = v.Batch.Name
+	}
+
+	body, err := prompts.Render(prompts.Reply, d)
 	if err != nil {
 		return fmt.Errorf("task %d: reply: %w", p.taskID, err)
 	}

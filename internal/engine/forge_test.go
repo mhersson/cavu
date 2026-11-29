@@ -1260,6 +1260,33 @@ func TestAFollowUpRunAnswersOnThePullRequest(t *testing.T) {
 		assert.Empty(t, h.runner.callsOf("reply"))
 		assert.Empty(t, h.eventsOf(engine.ReplyStarted))
 	})
+
+	t.Run("on a batch's pull request it names the batch and the task whose session worked", func(t *testing.T) {
+		h := newHarness(t)
+		b := h.batchUnderWay(2)
+		h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
+
+		const moved = "Renamed the handler as asked."
+
+		h.runner.works[2].res.Summary = moved
+
+		s := h.schedule(nil)
+		h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[1])) == 1 })
+
+		h.runner.forge.set(func(o *engine.Observation) { o.Comments = askedAt("bbb222", "c1").Comments })
+		h.clock.Advance(2 * time.Minute)
+		s.Nudge()
+		h.eventually(func() bool { return len(h.runner.callsOf("reply")) == 1 })
+
+		reply := h.lastCall("reply")
+		assert.Equal(t, b.Tasks[1], reply.task, "the watcher's run")
+		assert.Contains(t, reply.body, b.Name)
+
+		want, err := prompts.Render(prompts.Reply, prompts.ReplyData{TaskID: b.Tasks[1], Summary: moved, Changed: true, Batch: b.Name})
+		require.NoError(t, err)
+		assert.Equal(t, want, reply.body)
+		assert.Empty(t, s.errs())
+	})
 }
 
 // A failure is acted on once, by the head it failed on.

@@ -104,6 +104,7 @@ func TestEveryPromptRenders(t *testing.T) {
 		},
 		{name: prompts.Reply, data: prompts.ReplyData{TaskID: 5151, Summary: "summary-52", Changed: true}, values: []string{"5151", "summary-52"}},
 		{name: prompts.Reply, data: prompts.ReplyData{TaskID: 5353, Summary: "summary-54"}, values: []string{"5353", "summary-54"}},
+		{name: prompts.Reply, data: prompts.ReplyData{TaskID: 6464, Summary: "summary-65", Batch: "name-66"}, values: []string{"6464", "summary-65", "name-66"}},
 	}
 
 	for _, tt := range tests {
