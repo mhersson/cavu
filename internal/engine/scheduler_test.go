@@ -19,8 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// wait bounds how long a test waits for the scheduler to reach a state.
-const wait = 10 * time.Second
+// wait bounds how long a test waits for the scheduler to reach a state. It is
+// generous: under the race detector a batch of ten tasks needs nine seconds of it on one processor.
+const wait = 60 * time.Second
 
 // gates holds the runner's calls of the held methods until the test lets each
 // go, or its context ends.
