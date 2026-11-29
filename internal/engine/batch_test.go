@@ -2603,6 +2603,22 @@ func (h *harness) lastText(ids []int64) engine.DescribedPayload {
 	return p
 }
 
+// textSettled reports whether the text recorded last on the tasks covers want
+// with no write of an older task's in flight: each task before the last has
+// let its home go, which comes after any write of its own. A look taken while
+// a late write made the text due is put off, so a test that needs the
+// watcher's next look waits for this first. It may run outside the test's goroutine.
+func (h *harness) textSettled(ids []int64, want engine.DescribedPayload) bool {
+	for _, id := range ids[:len(ids)-1] {
+		es, err := h.store.Events(context.Background(), id, 0, 0)
+		if err != nil || engine.Reduce(es).Home {
+			return false
+		}
+	}
+
+	return h.lastText(ids) == want
+}
+
 // A write that fails stops the newest verified task, and holds nothing else
 // back: the current task starts, runs and publishes while that stop is open.
 // A retry writes the text; a retry of a task that is no longer the newest
@@ -3061,7 +3077,14 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 
 	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[3]))
 	s.Nudge()
-	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.runner.callsOf("ready")) == 1 })
+	h.eventually(func() bool {
+		return h.verified(b.Tasks...) && h.textSettled(b.Tasks, engine.DescribedPayload{Tasks: 10, Complete: true})
+	})
+
+	// Past the tenth's next look, which an older task's late write may have put off.
+	h.clock.Advance(2 * time.Minute)
+	s.Nudge()
+	h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
 	s.passes(t, 3)
 
 	pubs = h.runner.callsOf("publish")
@@ -3245,7 +3268,9 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 })
+	h.eventually(func() bool {
+		return h.verified(b.Tasks...) && h.textSettled(b.Tasks, engine.DescribedPayload{Tasks: 3, Complete: true})
+	})
 
 	// A failed write of the text left on the first, which the later texts cover.
 	h.addTo(b.Tasks[0], now, engine.Stopped, engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry})
@@ -3336,7 +3361,9 @@ func TestSettleFinishesAfterARestart(t *testing.T) {
 	h.runner.verifies = []step[engine.VerifyResult]{{res: verifyOK}, {res: verifyOK}, {res: verifyOK}, {res: engine.VerifyResult{Result: engine.ResultFailed}}}
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.statusOf(b.Tasks[3]) == engine.StatusBlocked })
+	h.eventually(func() bool {
+		return h.statusOf(b.Tasks[3]) == engine.StatusBlocked && h.textSettled(b.Tasks[:3], engine.DescribedPayload{Tasks: 3})
+	})
 
 	var cut atomic.Bool
 
