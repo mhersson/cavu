@@ -2898,10 +2898,12 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 
 	assert.Equal(t, []engine.DescribedPayload{{Tasks: 10, Complete: true}}, h.described(b.Tasks[9]), "its text complete")
 
+	// The tenth's own calls: an older task's text write may land after them.
+	tenth := h.runner.callsFor(b.Tasks[9])
+	assert.Less(t, lastOf(tenth, "describe"), slices.Index(tenth, "ready"), "the complete text before the ready-marking")
+
 	order := h.runner.trace()
-	ready := slices.Index(order, "ready")
-	assert.Less(t, lastOf(order, "describe"), ready, "the text before the ready-marking")
-	assert.Less(t, lastOf(order, "publish"), ready, "ready after the tenth's push")
+	assert.Less(t, lastOf(order, "publish"), slices.Index(order, "ready"), "ready after the tenth's push")
 	assert.False(t, h.runner.forge.seen().Draft)
 
 	for i, id := range b.Tasks {
