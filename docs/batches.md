@@ -42,7 +42,7 @@ A task that stops holds the batch at that task, and the tasks behind it have not
 - **Finish here** (`{"action": "finish", "version": 4}`), once a task is verified, at a stop or while a task runs: the current task is cancelled and taken out, every task behind it is a plain draft again, and the batch is complete with the tasks it verified.
 - **Cancel the batch** (`{"action": "cancel", "version": 4}`): every task that started is cancelled, the tasks that never did are plain drafts again, and the pull request stays open while CAVU no longer watches it.
 
-When the batch's page shows no stopped task's box, as while a task runs, **Finish here** and **Cancel batch** are in its head. Skip, finish and cancel are each one change, made whole or not at all. A task of a started batch cannot be cancelled on its own: its cancel is refused with what to do instead, which is to take a task whose turn has not come out of the batch first, and to end a task that started with the batch's actions above. Its page has no **Cancel task**, and while it has started and is not verified, says which of those actions its batch's page offers.
+When the batch's page shows no stopped task's box, as while a task runs, **Finish here** and **Cancel batch** are in its head, on a phone at its foot. Skip, finish and cancel are each one change, made whole or not at all. A task of a started batch cannot be cancelled on its own: its cancel is refused with what to do instead, which is to take a task whose turn has not come out of the batch first, and to end a task that started with the batch's actions above. Its page has no **Cancel task**, and while it has started and is not verified, says which of those actions its batch's page offers.
 
 ## Changing a running batch
 
