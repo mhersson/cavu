@@ -88,7 +88,7 @@ Packages a setup command installs with `pip` are shared by the project's tasks a
 
 ## Replaying tasks
 
-A replay re-runs tasks that have already run, under a configuration you name, and shows each beside the same task in the previous replay. Mark the tasks to replay (each needs a base commit, which a run gives it), then replay them:
+A replay re-runs tasks that have already run, under a configuration you name, and shows each beside the same task in the previous replay. Mark the tasks to replay (each needs a base commit, which a run gives it; a task of a [batch](batches.md) is not marked, since it runs from its batch's commits), then replay them:
 
 ```
 cavu task mark ID

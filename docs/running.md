@@ -1,6 +1,6 @@
 # Running the server
 
-`cavu serve` drives every started task, as `task run` drives one, watches each task's pull request until the task is done or cancelled ([The pull request](tasks.md#the-pull-request)), and serves the web app and the HTTP API of [api.md](api.md) on the `listen_address` setting (default `127.0.0.1:7117`): open `http://127.0.0.1:7117/` in a browser. Set the user first, with the password in a file, then start it:
+`cavu serve` drives every started task, as `task run` drives one, starts each task of a started [batch](batches.md) in its turn, watches each task's pull request until the task is done or cancelled ([The pull request](tasks.md#the-pull-request)), and serves the web app and the HTTP API of [api.md](api.md) on the `listen_address` setting (default `127.0.0.1:7117`): open `http://127.0.0.1:7117/` in a browser. Set the user first, with the password in a file, then start it:
 
 ```
 cavu user set NAME < password.txt
