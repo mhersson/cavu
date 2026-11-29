@@ -3877,6 +3877,7 @@ func TestSettleIsNotFooledByAPersonsWrite(t *testing.T) {
 			s := h.schedule(nil)
 			s.passes(t, 1)
 			require.NoError(t, s.stop())
+			require.NotEmpty(t, h.recordedOf(b.Tasks[1], engine.HumanCancelled), "the person's action landed in the read")
 
 			for _, id := range b.Tasks {
 				for _, e := range h.recordedOf(id, engine.HumanCancelled) {
