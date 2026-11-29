@@ -201,6 +201,84 @@ func TestBatchState(t *testing.T) {
 	}
 }
 
+// The batch's text is the one recorded last, by its event, so an older task's
+// write that lands after a newer one makes the text due again on the newest
+// verified task; in the order of the writes the text is due as it always was.
+func TestBatchTextRecordedLast(t *testing.T) {
+	text := func(f engine.Facts, id int64, tasks int, complete bool) engine.Facts {
+		return withFacts(f, func(f *engine.Facts) {
+			f.Described, f.DescribedEventID = engine.DescribedPayload{Tasks: tasks, Complete: complete}, id
+		})
+	}
+	ready := func(f engine.Facts) engine.Facts {
+		return withFacts(f, func(f *engine.Facts) { f.PR.MarkedReady = true })
+	}
+	v1, v2, v3 := text(verifiedFacts("aaa111"), 5, 1, false), verifiedFacts("bbb222"), verifiedFacts("ccc333")
+
+	for _, tc := range []struct {
+		name  string
+		batch store.Batch
+		facts []engine.Facts
+		want  engine.DescribedPayload // what the batch's text covers
+		due   bool
+	}{
+		{
+			"under way, a text for each task in turn", batchOf(4, started),
+			[]engine.Facts{v1, text(v2, 9, 2, false), text(v3, 14, 3, false), queuedFacts},
+			engine.DescribedPayload{Tasks: 3},
+			false,
+		},
+		{
+			"under way, the newest task's text not yet written", batchOf(4, started),
+			[]engine.Facts{v1, text(v2, 9, 2, false), v3, queuedFacts},
+			engine.DescribedPayload{Tasks: 2},
+			true,
+		},
+		{
+			"under way, an older task's text recorded after the newest's", batchOf(4, started),
+			[]engine.Facts{v1, text(v2, 16, 2, false), text(v3, 14, 3, false), queuedFacts},
+			engine.DescribedPayload{Tasks: 2},
+			true,
+		},
+		{
+			"complete, its text saying so", batchOf(3, started),
+			[]engine.Facts{v1, text(v2, 9, 2, false), text(v3, 14, 3, true)},
+			engine.DescribedPayload{Tasks: 3, Complete: true},
+			false,
+		},
+		{
+			"complete, an older task's text recorded after the complete one", batchOf(3, started),
+			[]engine.Facts{v1, text(v2, 16, 2, false), text(v3, 14, 3, true)},
+			engine.DescribedPayload{Tasks: 2},
+			true,
+		},
+		{
+			"complete and marked ready, an older task's text recorded after", batchOf(3, started),
+			[]engine.Facts{v1, text(v2, 16, 2, false), ready(text(v3, 14, 3, true))},
+			engine.DescribedPayload{Tasks: 2},
+			true,
+		},
+		{
+			"complete and marked ready, its text rewritten after the older one", batchOf(3, started),
+			[]engine.Facts{v1, text(v2, 16, 2, false), ready(text(v3, 18, 3, true))},
+			engine.DescribedPayload{Tasks: 3, Complete: true},
+			false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := batchFact(tc.batch, tc.facts)
+			assert.Equal(t, tc.want, b.State.Described)
+
+			b.Position = b.State.Watcher + 1
+			a := engine.Decide(engine.Snapshot{
+				Task: store.Task{ID: tc.batch.Tasks[b.State.Watcher]}, Facts: tc.facts[b.State.Watcher], Batch: &b, Now: now,
+				Caps: engine.Caps{FaultRetries: 2}, Switches: engine.Switches{Publish: true},
+			})
+			assert.Equal(t, tc.due, a.Kind == engine.KindDescribe, "the newest verified task: %s", a.Why)
+		})
+	}
+}
+
 // The batch's heads are every head its tasks published or took back, so a
 // push by one is no takeover for another.
 func TestBatchHeads(t *testing.T) {
@@ -2090,10 +2168,14 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 }, "the newest writes the complete text")
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) > 0 }, "the newest writes the complete text")
 	h.eventually(func() bool {
 		return !engine.Reduce(h.recorded(b.Tasks[0])).Home && !engine.Reduce(h.recorded(b.Tasks[1])).Home
 	}, "the homes of the tasks before the newest go")
+
+	// The second task's home goes after any write of its own that lands late,
+	// which the newest then writes over.
+	h.eventually(func() bool { return h.lastText(b.Tasks) == engine.DescribedPayload{Tasks: 3, Complete: true} }, "the text recorded last is the complete one")
 	s.passes(t, 3)
 	require.NoError(t, s.stop())
 
@@ -2228,8 +2310,14 @@ func covers(t *testing.T, body string, n, size int) {
 }
 
 func TestDecideWritesTheBatchText(t *testing.T) {
+	var recorded int64 // each text is recorded after those made before it
+
 	text := func(f engine.Facts, tasks int, complete bool) engine.Facts {
-		return withFacts(f, func(f *engine.Facts) { f.Described = engine.DescribedPayload{Tasks: tasks, Complete: complete} })
+		recorded++
+
+		return withFacts(f, func(f *engine.Facts) {
+			f.Described, f.DescribedEventID = engine.DescribedPayload{Tasks: tasks, Complete: complete}, recorded
+		})
 	}
 	failed := func(f engine.Facts, faults int) engine.Facts {
 		return withFacts(f, func(f *engine.Facts) {
@@ -2428,6 +2516,107 @@ func TestBatchTextWrittenOnceMoreAtCompletion(t *testing.T) {
 		assert.NotEqual(t, writes[0].body, writes[1].body, "it says the batch is complete")
 		assert.Empty(t, s.errs())
 	})
+}
+
+// An older task's write of the text, decided before the next task was
+// verified, that lands after the complete text, or after the ready-marking
+// too, is written over: the newest verified task writes the complete text
+// once more, and that is the last text written.
+func TestLateTextWriteIsWrittenOver(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		checks  string
+		readies int
+	}{
+		{"after the complete text", engine.ChecksPending, 0},
+		{"after the ready-marking", engine.ChecksPassed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			b := h.batchUnderWay(3)
+			h.plantRuns("aaa111", "bbb222", "ccc333")
+			h.runner.forge.set(func(o *engine.Observation) { o.Checks = tc.checks })
+			g := h.gate("prepare", "describe")
+			older, newest := b.Tasks[1], b.Tasks[2]
+
+			s := h.schedule(nil)
+
+			for _, id := range b.Tasks[:2] {
+				h.eventually(func() bool { return slices.Equal(g.held("prepare"), []int64{id}) })
+				g.let(t, "prepare", id)
+			}
+
+			// The newest task starts while the older task's write is under way, at a pass
+			// that another task's drive would bring.
+			h.eventually(func() bool { return slices.Equal(g.held("describe"), []int64{older}) })
+			s.Nudge()
+			h.eventually(func() bool { return slices.Equal(g.held("prepare"), []int64{newest}) })
+			g.free("prepare")
+			h.eventually(func() bool { return slices.Equal(g.held("describe"), []int64{older, newest}) })
+			g.let(t, "describe", newest)
+			h.eventually(func() bool { return len(h.described(newest)) == 1 && len(h.runner.callsOf("ready")) == tc.readies })
+			s.passes(t, 2)
+
+			g.free("describe")
+			h.eventually(func() bool { return len(h.described(newest)) == 2 }, "the complete text written again")
+			s.passes(t, 3)
+
+			assert.Equal(t, []engine.DescribedPayload{{Tasks: 2}}, h.described(older), "the older write landed")
+			assert.Equal(t, []engine.DescribedPayload{{Tasks: 3, Complete: true}, {Tasks: 3, Complete: true}}, h.described(newest))
+			assert.Equal(t, engine.DescribedPayload{Tasks: 3, Complete: true}, h.lastText(b.Tasks), "the text recorded last")
+
+			// The rewrite is decided on the record of the older write's answer, so it is
+			// the last call made and the last answered.
+			writes := h.runner.callsOf("describe")
+			require.Len(t, writes, 3)
+			assert.Equal(t, newest, writes[2].task)
+			assert.Equal(t, writes[1].body, writes[2].body, "the complete text")
+			covers(t, writes[2].body, 3, 3)
+			assert.Len(t, h.runner.callsOf("ready"), tc.readies)
+			assert.Empty(t, s.errs())
+		})
+	}
+}
+
+// lastText is what the text recorded last on any of the tasks covers; it may
+// run outside the test's goroutine.
+func (h *harness) lastText(ids []int64) engine.DescribedPayload {
+	var last store.Event
+
+	for _, id := range ids {
+		es, err := h.store.Events(context.Background(), id, 0, 0)
+		if err != nil {
+			return engine.DescribedPayload{}
+		}
+
+		for _, e := range es {
+			if e.Type == engine.Described && e.ID > last.ID {
+				last = e
+			}
+		}
+	}
+
+	var p engine.DescribedPayload
+
+	_ = json.Unmarshal(last.Payload, &p)
+
+	return p
+}
+
+// textSettled reports whether the text recorded last on the tasks covers want
+// with no write of an older task's in flight: each task before the last has
+// let its home go, which comes after any write of its own. A look taken while
+// a late write made the text due is put off, so a test that needs the
+// watcher's next look waits for this first. It may run outside the test's goroutine.
+func (h *harness) textSettled(ids []int64, want engine.DescribedPayload) bool {
+	for _, id := range ids[:len(ids)-1] {
+		es, err := h.store.Events(context.Background(), id, 0, 0)
+		if err != nil || engine.Reduce(es).Home {
+			return false
+		}
+	}
+
+	return h.lastText(ids) == want
 }
 
 // A write that fails stops the newest verified task, and holds nothing else
@@ -2768,7 +2957,9 @@ func TestTakeoverJudgedOnTheBatchHeads(t *testing.T) {
 			f.PR.Seen, f.PR.Looked = &engine.Observation{State: engine.PROpen, Draft: true, Head: head, Checks: engine.ChecksPending}, true
 		})
 	}
-	last := withFacts(verifiedFacts("bbb222"), func(f *engine.Facts) { f.Described = engine.DescribedPayload{Tasks: 2, Complete: true} })
+	last := withFacts(verifiedFacts("bbb222"), func(f *engine.Facts) {
+		f.Described, f.DescribedEventID = engine.DescribedPayload{Tasks: 2, Complete: true}, 1
+	})
 	exporting := withFacts(looked(last, "ddd444"), func(f *engine.Facts) {
 		f.RunOpen, f.Exported, f.Export = true, true, engine.ExportedPayload{HeadCommit: "ddd444"}
 	})
@@ -2886,7 +3077,14 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 
 	require.NoError(t, h.loop.Retry(t.Context(), b.Tasks[3]))
 	s.Nudge()
-	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.runner.callsOf("ready")) == 1 })
+	h.eventually(func() bool {
+		return h.verified(b.Tasks...) && h.textSettled(b.Tasks, engine.DescribedPayload{Tasks: 10, Complete: true})
+	})
+
+	// Past the tenth's next look, which an older task's late write may have put off.
+	h.clock.Advance(2 * time.Minute)
+	s.Nudge()
+	h.eventually(func() bool { return len(h.runner.callsOf("ready")) == 1 })
 	s.passes(t, 3)
 
 	pubs = h.runner.callsOf("publish")
@@ -2896,11 +3094,17 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 		assert.Equal(t, publishedOK.Number, p.pub.Number, "every later push goes into the one pull request")
 	}
 
-	assert.Equal(t, []engine.DescribedPayload{{Tasks: 10, Complete: true}}, h.described(b.Tasks[9]), "its text complete")
+	// The tenth writes its complete text before the ready-marking, and once more
+	// if an older task's write lands after it.
+	texts := h.described(b.Tasks[9])
+	require.NotEmpty(t, texts)
 
-	// The tenth's own calls: an older task's text write may land after them.
+	for _, d := range texts {
+		assert.Equal(t, engine.DescribedPayload{Tasks: 10, Complete: true}, d, "its text complete")
+	}
+
 	tenth := h.runner.callsFor(b.Tasks[9])
-	assert.Less(t, lastOf(tenth, "describe"), slices.Index(tenth, "ready"), "the complete text before the ready-marking")
+	assert.Less(t, slices.Index(tenth, "describe"), slices.Index(tenth, "ready"), "the complete text before the ready-marking")
 
 	order := h.runner.trace()
 	assert.Less(t, lastOf(order, "publish"), slices.Index(order, "ready"), "ready after the tenth's push")
@@ -3064,7 +3268,9 @@ func TestMergeMakesEveryTaskDone(t *testing.T) {
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 })
+	h.eventually(func() bool {
+		return h.verified(b.Tasks...) && h.textSettled(b.Tasks, engine.DescribedPayload{Tasks: 3, Complete: true})
+	})
 
 	// A failed write of the text left on the first, which the later texts cover.
 	h.addTo(b.Tasks[0], now, engine.Stopped, engine.StoppedPayload{Reason: engine.StopSandbox, Explanation: "The runner failed.", Action: engine.ClearRetry})
@@ -3155,7 +3361,9 @@ func TestSettleFinishesAfterARestart(t *testing.T) {
 	h.runner.verifies = []step[engine.VerifyResult]{{res: verifyOK}, {res: verifyOK}, {res: verifyOK}, {res: engine.VerifyResult{Result: engine.ResultFailed}}}
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.statusOf(b.Tasks[3]) == engine.StatusBlocked })
+	h.eventually(func() bool {
+		return h.statusOf(b.Tasks[3]) == engine.StatusBlocked && h.textSettled(b.Tasks[:3], engine.DescribedPayload{Tasks: 3})
+	})
 
 	var cut atomic.Bool
 
