@@ -2090,7 +2090,7 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 	h.scriptBatchPublishes("cavu/tab-bar", "aaa111", "bbb222", "ccc333")
 
 	s := h.schedule(nil)
-	h.eventually(func() bool { return h.verified(b.Tasks...) })
+	h.eventually(func() bool { return h.verified(b.Tasks...) && len(h.described(b.Tasks[2])) == 1 }, "the newest writes the complete text")
 	h.eventually(func() bool {
 		return !engine.Reduce(h.recorded(b.Tasks[0])).Home && !engine.Reduce(h.recorded(b.Tasks[1])).Home
 	}, "the homes of the tasks before the newest go")
@@ -2099,13 +2099,15 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 
 	var order []int64
 
+	// The calls of the tasks' runs. A text's write and a watch's look are made with
+	// no run open, and a home's release names an old run: each may come after the next task's run.
 	for _, c := range h.runner.calls {
-		if c.method != "release" && c.method != "observe" && (len(order) == 0 || order[len(order)-1] != c.task) {
+		if c.runID != 0 && c.method != "release" && (len(order) == 0 || order[len(order)-1] != c.task) {
 			order = append(order, c.task)
 		}
 	}
 
-	assert.Equal(t, b.Tasks, order, "one task at a time, in order")
+	assert.Equal(t, b.Tasks, order, "one task's run at a time, in order")
 	assert.Empty(t, h.runner.callsOf("ready"), "its checks run")
 
 	for i, id := range b.Tasks {
@@ -2186,6 +2188,20 @@ func (h *harness) described(id int64) []engine.DescribedPayload {
 	}
 
 	return out
+}
+
+// startAfterText lets each task's held prepare go once the text of the task
+// before it is recorded, as a real run outlasts a write: a text is due only
+// until a later task is verified.
+func (h *harness) startAfterText(g *gates, tasks []int64) {
+	h.t.Helper()
+
+	for i, id := range tasks {
+		h.eventually(func() bool {
+			return slices.Equal(g.held("prepare"), []int64{id}) && (i == 0 || len(h.described(tasks[i-1])) == 1)
+		})
+		g.let(h.t, "prepare", id)
+	}
 }
 
 // covers asserts that body holds the planted summaries and assumptions of the
@@ -2276,8 +2292,10 @@ func TestBatchTextFromTheRecord(t *testing.T) {
 		h := newHarness(t)
 		b := h.batchUnderWay(3)
 		h.plantRuns("aaa111", "bbb222", "ccc333")
+		g := h.gate("prepare")
 
 		s := h.schedule(nil)
+		h.startAfterText(g, b.Tasks)
 		h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
 		require.NoError(t, s.stop())
 
@@ -2338,8 +2356,10 @@ func TestBatchTextIsWrittenWhenATaskIsVerified(t *testing.T) {
 	h := newHarness(t)
 	b := h.batchUnderWay(3)
 	h.plantRuns("aaa111", "bbb222", "ccc333")
+	g := h.gate("prepare")
 
 	s := h.schedule(nil)
+	h.startAfterText(g, b.Tasks)
 	h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
 	s.passes(t, 3)
 	require.NoError(t, s.stop())
@@ -2878,10 +2898,12 @@ func TestBatchOfTenStopsAtFour(t *testing.T) {
 
 	assert.Equal(t, []engine.DescribedPayload{{Tasks: 10, Complete: true}}, h.described(b.Tasks[9]), "its text complete")
 
+	// The tenth's own calls: an older task's text write may land after them.
+	tenth := h.runner.callsFor(b.Tasks[9])
+	assert.Less(t, lastOf(tenth, "describe"), slices.Index(tenth, "ready"), "the complete text before the ready-marking")
+
 	order := h.runner.trace()
-	ready := slices.Index(order, "ready")
-	assert.Less(t, lastOf(order, "describe"), ready, "the text before the ready-marking")
-	assert.Less(t, lastOf(order, "publish"), ready, "ready after the tenth's push")
+	assert.Less(t, lastOf(order, "publish"), slices.Index(order, "ready"), "ready after the tenth's push")
 	assert.False(t, h.runner.forge.seen().Draft)
 
 	for i, id := range b.Tasks {
@@ -3849,10 +3871,13 @@ func TestSettleIsNotFooledByAPersonsWrite(t *testing.T) {
 			h := newHarness(t)
 			b := h.stopFor(h.batchAt(3, 1), 1)
 			h.loop.Store = &listing{Store: h.spy, at: b.Tasks[1], hook: func() { assert.NoError(t, act.do(h.loop, context.Background(), b)) }}
+			// The pull request as the batch left it, for a look the watcher may take before the stop.
+			h.runner.forge = &fakeForge{o: engine.Observation{State: engine.PROpen, Draft: true, Head: heads[0], Checks: engine.ChecksPending}}
 
 			s := h.schedule(nil)
 			s.passes(t, 1)
 			require.NoError(t, s.stop())
+			require.NotEmpty(t, h.recordedOf(b.Tasks[1], engine.HumanCancelled), "the person's action landed in the read")
 
 			for _, id := range b.Tasks {
 				for _, e := range h.recordedOf(id, engine.HumanCancelled) {
