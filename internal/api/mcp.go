@@ -60,7 +60,7 @@ func (s *server) tools() http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "cavu", Version: s.Version},
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
 
-	addTool(srv, "create_task", "Create a draft task in a project; with start, start it as well. The agent starts from the project's base branch, never from the caller's working tree or unpushed commits. The title and body appear in the pull request CAVU opens.",
+	addTool(srv, "create_task", "Create a draft task in a project; with start, start it as well. The agent starts from the project's base branch, or in a batch from the commit the task before it verified, never from the caller's working tree or unpushed commits. The title and body appear in the pull request CAVU opens; a batch's pull request holds the title alone.",
 		func(ctx context.Context, in newTask) (engine.View, error) {
 			id, err := s.addTask(ctx, in, "mcp")
 			if err != nil {
@@ -75,7 +75,7 @@ func (s *server) tools() http.Handler {
 		func(ctx context.Context, in taskQuery) (taskList, error) {
 			return s.listTasks(ctx, in, engine.ListQuery{})
 		})
-	addTool(srv, "edit_task", "Edit a draft task's title, body or dependencies, or remove its images, before it is started. A field left out keeps its value.",
+	addTool(srv, "edit_task", "Edit a draft task's title, body or dependencies, or remove its images, before it is started; a draft in a batch takes no dependencies. A field left out keeps its value.",
 		func(ctx context.Context, in taskChange) (engine.View, error) {
 			if err := s.edit(ctx, in.ID, in.taskEdit); err != nil {
 				return engine.View{}, err
