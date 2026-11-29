@@ -196,8 +196,8 @@ func batchShow(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // printBatch prints what a person reads about the batch: its state, each task
 // in its place with its mark and its stop's reason, what the batch needs of a
 // person and on which task, why it waits, its pull request with how many of
-// its tasks it holds, its branch, its time since it started, and its tasks'
-// cost summed.
+// its tasks it holds, its branch, its time from its start to its tasks' newest
+// event, and its tasks' cost summed.
 func printBatch(w io.Writer, v engine.BatchView) {
 	fmt.Fprintf(w, "batch:   %d\nname:    %s\nproject: %s\nstatus:  %s\nversion: %d\n", v.ID, v.Name, v.Project, v.Status, v.Version)
 

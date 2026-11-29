@@ -25,7 +25,7 @@ Start it with `{"action": "start", "version": 1}` on the same route, or make it 
 - Each task starts from the batch's last verified commit, so its workspace already holds the commits of the verified tasks before it. Its agent is told that it is task 2 of 3 in the batch, which tasks came before it, and that their commits are in the workspace.
 - The first task's publish opens the batch's pull request as a draft, on the batch's branch and titled with its name, and each later task's publish pushes its commits on top. CAVU writes the pull request's text and keeps it true while the batch runs: it says which tasks the pull request holds so far, such as tasks 1 to 3 of 10, and gives each verified task a section of what a task's pull request says of it ([Security](security.md)).
 - Until the batch is complete, CAVU's watch of its pull request looks only for a merge or a close. It marks nothing ready, starts no fix run and stops on no check, conflict or reviewer's request: checks that fail on the draft and reviewers' comments wait for the end.
-- `GET /api/batches/ID` shows the batch: its status on the task's scale (`draft`, `running`, `blocked`, `in_review`, `done` or `cancelled`), each task's mark in order (`verified`, `waiting` for a task whose turn has not come, else the task's status), what it needs of you and on which task, its pull request, its time since it started, and its tasks' cost summed.
+- `GET /api/batches/ID` shows the batch: its status on the task's scale (`draft`, `running`, `blocked`, `in_review`, `done` or `cancelled`), each task's mark in order (`verified`, `waiting` for a task whose turn has not come, else the task's status), what it needs of you and on which task, its pull request, its time from its start to its tasks' newest event, and its tasks' cost summed.
 
 ## When a task stops
 
@@ -70,7 +70,7 @@ cavu batch delete ID
 
 - `batch add` makes a draft batch of the project's drafts, in the order `--tasks` gives them, and prints its id; with `--start` it is started as well.
 - `batch list` prints one line for each batch: its project, its status, how many of its tasks are verified, what it needs of you and on which task, and its name. Without `--project` it lists every project's.
-- `batch show` prints the batch: its status and version, each task in its place with its mark and its stop's reason, what it needs of you, why it waits, its pull request with how many of its tasks it holds, its branch, its time since it started, and its tasks' cost summed.
+- `batch show` prints the batch: its status and version, each task in its place with its mark and its stop's reason, what it needs of you, why it waits, its pull request with how many of its tasks it holds, its branch, its time from its start to its tasks' newest event, and its tasks' cost summed.
 - `batch edit` changes the list, which `--tasks` gives whole and in order, and with `--name` the name, as `PATCH /api/batches/ID` does.
 - `batch start` starts a draft batch. Its tasks run once something drives them: `cavu batch run ID` or `cavu serve`.
 - `batch skip`, `batch finish` and `batch cancel` are the actions of [When a task stops](#when-a-task-stops). Each prints a line of what it did: the tasks it cancelled, the tasks that are plain drafts again, and for a cancel the pull request, which stays open.
