@@ -1,8 +1,11 @@
+import type { ReactNode } from 'react'
 import type { Change, Finding, PullRequest, Review } from '../api/types.ts'
 import DiffStat from './DiffStat.tsx'
 import './Facts.css'
 
-export function PullRequestFacts({ pr }: { pr: PullRequest | null }) {
+// state says the pull request's state in a page's own words, holds which tasks of a batch it holds; children follow. A
+// task of a batch that has not published has no head of its own.
+export function PullRequestFacts({ pr, state, holds, children }: { pr: PullRequest | null; state?: string; holds?: string; children?: ReactNode }) {
   if (!pr) return null
   return (
     <section>
@@ -13,7 +16,7 @@ export function PullRequestFacts({ pr }: { pr: PullRequest | null }) {
           <a href={pr.url} target="_blank" rel="noreferrer">
             {pr.number}
           </a>
-          , {pr.state}
+          , {state ?? pr.state}
         </dd>
         <dt>Checks</dt>
         <dd>
@@ -24,11 +27,22 @@ export function PullRequestFacts({ pr }: { pr: PullRequest | null }) {
         <dd>
           <code>{pr.branch}</code>
         </dd>
-        <dt>Head</dt>
-        <dd>
-          <code>{pr.head.slice(0, 12)}</code>
-        </dd>
+        {pr.head && (
+          <>
+            <dt>Head</dt>
+            <dd>
+              <code>{pr.head.slice(0, 12)}</code>
+            </dd>
+          </>
+        )}
+        {holds && (
+          <>
+            <dt>Holds</dt>
+            <dd className="holds">{holds}</dd>
+          </>
+        )}
       </dl>
+      {children}
     </section>
   )
 }

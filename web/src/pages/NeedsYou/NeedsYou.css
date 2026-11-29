@@ -57,6 +57,19 @@
   font-size: 12.5px;
 }
 
+.needs-you .pitem .t3 {
+  display: flex;
+  margin-top: 3px;
+}
+
+/* A batch working without you: its icon where a task's mark would be. */
+.needs-you .pitem > .ic,
+.needs-you .rows .id .ic {
+  width: 13px;
+  height: 13px;
+  color: var(--grey1);
+}
+
 .needs-you .detail {
   padding: 22px 0 14px 32px;
   max-width: 800px;

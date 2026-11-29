@@ -1,4 +1,4 @@
-import type { Image, Project, Row, Settings, Task, TaskEvent, Usage } from '../api/types.ts'
+import type { Batch, BatchMark, Image, Project, Row, Settings, Task, TaskEvent, Usage } from '../api/types.ts'
 
 // What the API serves, in its shapes; the harness answers from it. A screen's own
 // states are added here as the screen is built.
@@ -17,7 +17,7 @@ export const PROJECTS: Project[] = [
     baseline: { commit: '0e41aa7c95d2', passed: true, at: '2026-11-19T14:40:00Z', output: '' },
     check: { requested_at: '2026-11-19T16:30:00Z', started_at: '2026-11-19T16:31:10Z', tools: ['node'], ignored_tools: [], failed_step: '', verify_suggestion: 'npm test', fault: '', commit: '0e41aa7c95d2', output: '' } },
   { id: 3, name: 'docs-site', repo_url: 'https://github.com/acme/docs-site.git', base_branch: 'main', setup_command: 'npm ci', verify_command: 'npm run build', verify_waived: false,
-    tool_overrides: {}, egress_hosts: ['registry.npmjs.org', 'npm.pkg.github.com'], env: {}, secret_vars: [], switches: { ...SWITCHES, review: false },
+    tool_overrides: {}, egress_hosts: ['registry.npmjs.org', 'npm.pkg.github.com'], env: {}, secret_vars: [], switches: { ...SWITCHES, review: false, publish: false },
     caps: {}, no_ci: true, ignored_checks: [], review_bots: [], forge_credential: 'acme-org', runnable: false, baseline: null,
     check: { requested_at: null, started_at: null, tools: ['node'], ignored_tools: ['ruby'], failed_step: 'setup', verify_suggestion: 'npm test', fault: '', commit: '77ab01c4de90',
       output: 'npm error code E401\nnpm error Unable to authenticate, need: Basic realm="GitHub Package Registry"\nnpm error A complete log of this run can be found in: /home/agent/.npm/_logs/2026-11-19T18_02_11_301Z-debug-0.log' } },
@@ -28,8 +28,9 @@ export const SETTINGS: Settings = { settings: { endpoint_mode: 'subscription', m
   defaults: { endpoint_mode: 'subscription', model_work: 'sonnet', effort_work: 'high', model_review: 'sonnet', model_strong: 'opus', concurrency: '2', commit_name: '', commit_email: '' },
   switches: SWITCHES, forge_credentials: [], push_key: 'BPd2VZ8vJ0wq6mR1nTt3kUo5xYc7LhGfIe9sAaQbDjKiMlNpOrSuWvXyZ0123456789abcdefghijklmnopqrstuvwxyzAB', image_max_bytes: 10 << 20 };
 
-// GET /api/tasks, oldest first
-export const ROWS: Row[] = [
+// GET /api/tasks, oldest first: plain tasks, in no batch
+const plain = (rows: Omit<Row, 'batch' | 'excerpt' | 'image_count'>[]): Row[] => rows.map((r) => ({ ...r, batch: null, excerpt: '', image_count: 0 }));
+export const ROWS: Row[] = plain([
   { id: 29, project: 'homelander', title: 'Try the new router', status: 'cancelled', needs_you: false, needs: '', needs_you_since: null, stop_reason: 'cancelled', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T09:12:00Z' },
   { id: 30, project: 'cavu', title: 'Print the view of a task', status: 'done', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T11:40:00Z' },
   { id: 31, project: 'cavu', title: 'Check the image against the binary', status: 'done', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T15:03:00Z' },
@@ -44,14 +45,28 @@ export const ROWS: Row[] = [
   { id: 42, project: 'cavu', title: "Serve the web app's files from the binary", status: 'running', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:21:00Z' },
   { id: 43, project: 'cavu', title: 'Add a login page', status: 'queued', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: 'Task 42, which this task depends on, is not done.', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:22:00Z' },
   { id: 44, project: 'cavu', title: 'Write the web app into the README', status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:30:00Z' },
-];
+]);
+// More drafts of cavu, in no batch: what New batch and Add a task offer.
+const free = (id: number, title: string, excerpt: string, image_count = 0): Row =>
+  ({ id, project: 'cavu', title, status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null,
+    pull_request_ready: false, created_at: '2026-11-19T20:00:00Z', batch: null, excerpt, image_count })
+ROWS.push(
+  free(80, 'Add a dark favicon', 'Use the outline logo, so the tab reads on a dark tab bar.'),
+  free(81, "Explain the board's filters in the README", 'One short section: the search, the project picker and Done and cancelled.'),
+  free(82, 'Resize large images before they are stored', 'Scale anything wider than 2560 pixels down, keeping its type, before it reaches the table.', 2),
+  free(83, 'Add the attachments table', 'Add a table for the images of a note: the note, the file name, the type, the size and the bytes. A note keeps at most ten.'),
+  free(84, 'Add the upload route', 'POST /api/notes/{id}/images takes one image and stores it in the attachments table. It answers 201 with the image.'),
+  free(85, 'Check the type and size of an upload', 'Keep PNG, JPEG, GIF and WebP of at most 10 MiB. Refuse anything else with a message a person can act on.', 1),
+  free(86, 'Serve an image with its own content type', 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with.', 2),
+  free(87, 'Show the images under a note', "List a note's images as thumbnails under its text, in the order they were added."),
+)
 
 const usage = (model: string, input: number, output: number, cache_read: number, cache_write: number, cost: number): Usage => ({ source: 'agent', model, input, output, cache_read, cache_write, cost_estimate_usd: cost });
 const base = (id: number, more: Partial<Task>): Task => {
   const r = ROWS.find((x) => x.id === id)!
   return { id, project: r.project, title: r.title, body: '', requester: 'api', created_at: r.created_at, status: r.status, needs_you: r.needs_you, needs: r.needs, needs_you_since: r.needs_you_since,
     waiting: r.waiting, waiting_until: r.waiting_until, dependencies: [], stop: null, questions: [], review: null, pull_request: null, change: null,
-    turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 }, images: [], ...more }
+    turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 }, images: [], batch: null, ...more }
 }
 
 // A task's two screenshots from the id of the first: the harness draws an odd id as a profile page, an even as a settings panel.
@@ -285,3 +300,143 @@ VIEWS[44] = base(44, {
   dependencies: [{ id: 42, status: 'running' }],
   images: shots(1),
 })
+
+// GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
+// member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
+export type Member = [number, string, BatchMark, number?, Partial<Row>?]
+export const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
+  const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
+    id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
+    needs_you_since: null, stop_reason: '' as const, waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T10:00:00Z',
+    batch: { id, name, position: i + 1, size: members.length }, excerpt: '', image_count: 0, mark, duration_ms: minutes * 60000 + (minutes ? task * 7000 % 60000 : 0), ...own,
+  }))
+  return {
+    id, project, name, status, version: 3, size: tasks.length, verified: tasks.filter((t) => t.mark === 'verified' || t.mark === 'done').length, marks: tasks.map((t) => t.mark),
+    needs_you: false, needs: '', needs_you_since: null, needs_task: null, needs_position: null, stop_reason: '', task_ids: tasks.map((t) => t.id), waiting: '', pull_request_ready: false,
+    created_at: '2026-11-19T10:00:00Z', started_at: started, tasks, complete: false, pull_request: null,
+    branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), duration_ms: tasks.reduce((sum, t) => sum + t.duration_ms, 0), cost_estimate_usd: 0, cost_missing_sessions: 0,
+    can: { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }, ...more,
+  }
+}
+const after = (n: number) => ({ waiting: `Waits for task ${n}.` })
+const none = { edit: false, rename: false, start: false, skip: false, finish: false, cancel: false, delete: false }
+const pr = (number: number, name: string, head: string, more: Partial<NonNullable<Batch['pull_request']>> = {}) =>
+  ({ number, url: 'https://github.com/mhersson/cavu/pull/' + number, branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), head, state: 'open' as const, checks: '' as const, failed_checks: [], ready: false, ...more })
+export const BATCHES: Batch[] = [
+  batch(1, 'cavu', 'Image attachments', 'running', '2026-11-19T18:02:00Z', [
+    [51, 'Add the attachments table', 'verified', 18], [52, 'Add the upload route', 'verified', 21], [53, 'Check the type and size of an upload', 'verified', 16],
+    [54, 'Serve an image with its own content type', 'running', 12], [55, 'Show the images under a note', 'waiting', 0, after(4)],
+    [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
+    [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
+    [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
+  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.62 }),
+  batch(2, 'homelander', 'Phone navigation', 'blocked', '2026-11-19T16:10:00Z', [
+    [61, 'Add the tab bar', 'verified', 16], [62, 'Move Settings under More', 'verified', 9], [63, 'Keep the tab bar above the keyboard', 'verified', 23],
+    [64, 'Mark the tab of the page in view', 'blocked', 27, { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', stop_reason: 'verify_failed' }],
+    [65, 'Swipe between the tabs', 'waiting', 0, after(4)], [66, 'Remember the last tab', 'waiting', 0, after(4)],
+  ], { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', needs_task: 64, needs_position: 4, stop_reason: 'verify_failed', pull_request: pr(59, 'Phone navigation', 'c42a9e17b5d0'),
+    can: { ...none, edit: true, skip: true, finish: true, cancel: true }, cost_estimate_usd: 2.43 }),
+  batch(3, 'cavu', 'Release notes page', 'draft', null, [
+    [67, 'Add a changelog route', 'draft'], [68, 'Render the changelog as a page', 'draft'], [69, 'Link the release notes from the footer', 'draft'],
+  ], { can: { ...none, edit: true, rename: true, start: true, delete: true } }),
+  batch(4, 'cavu', 'Usage limits in the doctor', 'in_review', '2026-11-19T12:40:00Z', [
+    [70, 'Read the usage limit from the account check', 'verified', 14], [71, "Print the limit's reset in the doctor", 'verified', 11],
+    [72, 'Describe the check in docs/cli.md', 'verified', 6, { needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', pull_request_ready: true, waiting: 'The pull request waits for a person to merge it.' }],
+  ], {
+    complete: true, needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', needs_task: 72, needs_position: 3, pull_request_ready: true,
+    waiting: 'The pull request waits for a person to merge it.', pull_request: pr(55, 'Usage limits in the doctor', '5e90a3d1f7b2', { checks: 'passed', ready: true }),
+    can: { ...none, cancel: true }, cost_estimate_usd: 1.18,
+  }),
+  batch(5, 'homelander', 'Dark favicon', 'done', '2026-11-18T09:30:00Z', [
+    [73, 'Draw the favicon for a dark tab bar', 'done', 8], [74, 'Pick the favicon by the color scheme', 'done', 12],
+  ], { complete: true, pull_request: pr(41, 'Dark favicon', 'a17c4e02d9f6', { state: 'merged', checks: 'passed', ready: true }), cost_estimate_usd: 0.57 }),
+  batch(6, 'cavu', 'Note search', 'blocked', '2026-11-19T19:05:00Z', [
+    [90, 'Index the notes for search', 'verified', 22], [91, 'Add the search route', 'verified', 17],
+    [92, 'Rank the results by how recent a note is', 'blocked', 4, { needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T19:52:00Z', stop_reason: 'question' }],
+    [93, 'Add a search field to the header', 'waiting', 0, after(3)], [94, 'Highlight the matched words', 'waiting', 0, after(3)],
+  ], {
+    needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T19:52:00Z', needs_task: 92, needs_position: 3, stop_reason: 'question',
+    pull_request: pr(61, 'Note search', '3b7f20c9e8a1'), can: { ...none, edit: true, skip: true, finish: true, cancel: true }, cost_estimate_usd: 0.96,
+  }),
+  // Stopped on a usage limit, which needs no person: the batch goes on by itself.
+  batch(7, 'homelander', 'Offline mode', 'blocked', '2026-11-19T19:10:00Z', [
+    [95, 'Cache the last board in the browser', 'verified', 12],
+    [96, 'Show a banner while offline', 'blocked', 8, { stop_reason: 'usage_limit', waiting: 'The usage limit has not reset yet.' }],
+    [97, 'Queue edits made offline', 'waiting', 0, after(2)],
+  ], { waiting: 'The usage limit has not reset yet.', pull_request: pr(62, 'Offline mode', '6c1d93e0a4b7'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 0.44 }),
+  // Cancelled after its first task started: that task is cancelled and can be restored alone.
+  batch(8, 'cavu', 'Export notes', 'cancelled', '2026-11-19T11:20:00Z', [[98, 'Export a note as Markdown', 'cancelled', 5]], { cost_estimate_usd: 0.12 }),
+  // A draft of a project whose publish switch is off, so it cannot start.
+  batch(9, 'docs-site', 'Docs search', 'draft', null, [[99, 'Index the docs at build time', 'draft']], { can: { ...none, edit: true, rename: true, delete: true } }),
+];
+
+// GET /api/tasks/{id} of tasks of batches: the pull request is the batch's, with a head only once the task published.
+const member = (b: Batch, id: number, more: Partial<Task>): Task => {
+  const t = b.tasks.find((x) => x.id === id)!
+  const pull_request = b.pull_request && { ...b.pull_request, head: t.mark === 'verified' || t.mark === 'done' ? b.pull_request.head : '' }
+  return { id, project: t.project, title: t.title, body: '', requester: 'api', created_at: t.created_at, status: t.status, needs_you: t.needs_you, needs: t.needs,
+    needs_you_since: t.needs_you_since, waiting: t.waiting, waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request,
+    change: null, turns: 0, duration_ms: t.duration_ms, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1000, minutes: 0, max_minutes: 300 },
+    images: [], batch: t.batch, ...more }
+}
+VIEWS[64] = member(BATCHES[1], 64, {
+  body: 'Colour the icon and the label of the tab whose page is in view, and say it to a screen reader with aria-current.',
+  stop: { reason: 'verify_failed', explanation: 'The change did not pass the verify command.', action: 'retry', resets_at: null },
+  turns: 52, cost_estimate_usd: 1.12,
+})
+VIEWS[72] = member(BATCHES[3], 72, { needs_you: true, needs: 'review', needs_you_since: '2026-11-19T13:52:00Z', waiting: 'The pull request waits for a person to merge it.' })
+VIEWS[92] = member(BATCHES[5], 92, {
+  stop: { reason: 'question', explanation: 'Should a match in the title rank above a newer note?', action: 'answer', resets_at: null },
+  questions: [{ question: 'Should a match in the title rank above a newer note?', suggested_answer: 'No: the newest note comes first, as the brief says; the title only breaks a tie.' }],
+})
+
+// The pages of tasks of batches: verified, running and waiting in Image attachments, and a draft of Release notes page.
+const verifiedChange = (head: string) => ({ head_commit: head, files_changed: 3, flagged: { workflows: [], instructions: [], large: [] },
+  diff_stat: [' internal/api/upload.go      | 34 ++++++++++++++', ' internal/api/upload_test.go | 41 +++++++++++++++++', ' internal/api/routes.go      |  2 +', ' 3 files changed, 77 insertions(+)'] })
+VIEWS[52] = member(BATCHES[0], 52, {
+  body: 'POST /api/notes/{id}/images takes one image and stores it in the attachments table. It answers 201 with the stored image.',
+  change: verifiedChange('91d2e6a0c7f3'), review: { rounds: 0, failed: '', open: [], minor: [] },
+  turns: 31, cost_estimate_usd: 0.51, usage: [usage('claude-sonnet-5-5', 30100, 15800, 702000, 61000, 0.51)],
+})
+VIEWS[54] = member(BATCHES[0], 54, {
+  body: 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with, and lets the browser cache them.',
+  turns: 9, cost_estimate_usd: 0.31, usage: [usage('claude-sonnet-5-5', 12000, 4100, 210000, 30000, 0.31)],
+})
+VIEWS[56] = member(BATCHES[0], 56, { body: 'A button under the text field opens the file picker; the chosen images upload when the note is saved.' })
+VIEWS[67] = member(BATCHES[2], 67, {
+  body: 'GET /api/changelog answers the CHANGELOG.md of the running version as JSON: one entry per release, newest first. The two screenshots show the page this feeds.',
+  images: shots(5),
+})
+EVENTS[54] = [
+  ev(54, null, '18:39:00', 'task_started', 'engine', 'started as task 4 of 10 in Image attachments, after task 3 was verified'),
+  ev(54, 70, '18:39:00', 'run_started', 'engine', "the task's first run"),
+  ev(54, 70, '18:39:01', 'prepare_started', 'engine', 'The run is not prepared.'),
+  ev(54, 70, '18:40:12', 'prepared', 'runner', 'prepared on base commit 934b98c1d2e3, then moved to 91d2e6a0c7f3, the commit task 3 left'),
+  ev(54, 70, '18:40:12', 'session_started', 'engine', 'readiness'),
+  ev(54, 70, '18:40:48', 'session_ended', 'runner', 'ready after 2 turns'),
+  ev(54, 70, '18:40:49', 'session_started', 'engine', 'start'),
+  ...steps(54, 70, [
+    ['18:41:11', 'Read', 'internal/api/routes.go'],
+    ['18:42:34', 'Read', 'internal/api/upload.go'],
+    ['18:43:57', '', 'The upload route stores the type. The new route answers with it, with a cache header.'],
+    ['18:45:21', 'Edit', 'internal/api/images.go'],
+  ]),
+]
+EVENTS[64] = [
+  ev(64, null, '16:58:00', 'task_started', 'engine', 'started as task 4 of 6 in Phone navigation, after task 3 was verified'),
+  ev(64, 71, '16:58:00', 'run_started', 'engine', "the task's first run"),
+  ev(64, 71, '16:58:01', 'prepare_started', 'engine', 'The run is not prepared.'),
+  ev(64, 71, '16:59:12', 'prepared', 'runner', 'prepared on base commit 0e41aa7c95d2, then moved to c42a9e17b5d0, the commit task 3 left'),
+  ev(64, 71, '16:59:13', 'session_started', 'engine', 'start'),
+  ...steps(64, 71, [
+    ['17:01:02', 'Read', 'src/components/TabBar.tsx'],
+    ['17:05:40', 'Edit', 'src/components/TabBar.tsx'],
+    ['17:12:18', 'Bash', 'npm test'],
+  ]),
+  ev(64, 71, '17:25:44', 'session_ended', 'runner', 'done after 38 turns', { summary: 'The tab of the page in view is coloured and carries aria-current.', assumptions: [], where_to_look: ['src/components/TabBar.tsx'] }),
+  ev(64, 71, '17:25:45', 'verify_started', 'engine', 'The change has not been verified.'),
+  ev(64, 71, '17:30:58', 'verify_ended', 'runner', 'failed', { result: 'failed', command: 'npm test', exit_code: 1, duration_ms: 313000, output: ' FAIL  src/components/TabBar.test.tsx > marks the tab in view\nAssertionError: expected null to be "page"\n ❯ src/components/TabBar.test.tsx:31:44\n\n Test Files  1 failed | 37 passed (38)\n      Tests  1 failed | 212 passed (213)' }),
+  ev(64, 71, '17:31:00', 'stopped', 'engine', 'verify_failed: The change did not pass the verify command.'),
+  ev(64, 71, '17:31:00', 'run_ended', 'engine', 'the run ended: verify_failed'),
+]
+VIEWS[98] = member(BATCHES[7], 98, { body: 'Download a note as a Markdown file named after its title.', restore: 'available', turns: 4, cost_estimate_usd: 0.12 })

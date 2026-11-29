@@ -8,10 +8,12 @@ import Nav from './components/Nav.tsx'
 import PhoneTabs from './components/PhoneTabs.tsx'
 import { useNarrow } from './components/useNarrow.ts'
 import { useVersion } from './components/useVersion.ts'
+import Batch from './pages/Batch/Batch.tsx'
 import Board from './pages/Board/Board.tsx'
 import Login from './pages/Login/Login.tsx'
 import More from './pages/More/More.tsx'
 import NeedsYou from './pages/NeedsYou/NeedsYou.tsx'
+import NewBatch from './pages/NewBatch/NewBatch.tsx'
 import NewTask from './pages/NewTask/NewTask.tsx'
 import Projects from './pages/Projects/Projects.tsx'
 import Settings from './pages/Settings/Settings.tsx'
@@ -89,6 +91,8 @@ export default function App() {
           <Route path="/projects/:name" element={<Projects />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/new" element={<NewTask />} />
+          <Route path="/batches/new" element={<NewBatch />} />
+          <Route path="/batches/:id" element={<Batch />} />
           <Route path="/status" element={<Board title="Status" />} />
           <Route path="/more" element={<More />} />
         </Route>

@@ -1,5 +1,5 @@
 import { redirected } from '../test-server.ts'
-import { ApiError, api, onRedirect, onUnauthorized } from './client.ts'
+import { ApiError, actOnBatch, api, createBatch, editBatch, getBatch, listBatches, onRedirect, onUnauthorized } from './client.ts'
 
 function fakeServer(status: number, body?: unknown) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -82,6 +82,31 @@ test('a file is sent as itself under its own type, and a signal ends the request
   const untyped = fakeServer(201, {})
   await api('POST', '/tasks/7/images?name=shot', new Blob(['png']))
   expect(headersOf(untyped).get('Content-Type')).toBe('application/octet-stream')
+})
+
+test('the batch calls ask the routes for batches, and every write sends the version read', async () => {
+  const read = { id: 4, version: 7 }
+  const cases: [() => Promise<unknown>, string, string, unknown][] = [
+    [() => listBatches(['draft', 'running']), 'GET', '/api/batches?status=draft,running', undefined],
+    [() => listBatches(['done'], 'web site'), 'GET', '/api/batches?status=done&project=web%20site', undefined],
+    [() => getBatch(4), 'GET', '/api/batches/4', undefined],
+    [() => createBatch({ project: 'web', name: 'Images', tasks: [3, 1], start: true }), 'POST', '/api/batches', { project: 'web', name: 'Images', tasks: [3, 1], start: true }],
+    [() => editBatch(read, { name: 'Pictures', tasks: [1, 3] }), 'PATCH', '/api/batches/4', { version: 7, name: 'Pictures', tasks: [1, 3] }],
+    [() => actOnBatch(read, 'skip'), 'POST', '/api/batches/4/actions', { action: 'skip', version: 7 }],
+  ]
+  for (const [call, method, path, body] of cases) {
+    const server = fakeServer(200, {})
+    await call()
+    const [url, init] = server.mock.calls[0]
+    expect([url, init?.method]).toEqual([path, method])
+    expect(init?.body === undefined ? undefined : JSON.parse(init.body as string)).toEqual(body)
+  }
+
+  fakeServer(200, { batches: [{ id: 4 }] })
+  await expect(listBatches(['running'])).resolves.toEqual([{ id: 4 }])
+  const removed = fakeServer(204)
+  await expect(actOnBatch(read, 'delete')).resolves.toBeUndefined()
+  expect(JSON.parse(removed.mock.calls[0][1]?.body as string)).toEqual({ action: 'delete', version: 7 })
 })
 
 test("client throws the server's line", async () => {

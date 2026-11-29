@@ -1,0 +1,227 @@
+.batch-page .task-meta code {
+  color: var(--grey2);
+}
+
+.batch-page h2.sec {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.batch-page h2.sec .dim {
+  color: var(--grey1);
+  font-weight: 400;
+}
+
+.batch-page .needs {
+  margin-bottom: 22px;
+}
+
+.batch-list {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--bg2);
+}
+
+.batch-list li {
+  display: grid;
+  grid-template-columns: 22px 2.5ch 92px minmax(0, 1fr) auto 58px;
+  grid-template-areas: "grip pos mark title fact tools";
+  align-items: center;
+  column-gap: 12px;
+  padding: 8px 6px 8px 0;
+  border-bottom: 1px solid var(--bg2);
+}
+
+.batch-list.moving {
+  user-select: none;
+}
+
+.batch-list .grip {
+  grid-area: grip;
+  display: flex;
+}
+
+.batch-list .grip button {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--grey0);
+  cursor: grab;
+  touch-action: none;
+}
+
+.batch-list .grip button:hover {
+  background: var(--bg2);
+  color: var(--fg);
+}
+
+.batch-list .grip .ic {
+  width: 14px;
+  height: 14px;
+}
+
+.batch-list .pos {
+  grid-area: pos;
+  color: var(--grey1);
+  font: 12px var(--font-mono);
+  text-align: right;
+}
+
+.batch-list .st {
+  grid-area: mark;
+  font-size: 13px;
+}
+
+.batch-list .t {
+  grid-area: title;
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.batch-list .f {
+  grid-area: fact;
+  color: var(--grey2);
+  font-size: 12.5px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.batch-list .f.act {
+  color: var(--wait-yellow);
+}
+
+.batch-list .tools {
+  grid-area: tools;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.batch-list .tools :is(a, button) {
+  display: inline-flex;
+  padding: 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--grey1);
+}
+
+.batch-list .tools :is(a, button):hover {
+  background: var(--bg2);
+  color: var(--fg);
+}
+
+.batch-list .tools .ic {
+  width: 14px;
+  height: 14px;
+}
+
+.batch-list .lock {
+  display: inline-flex;
+  padding: 5px;
+  color: var(--grey0);
+}
+
+.batch-list .lock .ic {
+  width: 13px;
+  height: 13px;
+}
+
+/* The current task is raised, with its status's colour at its edge; a task held to move is outlined. */
+.batch-list li.now {
+  border-radius: 0 6px 6px 0;
+  background: var(--bg1);
+  box-shadow: inset 3px 0 var(--s, var(--grey0));
+}
+
+.batch-list li.now .t {
+  font-weight: 650;
+}
+
+.batch-list li.now.running {
+  --s: var(--purple);
+}
+
+.batch-list li.now.queued {
+  --s: var(--yellow);
+}
+
+.batch-list li.now.blocked {
+  --s: var(--red);
+}
+
+.batch-list li.held {
+  border-radius: 6px;
+  background: var(--bg1);
+  box-shadow: inset 0 0 0 1px var(--aqua);
+}
+
+.batch-page .btn.link.add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 0;
+}
+
+.batch-page .btn.link.add .ic {
+  width: 14px;
+  height: 14px;
+}
+
+.batch-page .ask {
+  margin: 0 0 14px;
+  color: var(--grey2);
+}
+
+@media (max-width: 720px) {
+  .batch-list li {
+    grid-template-columns: 22px 2ch auto minmax(0, 1fr) auto;
+    grid-template-areas: "grip pos title title tools" "grip pos mark fact tools";
+    row-gap: 2px;
+    column-gap: 9px;
+    padding: 10px 2px 10px 0;
+  }
+
+  .batch-list .st {
+    font-size: 12.5px;
+  }
+
+  .batch-list .f {
+    text-align: left;
+    white-space: normal;
+  }
+
+  .batch-list .grip button {
+    padding: 10px 4px;
+  }
+}
+
+.batch-page .rename {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.batch-page .rename .title-field {
+  flex: 1 1 320px;
+  width: auto;
+}
+
+.batch-page .rename .acts {
+  display: flex;
+  gap: 8px;
+}
+
+/* A mark's word as the board writes it; a first letter needs a block. */
+.batch-list .st > span {
+  display: inline-block;
+}
+
+.batch-list .st > span::first-letter {
+  text-transform: uppercase;
+}

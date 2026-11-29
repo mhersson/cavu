@@ -66,3 +66,34 @@ export const MoreIcon = () => (
     <circle cx="12.5" cy="8" r=".6" />
   </Icon>
 )
+
+export const GripIcon = () => (
+  <Icon>
+    <circle cx="6" cy="3.5" r=".6" />
+    <circle cx="10" cy="3.5" r=".6" />
+    <circle cx="6" cy="8" r=".6" />
+    <circle cx="10" cy="8" r=".6" />
+    <circle cx="6" cy="12.5" r=".6" />
+    <circle cx="10" cy="12.5" r=".6" />
+  </Icon>
+)
+
+export const PencilIcon = () => (
+  <Icon>
+    <path d="M10.5 2.5 13.5 5.5 5.5 13.5H2.5v-3zM8.5 4.5l3 3" />
+  </Icon>
+)
+
+export const LockIcon = () => (
+  <Icon>
+    <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+  </Icon>
+)
+
+// A batch.
+export const ListIcon = () => (
+  <Icon>
+    <path d="M6.5 4H14M6.5 8H14M6.5 12H14M2.2 3.2h1.6v1.6H2.2zm0 4h1.6v1.6H2.2zm0 4h1.6v1.6H2.2z" />
+  </Icon>
+)
