@@ -2099,13 +2099,15 @@ func TestBatchOfThreeRunsToItsEnd(t *testing.T) {
 
 	var order []int64
 
+	// The calls of the tasks' runs: a text's write and a watch's look are made
+	// with no run open and may come after the next task's run.
 	for _, c := range h.runner.calls {
-		if c.method != "release" && c.method != "observe" && (len(order) == 0 || order[len(order)-1] != c.task) {
+		if c.runID != 0 && c.method != "release" && (len(order) == 0 || order[len(order)-1] != c.task) {
 			order = append(order, c.task)
 		}
 	}
 
-	assert.Equal(t, b.Tasks, order, "one task at a time, in order")
+	assert.Equal(t, b.Tasks, order, "one task's run at a time, in order")
 	assert.Empty(t, h.runner.callsOf("ready"), "its checks run")
 
 	for i, id := range b.Tasks {
