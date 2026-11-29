@@ -207,9 +207,10 @@ func TestBatchRunFromTheCommandLine(t *testing.T) {
 	in := setup(t, mock.HostURL())
 	fake, bare := in.forge()
 
-	// The verify passes two.txt only beside one.txt.
+	// The verify passes two.txt only beside one.txt. With no CI, a look at the
+	// complete batch's pull request would mark it ready.
 	in.ok("project", "add", "notes", "--repo", in.repo, "--verify", verify+" && { test ! -e two.txt || test -e one.txt; }")
-	in.ok("project", "set", "notes", "--switch", "readiness=off", "--switch", "review=off")
+	in.ok("project", "set", "notes", "--switch", "readiness=off", "--switch", "review=off", "--no-ci", "on")
 	in.ok("project", "check", "notes")
 
 	tasks := []string{in.task("notes"), in.task("notes")}
