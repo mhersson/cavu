@@ -184,7 +184,7 @@ func underWay(t *testing.T, dir string) (id string, tasks []string, url string) 
 
 func TestBatchShowAStartedBatch(t *testing.T) {
 	dir := webData(t)
-	id, tasks, url := underWay(t, dir)
+	id, tasks, url := spreadUnderWay(t, dir)
 
 	out := cavuIn(t, dir, "batch", "show", id)
 
@@ -506,6 +506,9 @@ func TestBatchCancel(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stdout)
 	assert.Equal(t, want, stderr, "the batch has ended")
+
+	code, _, _ = runCavu("batch", "run", id, "--data-dir", dir)
+	assert.Equal(t, 3, code, "batch run ends at once at a cancelled batch")
 }
 
 // A batch that has not started takes none of the three, and the verb writes nothing.
