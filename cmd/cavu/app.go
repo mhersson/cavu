@@ -275,6 +275,12 @@ var pollEvery = 500 * time.Millisecond
 // server that holds it. Another verb holding the lock is an error naming it.
 // Driving itself, it takes drive's lock, runtime and image check, then removes the orphans.
 func (a *app) driven(ctx context.Context, only func(store.Task) bool, wait func(context.Context) error) error {
+	return a.drivenWith(ctx, &engine.Scheduler{Only: only}, wait)
+}
+
+// drivenWith is driven with s as this process's own scheduler, once it has
+// set s's loop, tick and error handler.
+func (a *app) drivenWith(ctx context.Context, s *engine.Scheduler, wait func(context.Context) error) error {
 	rt, err := a.drive(ctx)
 	if a.serverHolds(err) {
 		return wait(ctx)
@@ -294,11 +300,11 @@ func (a *app) driven(ctx context.Context, only func(store.Task) bool, wait func(
 	// OnError runs on Run's goroutine, and failed is read once Run has returned.
 	var failed error
 
-	s := &engine.Scheduler{Loop: a.loop(rt), Tick: pollEvery, Only: only, OnError: func(_ int64, err error) {
+	s.Loop, s.Tick, s.OnError = a.loop(rt), pollEvery, func(_ int64, err error) {
 		failed = errors.Join(failed, err)
 
 		stop()
-	}}
+	}
 
 	ran := make(chan struct{})
 

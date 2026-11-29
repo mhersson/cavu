@@ -41,7 +41,7 @@ const (
 // a time, starts each started batch's tasks one after another, and runs
 // requested environment checks one at a time, each in a slot.
 // It looks at the pull request of each task Decide watches on a clock of its
-// own, and reads a task whose drive or read failed again on another; neither
+// own, unless NoLooks, and reads a task whose drive or read failed again on another; neither
 // decides anything, and both are kept in memory only, as is the check it runs.
 // What else it keeps is a cache of the store, so a new Scheduler carries on
 // where an old one stopped.
@@ -50,6 +50,7 @@ type Scheduler struct {
 	Tick    time.Duration                 // 0 means 2 seconds
 	Only    func(store.Task) bool         // nil: every task
 	Checks  bool                          // also run requested environment checks
+	NoLooks bool                          // look at no pull request Decide watches; the look before a publish is the publish's own
 	OnError func(taskID int64, err error) // an error met, not the end of ctx; taskID 0 when no task's; nil drops it
 
 	once    sync.Once
@@ -421,6 +422,10 @@ func (r *round) busy() int {
 // watch looks at the task's pull request when its next look is due, off the
 // pass's goroutine and in no slot, and returns why the task waits.
 func (s *Scheduler) watch(ctx context.Context, r *round, id int64, a Action, now time.Time) string {
+	if s.NoLooks {
+		return a.Why
+	}
+
 	p := r.polls[id]
 	if p == nil {
 		p = &poll{} // due at once: a new Scheduler looks in its first pass

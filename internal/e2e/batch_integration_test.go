@@ -381,3 +381,52 @@ func TestBatchRetriesAFailedTask(t *testing.T) {
 		assert.Equal(t, "done", got.Status, "task %d", i+1)
 	}
 }
+
+// TestBatchRunFromTheCommandLine makes a batch of two drafts with the verbs and
+// runs it with batch run alone, with no server, against the fake GitHub: both
+// tasks are verified, the second from the first's commit, into one draft pull
+// request that holds both commits.
+func TestBatchRunFromTheCommandLine(t *testing.T) {
+	t.Parallel()
+
+	mock := mockapi.Start(t, []mockapi.Step{addFile("one"), done, addFile("two"), done})
+	in := setup(t, mock.HostURL())
+	fake, bare := in.forge()
+
+	// The verify passes two.txt only beside one.txt. With no CI, a look at the
+	// complete batch's pull request would mark it ready.
+	in.ok("project", "add", "notes", "--repo", in.repo, "--verify", verify+" && { test ! -e two.txt || test -e one.txt; }")
+	in.ok("project", "set", "notes", "--switch", "readiness=off", "--switch", "review=off", "--no-ci", "on")
+	in.ok("project", "check", "notes")
+
+	tasks := []string{in.task("notes"), in.task("notes")}
+	id := strings.TrimSpace(in.ok("batch", "add", "notes", "--name", "Two notes", "--tasks", strings.Join(tasks, ",")))
+
+	run := in.cavu("", "batch", "run", id)
+	require.Zero(t, run.code, run)
+
+	show := in.ok("batch", "show", id)
+
+	var marks []string
+	for _, v := range values(show, "task:") {
+		marks = append(marks, strings.Fields(v)[1])
+	}
+
+	assert.Equal(t, []string{"verified", "verified"}, marks, show)
+
+	pulls := fake.Pulls()
+	require.Len(t, pulls, 1, "one pull request for the batch")
+	assert.True(t, pulls[0].Draft, "batch run alone marks nothing ready")
+	assert.Equal(t, engine.BranchName("Two notes"), pulls[0].Head)
+
+	heads := make([]string, len(tasks))
+
+	for i, task := range tasks {
+		exported := payloads[engine.ExportedPayload](t, shown(in.ok("task", "show", task, "--events")), "exported")
+		require.Len(t, exported, 1)
+		heads[i] = exported[0].HeadCommit
+	}
+
+	commits := strings.Fields(gitrepo.Git(t, bare, "log", "--format=%H", "main.."+pulls[0].Head))
+	assert.Equal(t, []string{heads[1], heads[0]}, commits, "the branch holds both tasks' commits and nothing else")
+}

@@ -47,7 +47,7 @@ cavu task retry ID                  # run it again after fixing the cause
 cavu task cancel ID                 # give up on it
 ```
 
-Then `cavu task run ID` again for an answer or a retry. A retry of one of the pull request's stops but `push_rejected` is taken up by `cavu serve` at its next look, and `task run` returns at once there ([below](#the-pull-request)). A verb that drives containers holds the data directory's lock while it runs, so a second one is refused with a message naming the lock.
+Then `cavu task run ID` again for an answer or a retry. For a task of a batch, `task run` is refused and names `cavu batch run`, which runs the batch on ([Batches](batches.md#batch-run)). A retry of one of the pull request's stops but `push_rejected` is taken up by `cavu serve` at its next look, and `task run` returns at once there ([below](#the-pull-request)). A verb that drives containers holds the data directory's lock while it runs, so a second one is refused with a message naming the lock.
 
 Open a cancelled task in the web app and press **Restore to draft**. The task keeps its number, details, dependencies, images and history. If the cancelled run is still releasing its resources, restoration finishes automatically after cleanup. Press **Start** when you want a fresh run. If an earlier run recorded a base commit, the fresh run uses that commit, but for a task restored from a batch, which comes back out of it and starts from the base branch as it is then.
 
