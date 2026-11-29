@@ -2190,6 +2190,20 @@ func (h *harness) described(id int64) []engine.DescribedPayload {
 	return out
 }
 
+// startAfterText lets each task's held prepare go once the text of the task
+// before it is recorded, as a real run outlasts a write: a text is due only
+// until a later task is verified.
+func (h *harness) startAfterText(g *gates, tasks []int64) {
+	h.t.Helper()
+
+	for i, id := range tasks {
+		h.eventually(func() bool {
+			return slices.Equal(g.held("prepare"), []int64{id}) && (i == 0 || len(h.described(tasks[i-1])) == 1)
+		})
+		g.let(h.t, "prepare", id)
+	}
+}
+
 // covers asserts that body holds the planted summaries and assumptions of the
 // first n of size tasks, in order, and none of the others'.
 func covers(t *testing.T, body string, n, size int) {
@@ -2278,8 +2292,10 @@ func TestBatchTextFromTheRecord(t *testing.T) {
 		h := newHarness(t)
 		b := h.batchUnderWay(3)
 		h.plantRuns("aaa111", "bbb222", "ccc333")
+		g := h.gate("prepare")
 
 		s := h.schedule(nil)
+		h.startAfterText(g, b.Tasks)
 		h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
 		require.NoError(t, s.stop())
 
@@ -2340,8 +2356,10 @@ func TestBatchTextIsWrittenWhenATaskIsVerified(t *testing.T) {
 	h := newHarness(t)
 	b := h.batchUnderWay(3)
 	h.plantRuns("aaa111", "bbb222", "ccc333")
+	g := h.gate("prepare")
 
 	s := h.schedule(nil)
+	h.startAfterText(g, b.Tasks)
 	h.eventually(func() bool { return len(h.described(b.Tasks[2])) == 1 })
 	s.passes(t, 3)
 	require.NoError(t, s.stop())
