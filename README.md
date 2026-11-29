@@ -23,6 +23,7 @@ Pre-release. The verbs today:
 - `cavu doctor` checks the runtime, the image, the settings, the endpoint and the access to GitHub.
 - `cavu project` adds, changes, lists and shows projects, and checks a project's environment, storing its baseline.
 - `cavu task` adds tasks, each with the tasks it depends on, edits a task's title, body and dependencies until a new or restored task is started or cancelled, lists them, each with whether it needs you (`--needs-you` keeps those that do), shows them, runs one in the sandbox until its pull request opens (with the switch `publish` off, until its change is ready for review) or the task stops, prints a task's diff, and records a person's start, answer, retry, cancel, merge and mark.
+- `cavu batch` lines up a project's draft tasks as a batch, lists, shows, changes, starts and deletes batches, runs one in the sandbox until a task needs you or every task is verified, and skips a task of one, finishes one early or cancels one.
 - `cavu replay` re-runs the marked tasks under a configuration and compares them with the last replay.
 - `cavu serve` drives every started task, watches the pull requests CAVU opened, and serves the web app and the HTTP API until interrupted.
 - `cavu service` runs `cavu serve` as a service of your login, a systemd user unit on Linux or a launchd agent on macOS, and removes it.

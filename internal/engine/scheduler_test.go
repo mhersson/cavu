@@ -830,6 +830,25 @@ func TestSchedulerOnly(t *testing.T) {
 	assert.Empty(t, s.errs())
 }
 
+// A scheduler with NoLooks takes no look at a pull request Decide watches, on
+// any clock: the task waits for what the watch waits for.
+func TestSchedulerNoLooks(t *testing.T) {
+	h := newHarness(t)
+	h.watching()
+	h.runner.observes = []step[engine.Observation]{{res: checksPending}}
+
+	s := h.schedule(func(s *engine.Scheduler) { s.NoLooks = true })
+
+	s.passes(t, 2)
+	h.clock.Advance(time.Hour)
+	s.passes(t, 2)
+
+	assert.Empty(t, h.runner.callsOf("observe"))
+	assert.NotEmpty(t, s.Waiting(h.task.ID))
+	assert.Equal(t, h.why(h.task.ID), s.Waiting(h.task.ID))
+	assert.Empty(t, s.errs())
+}
+
 // A failed drive is not driven again at every pass; an event drives it before
 // its clock comes due and starts the clock again, and each failure is reported.
 // A task the clock finds resting is read again only after an event.

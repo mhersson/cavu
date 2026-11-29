@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,21 +89,34 @@ func (f *fakeRuntime) ImageInfo(_ context.Context, name string) (sandbox.ImageLa
 func (f *fakeRuntime) Runner() engine.Runner { return f.runner }
 
 // fakeRunner answers a project check and a run's actions as a test sets them,
-// records what it is asked, and runs no command.
+// records what it is asked, and runs no command. A batch's drives may overlap,
+// so what it records is guarded.
 type fakeRunner struct {
 	checks     []engine.RunConfig
 	check      engine.PrepareResult
 	suggestion string
 	checkErr   error
 
+	mu         sync.Mutex
 	actions    []engine.ActionKind // prepare, work, verify, review, export and publish, in the order asked
 	work       engine.WorkResult
-	duringWork func(ctx context.Context) // runs inside Work with its context, as a person might act while a session runs
-	published  engine.PublishResult      // the pull request Publish opens; with no number it fails
-	duringLook func(ctx context.Context) // runs inside Observe with its context, before the look fails
+	works      map[int64]engine.WorkResult // a task's own session, in place of work
+	duringWork func(ctx context.Context)   // runs inside Work with its context, as a person might act while a session runs
+	published  engine.PublishResult        // the pull request Publish opens; with no number it fails
+	observed   *engine.Observation         // what a look at a pull request sees; nil fails it, as with GitHub down
+	looked     []int64                     // the task of each look's config, in order
+	duringLook func(ctx context.Context)   // runs inside Observe with its context, before the look ends
 	releases   []release
 	removed    []engine.RunRef // the projects whose volumes were removed
 	removeErr  error
+}
+
+// note records what the runner was asked.
+func (r *fakeRunner) note(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	f()
 }
 
 // release is one Release call, with its context's error at the call.
@@ -119,13 +133,21 @@ func (r *fakeRunner) CheckEnvironment(_ context.Context, c engine.RunConfig) (en
 }
 
 func (r *fakeRunner) Prepare(context.Context, engine.RunConfig) (engine.PrepareResult, error) {
-	r.actions = append(r.actions, engine.KindPrepare)
+	r.note(func() { r.actions = append(r.actions, engine.KindPrepare) })
 
 	return engine.PrepareResult{BaseCommit: "base123", Tools: []string{"go@1.27"}, Baseline: engine.ResultPassed}, nil
 }
 
-func (r *fakeRunner) Work(ctx context.Context, _ engine.RunConfig, _ engine.WorkRequest, progress func(engine.Progress)) (engine.WorkResult, error) {
-	r.actions = append(r.actions, engine.KindWork)
+func (r *fakeRunner) Work(ctx context.Context, c engine.RunConfig, _ engine.WorkRequest, progress func(engine.Progress)) (engine.WorkResult, error) {
+	res := r.work
+
+	r.note(func() {
+		r.actions = append(r.actions, engine.KindWork)
+
+		if w, ok := r.works[c.TaskID]; ok {
+			res = w
+		}
+	})
 
 	progress(engine.Progress{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: "Reading the login handler."}})
 
@@ -137,23 +159,23 @@ func (r *fakeRunner) Work(ctx context.Context, _ engine.RunConfig, _ engine.Work
 		return engine.WorkResult{}, err
 	}
 
-	return r.work, nil
+	return res, nil
 }
 
 func (r *fakeRunner) Verify(context.Context, engine.RunConfig) (engine.VerifyResult, error) {
-	r.actions = append(r.actions, engine.KindVerify)
+	r.note(func() { r.actions = append(r.actions, engine.KindVerify) })
 
 	return engine.VerifyResult{Result: engine.ResultPassed, Command: "make test"}, nil
 }
 
 func (r *fakeRunner) Review(context.Context, engine.RunConfig, engine.ReviewRequest, func(engine.Progress)) (engine.ReviewResult, error) {
-	r.actions = append(r.actions, engine.KindReview)
+	r.note(func() { r.actions = append(r.actions, engine.KindReview) })
 
 	return engine.ReviewResult{Outcome: engine.ReviewReviewed, Asked: engine.Verdict{Pass: true}, Built: engine.Verdict{Pass: true}}, nil
 }
 
 func (r *fakeRunner) Export(_ context.Context, _ engine.RunConfig, commit string) (engine.ExportResult, error) {
-	r.actions = append(r.actions, engine.KindExport)
+	r.note(func() { r.actions = append(r.actions, engine.KindExport) })
 
 	return engine.ExportResult{
 		HeadCommit: commit, Diff: []byte("diff --git a/login.go b/login.go\n"), Bundle: []byte("bundle"), FilesChanged: 1,
@@ -162,7 +184,7 @@ func (r *fakeRunner) Export(_ context.Context, _ engine.RunConfig, commit string
 }
 
 func (r *fakeRunner) Publish(context.Context, engine.RunConfig, engine.PublishRequest) (engine.PublishResult, error) {
-	r.actions = append(r.actions, engine.KindPublish)
+	r.note(func() { r.actions = append(r.actions, engine.KindPublish) })
 
 	if r.published.Number == 0 {
 		return engine.PublishResult{}, errors.New("fake: the runner does not publish")
@@ -173,33 +195,37 @@ func (r *fakeRunner) Publish(context.Context, engine.RunConfig, engine.PublishRe
 
 var errNoPullRequest = errors.New("fake: no pull request")
 
-// Observe, Ready, Reply and Describe are not scripted: each fails, as with GitHub down.
-func (r *fakeRunner) Observe(ctx context.Context, _ engine.RunConfig, _ int) (engine.Observation, error) {
+func (r *fakeRunner) Observe(ctx context.Context, c engine.RunConfig, _ int) (engine.Observation, error) {
+	r.note(func() { r.looked = append(r.looked, c.TaskID) })
+
 	if r.duringLook != nil {
 		r.duringLook(ctx)
+	}
+
+	if r.observed != nil {
+		return *r.observed, nil
 	}
 
 	return engine.Observation{}, errNoPullRequest
 }
 
+// Ready and Reply fail, as with GitHub down; Describe writes a batch's text.
 func (r *fakeRunner) Ready(context.Context, engine.RunConfig, string) error { return errNoPullRequest }
 
 func (r *fakeRunner) Reply(context.Context, engine.RunConfig, int, string) error {
 	return errNoPullRequest
 }
 
-func (r *fakeRunner) Describe(context.Context, engine.RunConfig, int, string) error {
-	return errNoPullRequest
-}
+func (r *fakeRunner) Describe(context.Context, engine.RunConfig, int, string) error { return nil }
 
 func (r *fakeRunner) RemoveProject(_ context.Context, ref engine.RunRef) error {
-	r.removed = append(r.removed, ref)
+	r.note(func() { r.removed = append(r.removed, ref) })
 
 	return r.removeErr
 }
 
 func (r *fakeRunner) Release(ctx context.Context, ref engine.RunRef, remove engine.Remove) error {
-	r.releases = append(r.releases, release{ref, remove, ctx.Err()})
+	r.note(func() { r.releases = append(r.releases, release{ref, remove, ctx.Err()}) })
 
 	return nil
 }
