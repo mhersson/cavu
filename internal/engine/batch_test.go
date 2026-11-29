@@ -3851,6 +3851,8 @@ func TestSettleIsNotFooledByAPersonsWrite(t *testing.T) {
 			h := newHarness(t)
 			b := h.stopFor(h.batchAt(3, 1), 1)
 			h.loop.Store = &listing{Store: h.spy, at: b.Tasks[1], hook: func() { assert.NoError(t, act.do(h.loop, context.Background(), b)) }}
+			// The pull request as the batch left it, for a look the watcher may take before the stop.
+			h.runner.forge = &fakeForge{o: engine.Observation{State: engine.PROpen, Draft: true, Head: heads[0], Checks: engine.ChecksPending}}
 
 			s := h.schedule(nil)
 			s.passes(t, 1)
