@@ -50,6 +50,7 @@ type Facts struct {
 	StartCommit                string                // what the task's first run recorded as its start commit, which every later run keeps
 	Section                    string                // a task of a batch's own part of the batch's text, from its newest publish
 	Described                  DescribedPayload      // what the newest text CAVU wrote on its batch's pull request from this task covers
+	DescribedEventID           int64                 // the event that recorded Described, 0 for none
 	MergedHead                 string                // the head a look that saw the pull request merged showed
 	Cancel                     HumanCancelledPayload // a cancel through a batch, the engine's or a person's: its batch and why; empty for a cancel of the task alone
 
@@ -274,7 +275,7 @@ func (f *Facts) apply(e store.Event) {
 	case Replied:
 		f.Replied = true
 	case Described:
-		f.Described = decode[DescribedPayload](e.Payload)
+		f.Described, f.DescribedEventID = decode[DescribedPayload](e.Payload), e.ID
 	case Exported:
 		f.Exported, f.Export = true, decode[ExportedPayload](e.Payload)
 	case Published:

@@ -180,15 +180,15 @@ type BatchState struct {
 	Heads    []string // every head its tasks published or took back
 	Status   Status
 
-	Described DescribedPayload // what the newest text CAVU wrote on the batch's pull request covers
+	Described DescribedPayload // what the text CAVU recorded last on the batch's pull request covers
 }
 
 // over reports a batch that is done or cancelled.
 func (s BatchState) over() bool { return s.Status == StatusDone || s.Status == StatusCancelled }
 
-// textDue reports whether the newest text written on the batch's pull request
+// textDue reports whether the text recorded last on the batch's pull request
 // covers fewer tasks than are verified, or does not say the batch is complete
-// once it is. Once a text said so, none is due again: a person may edit it from there.
+// once it is. Once it says so, none is due again: a person may edit it from there.
 func (s BatchState) textDue() bool {
 	d := s.Described
 
@@ -239,6 +239,8 @@ func BatchStateOf(b store.Batch, facts []Facts) BatchState {
 	s := BatchState{Verified: make([]bool, len(facts)), Current: -1, Watcher: -1}
 	merged, closed := false, false
 
+	var newest int64 // the event that recorded s.Described
+
 	for i, f := range facts {
 		s.Verified[i] = f.Verified
 
@@ -254,7 +256,12 @@ func BatchStateOf(b store.Batch, facts []Facts) BatchState {
 		}
 
 		merged, closed = merged || f.Merged || f.MergedHead != "", closed || f.Cancelled
-		s.Described.Tasks, s.Described.Complete = max(s.Described.Tasks, f.Described.Tasks), s.Described.Complete || f.Described.Complete
+
+		// The text recorded last is the one on the pull request, though an older
+		// task's write may land after a newer one's.
+		if f.DescribedEventID > newest {
+			newest, s.Described = f.DescribedEventID, f.Described
+		}
 	}
 
 	if b.StartedAt != nil && (s.Current < 0 || b.FinishedAt != nil) {
