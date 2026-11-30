@@ -889,3 +889,33 @@ func TestTheLooksFinishABacklogFromWhereTheLastStopped(t *testing.T) {
 	require.NotNil(t, stored.ImportCursor)
 	assert.True(t, read.Add(time.Minute).Equal(*stored.ImportCursor), "a restart goes on from there too")
 }
+
+func TestAStartedTaskGetsTheSlotBeforeScreens(t *testing.T) {
+	h := newHarness(t) // its task is started
+	h.set("concurrency", "1")
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+
+	for i := range 3 {
+		h.deliver(issueAt(int64(10+i), 10+i, h.clock.Now()))
+	}
+
+	g := h.gate("prepare")
+	r := h.schedule(func(s *engine.Scheduler) { s.Issues = true })
+
+	h.eventually(func() bool { return len(g.held("prepare")) == 1 }, "the started task took the one slot")
+
+	r.passes(t, 3)
+	assert.Empty(t, h.runner.callsOf("screen"), "no screen while the started task holds the slot")
+
+	g.free("prepare")
+
+	h.eventually(func() bool {
+		r.Nudge()
+
+		return len(h.runner.callsOf("screen")) == 3
+	}, "the screens run once the slot is free")
+
+	require.NoError(t, r.stop())
+	assert.Equal(t, engine.StatusInReview, h.statusOf(h.task.ID))
+}

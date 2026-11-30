@@ -41,7 +41,8 @@ const (
 // a time, starts each started batch's tasks one after another, and runs
 // requested environment checks one at a time, each in a slot. With Issues it
 // also looks for each importing project's new issues on a clock of its own and
-// screens the issues it took in one at a time, in the lane of the checks.
+// screens the issues it took in one at a time, in the lane of the checks and
+// only in a slot no started task waits for.
 // It looks at the pull request of each task Decide watches on a clock of its
 // own, unless NoLooks, and reads a task whose drive or read failed again on another; neither
 // decides anything, and both are kept in memory only, as is the check it runs.
@@ -359,11 +360,11 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 
 	if s.Issues {
 		s.lookForIssues(ctx, r, now)
-
-		if !r.checking && r.screening == 0 && r.busy() < slots {
-			s.screenNext(ctx, r, ids, now)
-		}
 	}
+
+	// A task a person started takes a free slot before a screen of an issue
+	// nobody started yet, so new issues never keep started work waiting.
+	starved := false
 
 	for _, snap := range acts {
 		id := snap.Task.ID
@@ -385,7 +386,7 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 		case slotless(a.Kind) || r.busy() < slots:
 			s.drive(ctx, r, snap, !slotless(a.Kind))
 		default:
-			why = WaitingForSlot
+			why, starved = WaitingForSlot, true
 		}
 
 		s.mu.Lock()
@@ -395,6 +396,10 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 			delete(s.waiting, id)
 		}
 		s.mu.Unlock()
+	}
+
+	if s.Issues && !starved && !r.checking && r.screening == 0 && r.busy() < slots {
+		s.screenNext(ctx, r, ids, now)
 	}
 }
 
