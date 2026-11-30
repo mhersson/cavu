@@ -475,11 +475,17 @@ func (l *Loop) screenConfig(ctx context.Context, p store.Project, s Snapshot) (*
 		}
 	}
 
+	im, err := l.Store.ImportOf(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	var c ScreenConfig
 
 	c.InstanceID, c.Image = rc.InstanceID, l.Image
 	c.Repo.URL, c.Repo.Access = p.RepoURL, rc.Repo.Access
 	c.Issue.Number, c.Issue.Title, c.Issue.Body = s.Facts.Import.Number, t.Title, t.Body
+	c.Issue.Repo, c.Issue.ID = im.Repo, im.IssueID
 	c.Images = p.Issues.Images
 	c.Endpoint = rc.Endpoint
 	c.Agent.Model, c.Agent.Effort, c.Agent.Timeout = rc.Agent.Review.Model, rc.Agent.Review.Effort, screenTimeout

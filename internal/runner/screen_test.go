@@ -129,6 +129,12 @@ func issueServer(t *testing.T, srcs ...string) (*forge.Client, string, *httptest
 	var srv *httptest.Server
 
 	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/repos/o/n" {
+			_, _ = w.Write([]byte(`{"id": 4242}`))
+
+			return
+		}
+
 		if r.URL.Path != "/api/v3/repos/o/n/issues/7" {
 			http.NotFound(w, r)
 
@@ -140,7 +146,7 @@ func issueServer(t *testing.T, srcs ...string) (*forge.Client, string, *httptest
 			html.WriteString(`<p><img src="` + strings.ReplaceAll(s, "HOST", srv.Listener.Addr().String()) + `"></p>`)
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "number": 7, "body_html": html.String()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 9001, "number": 7, "body_html": html.String()})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -172,6 +178,7 @@ func TestScreenFetchesTheIssuesImagesBeforeItsSession(t *testing.T) {
 
 	c := screenConfig()
 	c.Repo.URL, c.Images = url, true
+	c.Issue.Repo, c.Issue.ID = host+"/4242", 9001
 
 	res, err := r.Screen(t.Context(), c)
 	require.NoError(t, err)
@@ -214,6 +221,7 @@ func TestScreenWithAnImageThatCannotBeFetchedGivesNoVerdict(t *testing.T) {
 
 	c := screenConfig()
 	c.Repo.URL, c.Images = url, true
+	c.Issue.Repo, c.Issue.ID = host+"/4242", 9001
 
 	res, err := r.Screen(t.Context(), c)
 	require.NoError(t, err)
@@ -221,4 +229,38 @@ func TestScreenWithAnImageThatCannotBeFetchedGivesNoVerdict(t *testing.T) {
 	assert.NotContains(t, res.Detail, "signed-secret", "a signed address stays out of the record")
 	assert.Empty(t, d.specs, "no session screens a part of the issue")
 	assert.Equal(t, "destroy", f.calls()[len(f.calls())-1])
+}
+
+func TestScreenReadsNoImageOfAnotherRepositorysIssue(t *testing.T) {
+	client, url, srv := issueServer(t, "https://HOST/user-attachments/assets/a1")
+	host := srv.Listener.Addr().String()
+
+	f := newFake()
+	d := &fakeAgent{results: []driver.Result{answered(`{"verdict":"pass","trigger":""}`)}}
+	r := f.workRunner(d)
+	r.forge = client
+
+	for _, imported := range []struct {
+		name string
+		repo string
+		id   int64
+	}{
+		{"issue 7 of another repository", "github.com/77", 9001},
+		{"another issue numbered 7 on the same host", host + "/4242", 12},
+	} {
+		t.Run(imported.name, func(t *testing.T) {
+			c := screenConfig()
+			c.Repo.URL, c.Images = url, true
+			c.Issue.Repo, c.Issue.ID = imported.repo, imported.id
+
+			res, err := r.Screen(t.Context(), c)
+			require.NoError(t, err)
+			assert.Equal(t, engine.ScreenIncomplete, res.Outcome, "it stays held")
+			assert.NotEmpty(t, res.Detail)
+			assert.Empty(t, res.Images)
+		})
+	}
+
+	assert.Empty(t, f.opened, "no sandbox fetched anything")
+	assert.Empty(t, d.specs, "no session screened")
 }

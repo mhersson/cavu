@@ -95,25 +95,30 @@ func TestIssueImagesAreTheIssuesAttachments(t *testing.T) {
 		`<p><img src="https://github.com/user-attachments/assets/3f2"></p>`
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/o/n", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id": 4242}`))
+	})
 	mux.HandleFunc("GET /repos/o/n/issues/7", func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		assert.Equal(t, "application/vnd.github.full+json", r.Header.Get("Accept"))
 		assert.Empty(t, r.Header.Get("If-None-Match"), "signed addresses expire, so no cached answer is used")
 
 		w.Header().Set("ETag", `"same"`)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "number": 7, "body": "", "body_html": html})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 9001, "number": 7, "body": "", "body_html": html})
 	})
 
 	c := newTestClient(t, nil, "api.github.com", mux, nil)
 
 	for range 2 {
-		urls, err := c.IssueImages(t.Context(), testRepo, Access{Token: testToken}, 7)
+		set, err := c.IssueImages(t.Context(), testRepo, Access{Token: testToken}, 7)
 		require.NoError(t, err)
+		assert.Equal(t, "github.com/4242", set.Repo, "the repository it read, by its identity")
+		assert.Equal(t, int64(9001), set.ID, "the issue it read, by its id")
 		assert.Equal(t, []string{
 			"https://private-user-images.githubusercontent.com/1/2-abc.png?jwt=x&y=1",
 			"https://github.com/user-attachments/assets/3f2",
 			"https://user-images.githubusercontent.com/old.png",
-		}, urls)
+		}, set.Images)
 	}
 
 	assert.Equal(t, int32(2), reads.Load())

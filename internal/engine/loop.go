@@ -64,6 +64,7 @@ type Store interface {
 	ImportIssue(ctx context.Context, im store.Import, t store.Task, first store.Event) (store.Import, bool, error)
 	AppendKeeping(ctx context.Context, taskID, expectLast int64, uploads []*store.Upload, events []store.Event, usage []store.Usage) ([]store.Image, error)
 	Imports(ctx context.Context) ([]store.Import, error)
+	ImportOf(ctx context.Context, taskID int64) (store.Import, error)
 	SetImportFault(ctx context.Context, id int64, fault string, at time.Time) error
 }
 

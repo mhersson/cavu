@@ -334,6 +334,10 @@ type ScreenConfig struct {
 	Issue struct {
 		Number      int
 		Title, Body string // the task's, which the agent would read
+		// The issue as its import recorded it, which images come from alone:
+		// the repository's identity and the forge's id for the issue.
+		Repo string
+		ID   int64
 	}
 	Images   bool
 	Endpoint struct{ Mode, URL, AuthHeader, Credential string }

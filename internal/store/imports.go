@@ -121,3 +121,18 @@ func (s *Store) Imports(ctx context.Context) ([]Import, error) {
 
 	return out, rows.Err()
 }
+
+// ImportOf returns the import of the task, or ErrNotFound for a task not
+// imported from an issue.
+func (s *Store) ImportOf(ctx context.Context, taskID int64) (Import, error) {
+	im, err := scanImport(s.db.QueryRowContext(ctx, `SELECT `+importColumns+` FROM issue_imports WHERE task_id = ?`, taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Import{}, ErrNotFound
+	}
+
+	if err != nil {
+		return Import{}, fmt.Errorf("import of task %d: %w", taskID, err)
+	}
+
+	return im, nil
+}

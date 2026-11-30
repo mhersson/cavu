@@ -227,6 +227,8 @@ func TestAPassingScreenMakesAnOrdinaryDraft(t *testing.T) {
 	assert.Equal(t, "Save crashes", c.Issue.Title)
 	assert.Contains(t, c.Issue.Body, "Pressing save crashes the app.")
 	assert.Equal(t, 7, c.Issue.Number)
+	assert.Equal(t, "github.com/4242", c.Issue.Repo, "images come from the issue its import recorded")
+	assert.Equal(t, int64(7), c.Issue.ID)
 	assert.Equal(t, "model-a", c.Agent.Model, "the review role's model, which falls back on the work model")
 	assert.Equal(t, "inst-1", c.InstanceID)
 

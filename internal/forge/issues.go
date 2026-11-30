@@ -134,20 +134,35 @@ func (c *Client) identity(ctx context.Context, r Repo, token string) (string, er
 // imgSrc finds the address of each image of an issue's rendered body.
 var imgSrc = regexp.MustCompile(`(?i)<img\s[^>]*?\bsrc="([^"]*)"`)
 
-// IssueImages returns the addresses of the images uploaded to the issue, in
-// the order its body shows them now, at most MaxIssueImages. They are read
-// from the body GitHub renders, whose addresses of a private repository's
-// images are signed and expire minutes later, so this reads past the cache.
-// An image the body links from anywhere else is left out.
-func (c *Client) IssueImages(ctx context.Context, r Repo, a Access, number int) ([]string, error) {
+// IssueImageSet is an issue as IssueImages reads it: the repository's identity
+// and the issue's id, which tell whether it is the issue a caller means, and
+// the addresses of its images.
+type IssueImageSet struct {
+	Repo   string
+	ID     int64
+	Images []string
+}
+
+// IssueImages reads the issue with number on r: its repository's identity, its
+// id, and the addresses of the images uploaded to it, in the order its body
+// shows them now, at most MaxIssueImages. They are read from the body GitHub
+// renders, whose addresses of a private repository's images are signed and
+// expire minutes later, so this reads past the cache. An image the body links
+// from anywhere else is left out.
+func (c *Client) IssueImages(ctx context.Context, r Repo, a Access, number int) (IssueImageSet, error) {
 	token, err := c.Token(ctx, r, a, ForIssues)
 	if err != nil {
-		return nil, err
+		return IssueImageSet{}, err
+	}
+
+	repo, err := c.identity(ctx, r, token)
+	if err != nil {
+		return IssueImageSet{}, err
 	}
 
 	req, err := c.newRequest(ctx, http.MethodGet, r.restURL()+r.path()+"/issues/"+strconv.Itoa(number), token, nil)
 	if err != nil {
-		return nil, err
+		return IssueImageSet{}, err
 	}
 
 	req.Header.Set("Accept", "application/vnd.github.full+json")
@@ -155,12 +170,12 @@ func (c *Client) IssueImages(ctx context.Context, r Repo, a Access, number int) 
 
 	resp, err := c.do(req)
 	if err != nil {
-		return nil, err
+		return IssueImageSet{}, err
 	}
 
 	var it issueJSON
 	if err := resp.decode(&it); err != nil {
-		return nil, err
+		return IssueImageSet{}, err
 	}
 
 	var out []string
@@ -176,7 +191,7 @@ func (c *Client) IssueImages(ctx context.Context, r Repo, a Access, number int) 
 		}
 	}
 
-	return out, nil
+	return IssueImageSet{Repo: repo, ID: it.ID, Images: out}, nil
 }
 
 // attachment reports whether src is an image uploaded to an issue of r, on a

@@ -67,15 +67,26 @@ func (r *Runner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.Scre
 	)
 
 	if c.Images {
+		var set forge.IssueImageSet
+
 		err := forgeCall(rc, func(rp forge.Repo, a forge.Access) (err error) {
 			repo = rp
-			urls, err = r.forge.IssueImages(ctx, rp, a, c.Issue.Number)
+			set, err = r.forge.IssueImages(ctx, rp, a, c.Issue.Number)
 
 			return err
 		})
 		if err != nil {
 			return engine.ScreenResult{}, err
 		}
+
+		// The number is the project's repository's now, which may be another than the issue's.
+		if set.Repo != c.Issue.Repo || set.ID != c.Issue.ID {
+			return engine.ScreenResult{Outcome: engine.ScreenIncomplete, Detail: fmt.Sprintf(
+				"Issue %d of the project's repository is not the issue this task was imported from, so the screen reads no image from it: point the project back at the issue's repository, or turn its issue images off.",
+				c.Issue.Number)}, nil
+		}
+
+		urls = set.Images
 	}
 
 	sb, err := r.sandbox(engine.RunRef{InstanceID: c.InstanceID, Image: c.Image})
