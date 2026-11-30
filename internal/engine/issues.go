@@ -417,7 +417,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	defer discard(staged)
 
 	end := ScreenEndedPayload{
-		Outcome: res.Outcome, Detail: res.Detail, Images: len(staged), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
+		Outcome: res.Outcome, Detail: res.Detail, Images: len(staged), LeftOut: res.LeftOut, Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
 	}
 
 	if res.Outcome == ScreenFlag {

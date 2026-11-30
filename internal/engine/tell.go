@@ -226,6 +226,10 @@ func screenText(p ScreenEndedPayload) string {
 		images = fmt.Sprintf(", with %s it screened", counted(p.Images, "image"))
 	}
 
+	if p.LeftOut > 0 {
+		images += fmt.Sprintf(", leaving out %s too large or of no type a task's image has", counted(p.LeftOut, "image"))
+	}
+
 	switch p.Outcome {
 	case ScreenPass:
 		return "the issue passed its screen" + images + ", and the task is an ordinary draft"

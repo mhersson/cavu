@@ -264,3 +264,31 @@ func TestScreenReadsNoImageOfAnotherRepositorysIssue(t *testing.T) {
 	assert.Empty(t, f.opened, "no sandbox fetched anything")
 	assert.Empty(t, d.specs, "no session screened")
 }
+
+func TestScreenLeavesOutAnImageTooLargeAndScreensTheRest(t *testing.T) {
+	client, url, srv := issueServer(t, "https://HOST/user-attachments/assets/huge", "https://HOST/user-attachments/assets/small")
+	host := srv.Listener.Addr().String()
+
+	f := newFake()
+	limit := strconv.FormatInt(engine.ImageMaxBytes, 10)
+	f.results[stepName(scriptArgv(fetchScript, issueImagesDir+"/1", "https://"+host+"/user-attachments/assets/huge", limit))] = sandbox.Result{
+		ExitCode: curlFileTooLarge, Output: "curl: (63) Maximum file size exceeded",
+	}
+	f.out = map[string][]byte{issueImagesDir + "/2": pngImage(t)}
+
+	d := &fakeAgent{results: []driver.Result{answered(`{"verdict":"pass","trigger":""}`)}}
+	r := f.workRunner(d)
+	r.forge = client
+
+	c := screenConfig()
+	c.Repo.URL, c.Images = url, true
+	c.Issue.Repo, c.Issue.ID = host+"/4242", 9001
+
+	res, err := r.Screen(t.Context(), c)
+	require.NoError(t, err)
+	assert.Equal(t, engine.ScreenPass, res.Outcome, "a screenshot over the limit ends in a verdict, not in a retry that cannot finish")
+	assert.Equal(t, 1, res.LeftOut)
+	require.Len(t, res.Images, 1)
+	require.Len(t, d.specs, 1)
+	assert.Len(t, d.specs[0].Images, 1, "the session screens the image that fits")
+}

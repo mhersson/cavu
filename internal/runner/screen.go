@@ -36,6 +36,8 @@ const (
 	fetchTimeout = 2 * time.Minute
 	// maxIssueURLs bounds the addresses a screen's prompt lists.
 	maxIssueURLs = 50
+	// curlFileTooLarge is curl's exit code for a file larger than --max-filesize allows.
+	curlFileTooLarge = 63
 )
 
 // fetchScript fetches the address $2 into the file $1 through the bridge,
@@ -137,7 +139,10 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 		return engine.ScreenResult{}, err
 	}
 
-	var images []engine.TaskImage
+	var (
+		images  []engine.TaskImage
+		leftOut int
+	)
 
 	if len(urls) > 0 {
 		a, err := st.up(ctx, sandbox.PhaseReadOnly, sidecarRequest(forge.ImageHosts(repo)))
@@ -146,7 +151,7 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 		}
 
 		var problem string
-		if images, problem, err = fetchImages(ctx, a, urls); err != nil || problem != "" {
+		if images, leftOut, problem, err = fetchImages(ctx, a, urls); err != nil || problem != "" {
 			return engine.ScreenResult{Outcome: engine.ScreenIncomplete, Detail: problem}, err
 		}
 	}
@@ -174,7 +179,7 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 	st.watching(nil)
 
 	res := s.screenResult(dr, limit)
-	res.Images, res.Usage = images, s.usage(dr.Usage)
+	res.Images, res.LeftOut, res.Usage = images, leftOut, s.usage(dr.Usage)
 
 	return res, err
 }
@@ -189,11 +194,8 @@ func sidecarRequest(hosts []string) sidecar.ProxyRequest {
 // have, until they would hold more than a task's images may together. One that
 // cannot be fetched is a problem, which names it by its place alone: its
 // address may carry a signature.
-func fetchImages(ctx context.Context, a container, urls []string) ([]engine.TaskImage, string, error) {
-	var (
-		out  []engine.TaskImage
-		held int64
-	)
+func fetchImages(ctx context.Context, a container, urls []string) (out []engine.TaskImage, leftOut int, problem string, err error) {
+	var held int64
 
 	hide := redact.New(urls...)
 	limit := strconv.FormatInt(engine.ImageMaxBytes, 10)
@@ -204,28 +206,40 @@ func fetchImages(ctx context.Context, a container, urls []string) ([]engine.Task
 
 		res, err := a.Run(ctx, cmd, fetchTimeout)
 		if err != nil {
-			return nil, "", err
+			return nil, 0, "", err
+		}
+
+		// An image that says it is too large stays too large: it is left out, as one
+		// found too large as it is copied, and no retry of the screen fetches it again.
+		if res.ExitCode == curlFileTooLarge && !res.TimedOut {
+			leftOut++
+
+			continue
 		}
 
 		if res.ExitCode != 0 || res.TimedOut {
-			return nil, fmt.Sprintf("Image %d of the issue could not be fetched: %s", i+1, hide(strings.TrimSpace(output(res, fetchTimeout)))), nil
+			return nil, 0, fmt.Sprintf("Image %d of the issue could not be fetched: %s", i+1, hide(strings.TrimSpace(output(res, fetchTimeout)))), nil
 		}
 
 		b := &limitedBuffer{most: engine.ImageMaxBytes}
 
 		err = a.CopyOut(ctx, file, b)
 		if errors.Is(err, errImageTooLarge) {
+			leftOut++
+
 			continue
 		}
 
 		if err != nil {
-			return nil, "", err
+			return nil, 0, "", err
 		}
 
 		data := b.buf.Bytes()
 		typ := http.DetectContentType(data)
 
 		if !slices.Contains(engine.ImageTypes, typ) || held+int64(len(data)) > engine.TaskImagesMaxBytes {
+			leftOut++
+
 			continue
 		}
 
@@ -233,7 +247,7 @@ func fetchImages(ctx context.Context, a container, urls []string) ([]engine.Task
 		out = append(out, engine.TaskImage{Name: fmt.Sprintf("image-%d", i+1), Type: typ, Data: data})
 	}
 
-	return out, "", nil
+	return out, leftOut, "", nil
 }
 
 // limitedBuffer fails a write that would take it past most bytes, which stops

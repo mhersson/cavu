@@ -358,6 +358,7 @@ type ScreenConfig struct {
 type ScreenResult struct {
 	Outcome, Trigger, Detail string
 	Images                   []TaskImage
+	LeftOut                  int // the issue's images left out, as larger than a task's image may be or no image a task may have
 	Turns                    int
 	CostEstimateUSD          float64
 	Usage                    []store.Usage
