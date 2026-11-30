@@ -132,6 +132,14 @@ func (r *fakeRunner) CheckEnvironment(context.Context, engine.RunConfig) (engine
 	return engine.PrepareResult{}, "", nil
 }
 
+func (r *fakeRunner) NewIssues(context.Context, engine.IssueQuery) ([]engine.Issue, error) {
+	return nil, nil
+}
+
+func (r *fakeRunner) Screen(context.Context, engine.ScreenConfig) (engine.ScreenResult, error) {
+	return engine.ScreenResult{Outcome: engine.ScreenPass}, nil
+}
+
 type env struct {
 	store   *store.Store
 	loop    *engine.Loop

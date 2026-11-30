@@ -351,3 +351,9 @@ details.sect[open] {
     padding: 16px 10px;
   }
 }
+
+/* GitHub's mark is a filled shape, not a line. */
+.ic.gh {
+  fill: currentColor;
+  stroke: none;
+}

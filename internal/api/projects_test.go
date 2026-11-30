@@ -28,7 +28,7 @@ func TestProjectsRoundTrip(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"id": 1, "name": "web", "repo_url": "https://example.com/web.git", "base_branch": "main",
 		"setup_command": "", "verify_command": "make test", "verify_waived": false,
 		"tool_overrides": {}, "egress_hosts": [], "env": {}, "secret_vars": [], "switches": %s, "caps": {},
-		"no_ci": false, "ignored_checks": [], "review_bots": [], "forge_credential": "", "runnable": false, "baseline": null,
+		"no_ci": false, "ignored_checks": [], "review_bots": [], "forge_credential": "", "import_issues": false, "import_since": null, "issue_images": false, "runnable": false, "baseline": null,
 		"check": {"requested_at": null, "started_at": null, "tools": [], "ignored_tools": [], "failed_step": "", "verify_suggestion": "",
 			"fault": "", "commit": "", "output": ""}}`, switches), created)
 

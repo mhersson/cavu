@@ -14,10 +14,12 @@ import (
 
 // titles are a notification's words for each way a task needs a person.
 var titles = map[string]string{
-	engine.ClearAnswer: "Needs an answer",
-	engine.NeedsReview: "Ready for review",
-	engine.ClearRetry:  "Stopped",
-	engine.NeedsTake:   "A change to take",
+	engine.ClearAnswer:  "Needs an answer",
+	engine.NeedsReview:  "Ready for review",
+	engine.ClearRetry:   "Stopped",
+	engine.NeedsTake:    "A change to take",
+	engine.NeedsFlagged: "Issue flagged",
+	engine.NeedsScreen:  "Screen failed",
 }
 
 // Notifier pushes each way a task comes to need a person to every subscribed

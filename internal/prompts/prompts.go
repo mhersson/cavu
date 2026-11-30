@@ -32,6 +32,11 @@ const (
 	Comments       = "comments"         // a reviewer's requests on the pull request, to the session that did the work; takes CommentsData
 	PullRequest    = "pull_request"     // the text of the pull request CAVU opens, not a prompt; takes the engine's PullRequestData
 	Reply          = "reply"            // CAVU's comment on its pull request after a follow-up run, not a prompt; takes ReplyData
+	Screen         = "screen"           // an imported issue, to the session that screens it; takes ScreenData
+
+	// ScreenInstructions, appended to the system prompt of the session that
+	// screens an imported issue, takes no data.
+	ScreenInstructions = "screen_instructions"
 
 	BatchPullRequest = "batch_pull_request" // the text of a batch's pull request, not a prompt; takes the engine's BatchTextData
 	BatchSection     = "batch_section"      // one task's part of that text, not a prompt; takes the engine's BatchSectionData
@@ -118,6 +123,15 @@ type ReviewComment struct {
 
 // CommentsData fills the comments prompt.
 type CommentsData struct{ Comments []ReviewComment }
+
+// ScreenData fills the screen prompt: the issue's title and body as its task
+// holds them, between two lines of Boundary, a marker the issue cannot know;
+// the addresses its text holds; and how many images come before the prompt.
+type ScreenData struct {
+	Boundary, Title, Body string
+	URLs                  []string
+	Images                int
+}
 
 // ReplyData fills CAVU's comment after a follow-up run: the task, its
 // session's summary, whether the run changed the code, and the name of the

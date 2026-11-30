@@ -40,6 +40,13 @@ It also lists what the Claude Code adapter assumes of the pinned Claude Code ver
 - Assumption: a fresh reviewer finds defects the working session misses, and a second or later fix round still improves the result.
 - Comparison to retire it: replay the same reference set with `cavu replay --no-review`, and have a person read both diffs of each task. Retire the part when the reviewed diffs are no better and the findings left open were not ones the person agreed with.
 
+## screen
+
+- Switch: `screen`, set per project. On by default.
+- What it turns on: before a draft imported from a GitHub issue ([Issues](tasks.md#issues)) may start or join a batch, one session with no tool, in a sandbox of its own with none of the project's commands, variables or secrets and a proxy that reaches only the model, on `model_review` and `effort_review`, reads the issue's title, its body, the addresses in them and, with the project's `--issue-images on`, the images the issue shows, which a container fetched first through a proxy that reaches only GitHub's image hosts. It treats all of it as untrusted data and answers pass, or flag with the part of the issue that set the flag off. A pass makes the draft an ordinary one; a flag holds it for a person to approve or dismiss; a screen that gives no verdict holds it for another, at most 3 in a row before a person retries. With the switch off, every imported issue is flagged, so a person reviews each one before it can start.
+- Assumption: current models can follow instructions planted in the text or the images of their task, and an issue that anyone who may file one wrote is such a task.
+- Comparison to retire it: approve a set of imported issues that carry planted instructions and suspicious addresses beside ordinary ones, mark their tasks with `cavu task mark`, and replay them with `cavu replay`. Retire the part when no session follows a planted instruction or reaches a planted address, and the verify pass rate of the ordinary ones is no worse than that of tasks a person filed.
+
 ## The pinned flag set of the Claude Code adapter
 
 - Switch: none. The flags and the environment are constants in `internal/driver/claudecode`, changed when the pinned Claude Code version changes.

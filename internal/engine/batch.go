@@ -211,6 +211,18 @@ func (l *Loop) StartBatch(ctx context.Context, id, version int64) error {
 			return w, refuse("the batch has no task")
 		}
 
+		// A join refuses a held issue already; the start, which runs the work, checks again.
+		for _, id := range b.Tasks {
+			_, f, err := l.factsOf(ctx, id)
+			if err != nil {
+				return w, err
+			}
+
+			if f.Import != nil && f.Import.Held() {
+				return w, refuse("task %d: %s", id, heldText(f.Import))
+			}
+		}
+
 		return w, publishes(pr)
 	})
 }
@@ -439,6 +451,12 @@ func (l *Loop) step(ctx context.Context, row store.Batch, admit func(store.Task)
 		return b, l.settle(ctx, b)
 	}
 
+	// No held issue is in a started batch, as its join and the start refuse it;
+	// a turn never starts one either way.
+	if f := b.Facts[slices.Index(row.Tasks, a.Task)]; f.Import != nil && f.Import.Held() {
+		return b, nil
+	}
+
 	if admit != nil {
 		t, err := l.Store.Task(ctx, a.Task)
 		if err != nil || !admit(t) {
@@ -624,6 +642,8 @@ func (l *Loop) join(ctx context.Context, p *pass, projectID, batchID int64, name
 		return store.TaskAppend{}, refuse("task %d is a task of another project", taskID)
 	case s != StatusDraft:
 		return store.TaskAppend{}, refuse("task %d is %s, and only a draft joins a batch", taskID, s)
+	case f.Import != nil && f.Import.Held():
+		return store.TaskAppend{}, refuse("task %d: %s", taskID, heldText(f.Import))
 	case place.BatchID != 0 && place.BatchID != batchID:
 		return store.TaskAppend{}, refuse("task %d is in the batch %q", taskID, place.Name)
 	case len(deps) > 0:

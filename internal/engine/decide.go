@@ -11,7 +11,7 @@ import (
 
 // Switches hold a project's on or off choices. Publish is the project's choice
 // to put its tasks' changes on the forge as pull requests.
-type Switches struct{ Continuations, VerifyFix, WebTools, Readiness, Review, Publish bool }
+type Switches struct{ Continuations, VerifyFix, WebTools, Readiness, Review, Publish, Screen bool }
 
 // Caps are the counts a task's automatic rounds stop at. CIFixes counts runs
 // on a pull request's failed checks, CommentRuns runs on its reviewers' requests.

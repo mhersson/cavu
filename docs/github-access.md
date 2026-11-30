@@ -4,7 +4,7 @@ CAVU acts on GitHub with a GitHub App or a personal access token, fine-grained o
 
 ## Choosing a method
 
-A GitHub App is recommended: CAVU asks the App's installation on the repository for tokens for that repository alone, each with only what its use needs, and GitHub's installation tokens expire after an hour. Each push gets a new token with Contents write, and Workflows write only when the task's change touches a file under `.github/workflows/`; the clone and the API calls share one, which CAVU keeps until five minutes before it expires. With Checks read an App also reads the check runs, which a fine-grained personal access token cannot ([below](#checks-and-a-fine-grained-token)). CAVU signs every request for a token with the App's private key, which GitHub's documentation says does not expire.
+A GitHub App is recommended: CAVU asks the App's installation on the repository for tokens for that repository alone, each with only what its use needs, and GitHub's installation tokens expire after an hour. Each push gets a new token with Contents write, and Workflows write only when the task's change touches a file under `.github/workflows/`; the clone and the API calls share one, which CAVU keeps until five minutes before it expires, and the reads of a project's new issues get one of their own with Issues and Metadata read, kept the same way, so an App granted no Issues access loses no other call. With Checks read an App also reads the check runs, which a fine-grained personal access token cannot ([below](#checks-and-a-fine-grained-token)). CAVU signs every request for a token with the App's private key, which GitHub's documentation says does not expire.
 
 CAVU uses a personal access token as it is, for every clone, push and call, and does not renew it. GitHub's documentation says such a token is meant to act on behalf of the person who made it, and recommends a GitHub App for an organisation's resources and for long-lived integrations. It also says a fine-grained token can be limited to the repositories CAVU works on, and that a classic one can access every repository its owner can ([A classic token](#a-classic-token)).
 
@@ -18,11 +18,12 @@ The App or token you make needs this access to the repository CAVU works on:
 | Pull requests | Read and write | Read and write | `repo` | Opens the pull request as a draft, reads it with its reviews, marks it ready for review, comments on it and edits its text |
 | Checks | Read-only | Not available ([below](#checks-and-a-fine-grained-token)) | `repo` | Reads the check runs of the pull request's newest commit |
 | Commit statuses | Read-only | Read-only | `repo` | Reads the commit statuses of the pull request's newest commit |
+| Issues | Read-only | Read-only | `repo` | Only for a project that [imports issues](tasks.md#issues): lists the repository's new issues, and reads the images an issue shows |
 | Actions | Read-only | Read-only | `repo` | Reads the end of a failed GitHub Actions job's log for a fix run, and, once GitHub has refused the Checks API, the jobs of the newest commit's workflow runs in place of its check runs |
 | Metadata | Read-only | Read-only | `repo` | Reads the repository, and a reviewer's permission on it, which decides [whose requests count](security.md) |
 | Workflows | Read and write | Read and write | `workflow` | Only for a change to a file under `.github/workflows/`: pushes it |
 
-CAVU clones the repository with the credential, which a private repository needs, and does everything else in the last column only with a project's switch `publish` on, the default, on a public repository too ([The pull request](tasks.md#the-pull-request)). The credential you set up below is the default credential, which every project uses unless it names another ([A credential per project](#a-credential-per-project)).
+CAVU clones the repository with the credential, which a private repository needs, and does everything else in the last column, but read issues, only with a project's switch `publish` on, the default, on a public repository too ([The pull request](tasks.md#the-pull-request)); it reads issues only for a project whose import of issues is on, whatever its `publish`. The credential you set up below is the default credential, which every project uses unless it names another ([A credential per project](#a-credential-per-project)).
 
 ## A GitHub App
 

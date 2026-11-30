@@ -29,6 +29,9 @@ const BASE: Project = {
   ignored_checks: [],
   review_bots: [],
   forge_credential: '',
+  import_issues: false,
+  import_since: null,
+  issue_images: false,
   runnable: true,
   baseline: { commit: 'c0ffee1', passed: true, at: '2030-01-02T03:04:05Z', output: '' },
   check: {

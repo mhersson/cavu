@@ -427,7 +427,7 @@ func ListenAddress(values map[string]string) (string, error) {
 func switchFields(sw *Switches) map[string]*bool {
 	return map[string]*bool{
 		"continuations": &sw.Continuations, "verify_fix": &sw.VerifyFix, "web_tools": &sw.WebTools, "readiness": &sw.Readiness,
-		"review": &sw.Review, "publish": &sw.Publish,
+		"review": &sw.Review, "publish": &sw.Publish, "screen": &sw.Screen,
 	}
 }
 
@@ -446,7 +446,7 @@ func ProjectSwitches(p store.Project) map[string]bool {
 // resolveSwitches applies a project's switches over the defaults, then a task's
 // overrides. The snapshot and the run config both resolve through it.
 func resolveSwitches(p store.Project, overrides map[string]string) (Switches, error) {
-	sw := Switches{Continuations: true, VerifyFix: true, Readiness: true, Review: true, Publish: true}
+	sw := Switches{Continuations: true, VerifyFix: true, Readiness: true, Review: true, Publish: true, Screen: true}
 	fields := switchFields(&sw)
 
 	for k, on := range p.Switches {

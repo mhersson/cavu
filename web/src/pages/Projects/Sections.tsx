@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 import type { Project } from '../../api/types.ts'
+import { clock } from '../../components/time.ts'
 import CredentialOptions from './CredentialOptions.tsx'
 import { pairs, type Edit, type Form } from './edit.ts'
 
@@ -70,7 +71,7 @@ const cap =
 
 // The tick sets its one field: the server, not the page, refuses a waiver beside a verify command.
 const tick =
-  (key: 'verify_waived' | 'no_ci', text: string): Control =>
+  (key: 'verify_waived' | 'no_ci' | 'import_issues' | 'issue_images', text: string): Control =>
   (_, e) => (
     <label className="inline">
       <input type="checkbox" checked={e.form[key]} onChange={(v) => e.set(key, v.target.checked)} />
@@ -194,6 +195,16 @@ export default function Sections({ project: p, folded, onRemove, edit: e }: Prop
         row('Checks', p.no_ci ? 'This repository has no CI.' : 'Watched after every push.', tick('no_ci', 'This repository has no CI')),
         row('Checks to ignore', plain(p.ignored_checks), textarea('ignored_checks', 'one check a line', 'in')),
         row('Review bots', plain(p.review_bots), textarea('review_bots', 'one login a line', 'in')),
+        row(
+          'New issues',
+          p.import_issues && p.import_since ? `Imported as drafts: those filed after ${clock(p.import_since)}, each screened before it can start.` : small('not imported'),
+          tick('import_issues', 'Import the issues filed from now on, each screened before it can start'),
+        ),
+        row(
+          'Issue images',
+          p.issue_images ? 'Fetched, screened and attached to the draft.' : small('left out'),
+          tick('issue_images', "Fetch, screen and attach an imported issue's images"),
+        ),
       ]),
     ],
     [

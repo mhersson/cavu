@@ -718,3 +718,38 @@ func TestProjectForgeCredential(t *testing.T) {
 	assert.NotEqual(t, 0, code)
 	assert.Len(t, storedProjects(t, dir), 1)
 }
+
+func TestProjectSetIssueImport(t *testing.T) {
+	dir := t.TempDir()
+	cavuIn(t, dir, "project", "add", "web", "--repo", repo, "--verify", "make test")
+
+	p := storedProject(t, dir, "web")
+	assert.Nil(t, p.Issues.Since, "import starts off")
+	assert.Equal(t, []string{"off"}, labelled(cavuIn(t, dir, "project", "show", "web"), "issues:"))
+
+	before := time.Now().Add(-time.Second)
+
+	cavuIn(t, dir, "project", "set", "web", "--import-issues", "on", "--issue-images", "on")
+
+	p = storedProject(t, dir, "web")
+	require.NotNil(t, p.Issues.Since)
+	assert.True(t, p.Issues.Since.After(before), "the window opens when import is turned on")
+	assert.True(t, p.Issues.Images)
+
+	since := *p.Issues.Since
+
+	cavuIn(t, dir, "project", "set", "web", "--import-issues", "on")
+	assert.True(t, since.Equal(*storedProject(t, dir, "web").Issues.Since), "on while on keeps the window")
+
+	cavuIn(t, dir, "project", "set", "web", "--import-issues", "off", "--issue-images", "off")
+
+	p = storedProject(t, dir, "web")
+	assert.Nil(t, p.Issues.Since)
+	assert.False(t, p.Issues.Images)
+
+	for _, flag := range []string{"--import-issues", "--issue-images"} {
+		code, _, stderr := runCavu("project", "set", "web", flag, "yes", "--data-dir", dir)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, flag)
+	}
+}

@@ -3,13 +3,13 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useDrop, useUploads } from '../../api/images.ts'
 import { useStream } from '../../api/stream.ts'
-import type { Batch, BatchMark, TaskEvent, Task as TaskView } from '../../api/types.ts'
+import type { Batch, BatchMark, Issue, TaskEvent, Task as TaskView } from '../../api/types.ts'
 import AddToBatch from '../../components/AddToBatch.tsx'
-import { holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
+import { held, holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
-import { ListIcon } from '../../components/icons.tsx'
+import { GitHubIcon, ListIcon } from '../../components/icons.tsx'
 import Images, { DropBox } from '../../components/Images.tsx'
 import { Markdown } from '../../components/Markdown.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
@@ -311,6 +311,8 @@ function Page({ id }: { id: number }) {
   }
 
   const draft = task.status === 'draft'
+  // An imported issue that has not passed its screen and was not approved starts on no button; its box or wait says why.
+  const startable = draft && !held(task.issue)
   const cancelled = task.status === 'cancelled'
   const restoring = task.restore === 'pending'
   const restoreLabel = restoring ? 'Restoring to draft…' : 'Restore to draft'
@@ -422,7 +424,7 @@ function Page({ id }: { id: number }) {
             <>
               {draft && editButton}
               {addButton}
-              {draft && !place && startButton}
+              {startable && !place && startButton}
               {takeOutButton}
               {taskAction}
             </>
@@ -432,7 +434,8 @@ function Page({ id }: { id: number }) {
       {refused && <p role="alert" className="refused">{refused}</p>}
       <div className="task-meta">
         <StatusMark status={mark} />
-        {!narrow && (
+        {task.issue && <IssueMark issue={task.issue} />}
+        {!narrow && !task.issue && (
           <span>
             filed over {task.requester} at {clock(task.created_at)}
           </span>
@@ -512,7 +515,7 @@ function Page({ id }: { id: number }) {
                 </>
               ) : (
                 <>
-                  {draft && !place && startButton}
+                  {startable && !place && startButton}
                   {draft && editButton}
                   {addButton}
                   {takeOutButton}
@@ -575,5 +578,26 @@ function Page({ id }: { id: number }) {
         </Dialog>
       )}
     </div>
+  )
+}
+
+const screens: Record<Issue['screen'], string> = {
+  screening: 'not screened yet',
+  passed: 'passed its screen',
+  flagged: 'flagged by the screen',
+  approved: 'approved after a flag',
+  dismissed: 'dismissed',
+}
+
+// The issue a task came from, as a link, with where its screen stands.
+function IssueMark({ issue }: { issue: Issue }) {
+  return (
+    <span className="issue-mark">
+      <a href={issue.url} target="_blank" rel="noreferrer">
+        <GitHubIcon label="GitHub issue" />
+        Issue {issue.number}
+      </a>
+      , {issue.screening ? 'being screened' : screens[issue.screen]}
+    </span>
   )
 }

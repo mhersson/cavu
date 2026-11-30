@@ -4,7 +4,8 @@ import { api } from '../api/client.ts'
 import type { Question, Task, TaskEvent } from '../api/types.ts'
 import { holds, prState } from './batch.ts'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from './Facts.tsx'
-import { ListIcon } from './icons.tsx'
+import Dialog from './Dialog.tsx'
+import { GitHubIcon, ListIcon } from './icons.tsx'
 import { ago, duration } from './time.ts'
 import './NeedsBox.css'
 
@@ -13,7 +14,7 @@ import './NeedsBox.css'
 // its batch, and the review of a complete batch, which is on its newest verified task, is the batch's.
 type InBatch = { place: string; acts: ReactNode; wait: string }
 type Props = { task: Task; onTask: (t: Task, refused?: boolean) => void; onPage?: boolean; flat?: boolean; batch?: InBatch }
-type Action = { action: 'answer'; text: string } | { action: 'retry' | 'done' }
+type Action = { action: 'answer'; text: string } | { action: 'retry' | 'done' | 'approve' | 'dismiss' }
 type Verify = { result: string; command: string; exit_code: number; duration_ms: number; output: string }
 
 // A typed answer by task, so a refusal or the remount after a sign-in keeps it; a reload does not.
@@ -52,6 +53,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState('')
   const [verify, setVerify] = useState<Verify | null>(null)
+  const [dismissing, setDismissing] = useState(false)
   const readVerify = flat && task.needs === 'retry' && task.stop?.reason === 'verify_failed'
 
   // needs_you_since is the stop's time, so a new stop reads its own verify.
@@ -66,6 +68,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
   if (!task.needs && !refused) return null
 
   async function act(a: Action) {
+    setDismissing(false)
     setBusy(true)
     try {
       const t = await api<Task>('POST', `/tasks/${task.id}/actions`, a)
@@ -241,6 +244,43 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       )
       break
     }
+    case 'flagged': {
+      const is = task.issue
+      label = 'Flagged by the screen'
+      lead = is?.trigger
+      // The issue's text is shown as it is, its links not followed: the screen found something in it to doubt.
+      facts = (
+        <>
+          {is && (
+            <div className="facts">
+              <a className="issue-link" href={is.url} target="_blank" rel="noreferrer">
+                <GitHubIcon />
+                Issue {is.number} on GitHub
+              </a>
+            </div>
+          )}
+          {flat && <pre className="out issue-text">{task.body}</pre>}
+        </>
+      )
+      acts = (
+        <>
+          {button('Approve', () => void act({ action: 'approve' }), true)}
+          {button('Dismiss', () => setDismissing(true))}
+          {flat && open}
+        </>
+      )
+      break
+    }
+    case 'screen':
+      label = 'The screen gave no verdict'
+      lead = task.issue?.failure
+      acts = (
+        <>
+          {button('Retry the screen', () => void act({ action: 'retry' }), true)}
+          {open}
+        </>
+      )
+      break
     case 'take':
       label = 'A change to take by hand'
       lead = !flat && files
@@ -262,6 +302,20 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       )
       break
   }
+
+  const confirm = dismissing && (
+    <Dialog title="Dismiss this issue?" onClose={() => setDismissing(false)}>
+      <p>The task is cancelled for good, and the issue is never imported again.</p>
+      <div className="acts">
+        <button className="btn" onClick={() => setDismissing(false)}>
+          Keep the issue
+        </button>
+        <button className="btn danger" onClick={() => void act({ action: 'dismiss' })}>
+          Dismiss the issue
+        </button>
+      </div>
+    </Dialog>
+  )
 
   const alert = refused && (
     <p role="alert" className="refused">
@@ -291,6 +345,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
         {facts}
         <div className="acts">{acts}</div>
         {alert}
+        {confirm}
       </div>
     )
   }
@@ -334,6 +389,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       {field && batch?.acts && <div className="acts batch-acts">{batch.acts}</div>}
       {batch?.wait && <p className="wait">{batch.wait}</p>}
       {alert}
+      {confirm}
     </article>
   )
 }

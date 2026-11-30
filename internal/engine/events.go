@@ -47,6 +47,12 @@ const (
 	BatchJoined     = "batch_joined"     // user
 	BatchLeft       = "batch_left"       // user or engine
 	BatchFinished   = "batch_finished"   // user, on the newest verified task of a batch finished there
+	IssueImported   = "issue_imported"   // engine, the first event of a task imported from an issue
+	ScreenStarted   = "screen_started"   // engine
+	ScreenEnded     = "screen_ended"     // runner, or engine for a screen it found cut off
+	ScreenRetried   = "screen_retried"   // user
+	IssueApproved   = "issue_approved"   // user
+	IssueDismissed  = "issue_dismissed"  // user
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
@@ -321,4 +327,39 @@ type (
 
 	BatchLeftPayload     = BatchJoinedPayload
 	BatchFinishedPayload = BatchJoinedPayload
+)
+
+// Screen outcomes: a screen that ends with neither verdict is incomplete, and
+// its issue stays held.
+const (
+	ScreenPass       = "pass"
+	ScreenFlag       = "flag"
+	ScreenIncomplete = "incomplete"
+)
+
+// The payloads of an imported issue's events.
+type (
+	// IssueImportedPayload is the issue the task was imported from.
+	IssueImportedPayload struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	}
+
+	ScreenStartedPayload struct {
+		Images bool   `json:"images"` // the issue's images are fetched and screened
+		Why    string `json:"why"`
+	}
+
+	// ScreenEndedPayload is how a screen ended: Trigger is a flag's, what in
+	// the issue set it off, and Detail an incomplete screen's, why it gave no
+	// verdict. Images is how many of the issue's images it screened and the
+	// task got.
+	ScreenEndedPayload struct {
+		Outcome         string  `json:"outcome"`
+		Trigger         string  `json:"trigger,omitempty"`
+		Detail          string  `json:"detail,omitempty"`
+		Images          int     `json:"images"`
+		Turns           int     `json:"turns"`
+		CostEstimateUSD float64 `json:"cost_estimate_usd"`
+	}
 )

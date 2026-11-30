@@ -25,6 +25,14 @@
   --k: var(--blue);
 }
 
+.k-flagged {
+  --k: var(--wait-yellow);
+}
+
+.k-screen {
+  --k: var(--red);
+}
+
 .needs .kind {
   font-weight: 600;
 }
@@ -315,4 +323,16 @@ pre.out {
   .strip .answer .acts {
     flex-direction: row;
   }
+}
+
+/* A flagged issue's link, and its text as filed, which wraps and follows no link. */
+.needs .issue-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+pre.out.issue-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

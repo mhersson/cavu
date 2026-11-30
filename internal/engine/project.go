@@ -105,7 +105,7 @@ func checkProject(ctx context.Context, s Store, p store.Project) error {
 
 	for k := range p.Switches {
 		if known[k] == nil {
-			return refuse("switches %q: want continuations, verify_fix, web_tools, readiness, review or publish", k)
+			return refuse("switches %q: want continuations, verify_fix, web_tools, readiness, review, publish or screen", k)
 		}
 	}
 

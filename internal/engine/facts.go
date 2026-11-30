@@ -53,6 +53,7 @@ type Facts struct {
 	DescribedEventID           int64                 // the event that recorded Described, 0 for none
 	MergedHead                 string                // the head a look that saw the pull request merged showed
 	Cancel                     HumanCancelledPayload // a cancel through a batch, the engine's or a person's: its batch and why; empty for a cancel of the task alone
+	Import                     *ImportFact           // the issue the task was imported from and its screen; nil for a task a person or an agent filed
 
 	inBatch bool // the task joined a batch it has not left
 
@@ -211,6 +212,12 @@ func (f *Facts) apply(e store.Event) {
 		f.Home = false
 	case BatchJoined, BatchLeft:
 		f.inBatch = e.Type == BatchJoined
+	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved:
+		f.imported(e)
+	case IssueDismissed:
+		f.imported(e)
+		f.Cancelled = true
+		f.humanAction(e)
 	case BatchFinished:
 		// The batch is complete from here: the watch starts again, as at a person's action.
 		f.clearStop(e)
@@ -299,7 +306,8 @@ func (f *Facts) apply(e store.Event) {
 
 	if f.RestorePending && !f.RunOpen && !f.Home {
 		// Cleanup belongs to the cancelled run. A fresh draft keeps only lifetime accounting.
-		*f = Facts{CostMissing: f.CostMissing, LastHumanEventID: f.LastHumanEventID}
+		// The issue a task came from, and its screen, outlive the restore.
+		*f = Facts{CostMissing: f.CostMissing, LastHumanEventID: f.LastHumanEventID, Import: f.Import}
 	}
 }
 

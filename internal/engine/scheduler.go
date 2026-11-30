@@ -39,7 +39,9 @@ const (
 
 // Scheduler drives every task that can act, at most the concurrency setting at
 // a time, starts each started batch's tasks one after another, and runs
-// requested environment checks one at a time, each in a slot.
+// requested environment checks one at a time, each in a slot. With Issues it
+// also looks for each importing project's new issues on a clock of its own and
+// screens the issues it took in one at a time, in the lane of the checks.
 // It looks at the pull request of each task Decide watches on a clock of its
 // own, unless NoLooks, and reads a task whose drive or read failed again on another; neither
 // decides anything, and both are kept in memory only, as is the check it runs.
@@ -51,6 +53,7 @@ type Scheduler struct {
 	Only    func(store.Task) bool         // nil: every task
 	Checks  bool                          // also run requested environment checks
 	NoLooks bool                          // look at no pull request Decide watches; the look before a publish is the publish's own
+	Issues  bool                          // also take in the new issues of each project that imports them, and screen them
 	OnError func(taskID int64, err error) // an error met, not the end of ctx; taskID 0 when no task's; nil drops it
 
 	once    sync.Once
@@ -81,6 +84,12 @@ type round struct {
 	ends     chan end
 	looks    chan look
 	checked  chan error
+
+	issues    map[int64]*poll      // each importing project's clock of looks for new issues
+	screens   map[int64]screenSeen // an imported task's newest event id when it had no screen due, and when one comes due
+	screening int64                // the task whose screen runs, 0 for none
+	listed    chan issueList
+	screened  chan screenEnd
 }
 
 // flight is a drive in progress.
@@ -155,6 +164,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	r := &round{
 		drives: map[int64]*flight{}, polls: map[int64]*poll{}, rereads: map[int64]reread{}, seen: map[int64]int64{}, loose: map[int64]bool{},
 		ends: make(chan end), looks: make(chan look), checked: make(chan error, 1),
+		issues: map[int64]*poll{}, screens: map[int64]screenSeen{}, listed: make(chan issueList), screened: make(chan screenEnd, 1),
 	}
 	nudge := s.nudges()
 
@@ -173,6 +183,10 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			r.checking = false
 
 			s.report(ctx, 0, err)
+		case l := <-r.listed:
+			s.listedIssues(ctx, r, l)
+		case e := <-r.screened:
+			s.screenEnded(ctx, r, e)
 		}
 	}
 
@@ -188,6 +202,16 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 	if r.checking {
 		s.report(ctx, 0, <-r.checked)
+	}
+
+	for _, p := range r.issues {
+		if p.looking {
+			<-r.listed
+		}
+	}
+
+	if r.screening != 0 {
+		s.screenEnded(ctx, r, <-r.screened)
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(r.loose)) {
@@ -327,9 +351,18 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 		acts = append(acts, snap)
 	}
 
-	// A requested check takes the first free slot, before any task.
-	if s.Checks && !r.checking && r.busy() < slots {
+	// A requested check takes the first free slot, before any task. A screen
+	// shares its lane, since both use the sandbox of run and task id 0.
+	if s.Checks && !r.checking && r.screening == 0 && r.busy() < slots {
 		s.check(ctx, r)
+	}
+
+	if s.Issues {
+		s.lookForIssues(ctx, r, now)
+
+		if !r.checking && r.screening == 0 && r.busy() < slots {
+			s.screenNext(ctx, r, ids, now)
+		}
 	}
 
 	for _, snap := range acts {
@@ -401,8 +434,8 @@ func slotless(k ActionKind) bool {
 	return k == KindStop || k == KindReady || k == KindClean || k == KindDescribe
 }
 
-// busy counts the slots taken: one per drive that starts a container, and one
-// for a running check.
+// busy counts the slots taken: one per drive that starts a container, one for
+// a running check, and one for a running screen.
 func (r *round) busy() int {
 	n := 0
 
@@ -413,6 +446,10 @@ func (r *round) busy() int {
 	}
 
 	if r.checking {
+		n++
+	}
+
+	if r.screening != 0 {
 		n++
 	}
 

@@ -220,7 +220,8 @@ func checkDeps(ctx context.Context, s Store, taskID int64, dependsOn []int64) er
 }
 
 // Start records that a person started a draft task. A started task is left
-// as it is. A cancelled task, one whose project has neither a passed baseline
+// as it is. A cancelled task, one imported from an issue that neither passed
+// its screen nor was approved, one whose project has neither a passed baseline
 // nor a waived verify, and one whose images hold more than
 // TaskImagesMaxBytes together, is refused.
 func (l *Loop) Start(ctx context.Context, taskID int64) error {
@@ -239,6 +240,8 @@ func (l *Loop) Start(ctx context.Context, taskID int64) error {
 			return false, refuse("the task is in the batch %q: start the batch, which starts the task in its turn", b.Name)
 		case b != nil:
 			return false, refuse("the task is in the batch %q, which starts it in its turn", b.Name)
+		case f.Import != nil && f.Import.Held():
+			return false, heldRefusal(f.Import)
 		case !Runnable(p):
 			return false, noBaseline(p)
 		case held != "":
@@ -265,8 +268,15 @@ func (l *Loop) Answer(ctx context.Context, taskID int64, text string) error {
 	})
 }
 
-// Retry records a person's retry of the open stop on a task that is not cancelled.
+// Retry records a person's retry of the open stop on a task that is not
+// cancelled, or of the screen of an imported issue whose newest screens gave no verdict.
 func (l *Loop) Retry(ctx context.Context, taskID int64) error {
+	if _, f, err := l.factsOf(ctx, taskID); err != nil {
+		return err
+	} else if screenRetriable(f) {
+		return l.retryScreen(ctx, taskID)
+	}
+
 	return l.human(ctx, taskID, HumanRetried, struct{}{}, func(f Facts, _ store.Project, _ *store.Batch) (bool, error) {
 		switch {
 		case f.Cancelled:
@@ -342,6 +352,8 @@ func restoreRefusal(t store.Task, p store.Project, f Facts) string {
 		return fmt.Sprintf("project %q has been removed", p.Name)
 	case t.ReplayID != 0:
 		return "a replay's copy of a task is kept for comparison"
+	case f.Import != nil && f.Import.State == ImportDismissed:
+		return "a person dismissed the task's issue"
 	default:
 		return ""
 	}

@@ -12,7 +12,7 @@ import PageHead from '../../components/PageHead.tsx'
 import StatusMark, { Marks } from '../../components/StatusMark.tsx'
 import { clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
-import { AddIcon, ListIcon, XIcon } from '../../components/icons.tsx'
+import { AddIcon, GitHubIcon, ListIcon, XIcon } from '../../components/icons.tsx'
 import BoardIcon from './BoardIcon.tsx'
 import './Board.css'
 
@@ -23,6 +23,8 @@ const actions: Record<Needs, string> = {
   retry: 'Retry the task',
   review: 'Review the pull request',
   take: 'Take the change',
+  flagged: 'Approve or dismiss the issue',
+  screen: 'Retry the screen',
 }
 
 export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' }) {
@@ -303,7 +305,13 @@ function TaskGroup({ status, count, children }: { status: Status; count: number 
 
 // A draft's row holds a button, which a link may not: there the title's link covers the row instead.
 function TaskRow({ row: r, showProject, onAdd }: { row: Row; showProject: boolean; onAdd?: () => void }) {
-  const title = onAdd ? <Link className="row-title" to={`/tasks/${r.id}`}>{r.title}</Link> : <span className="row-title">{r.title}</span>
+  const name = (
+    <>
+      {r.issue && <GitHubIcon label={`From GitHub issue ${r.issue.number}`} />}
+      {r.title}
+    </>
+  )
+  const title = onAdd ? <Link className="row-title" to={`/tasks/${r.id}`}>{name}</Link> : <span className="row-title">{name}</span>
   const cells = (
     <>
       <span className="row-id">#{r.id}</span>

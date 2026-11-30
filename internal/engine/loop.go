@@ -61,6 +61,8 @@ type Store interface {
 	Batch(ctx context.Context, id int64) (store.Batch, error)
 	Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error)
 	TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error)
+	ImportIssue(ctx context.Context, im store.Import, t store.Task, first store.Event) (store.Import, bool, error)
+	Imports(ctx context.Context) ([]store.Import, error)
 }
 
 // Loop carries out the actions Decide chooses, through a Runner.

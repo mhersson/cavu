@@ -28,6 +28,7 @@ function row(id: number, more: Partial<Row> = {}): Row {
     excerpt: '',
     image_count: 0,
     depends_on: [],
+    issue: null,
     ...more,
   }
 }
@@ -79,6 +80,7 @@ function task(r: Row): Task {
     budget: { turns: 0, max_turns: 0, minutes: 0, max_minutes: 0 },
     images: [],
     batch: r.batch,
+    issue: r.issue,
   }
 }
 

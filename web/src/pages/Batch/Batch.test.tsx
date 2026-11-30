@@ -16,7 +16,7 @@ type Can = Partial<Batch['can']>
 function row(id: number, more: Partial<Row> = {}): Row {
   return {
     id, project: 'web', title: `Task ${id}`, status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
-    waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: null, excerpt: '', image_count: 0, depends_on: [], ...more,
+    waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: null, excerpt: '', image_count: 0, depends_on: [], issue: null, ...more,
   }
 }
 
@@ -46,7 +46,7 @@ function taskView(id: number, more: Partial<Task>): Task {
     id, project: 'web', title: `Task ${id}`, body: '', requester: 'api', created_at: '2030-01-02T03:00:00Z', status: 'blocked', needs_you: true, needs: 'retry',
     needs_you_since: '2030-01-02T05:00:00Z', waiting: '', waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request: null,
     change: null, turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1, minutes: 0, max_minutes: 1 },
-    images: [], batch: null, ...more,
+    images: [], batch: null, issue: null, ...more,
   }
 }
 

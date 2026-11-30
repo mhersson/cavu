@@ -75,6 +75,8 @@ type call struct {
 	ref    engine.RunRef
 	eco    []string         // the config's ecosystems
 	cfg    engine.RunConfig // the config of every call but a release
+	screen engine.ScreenConfig
+	query  engine.IssueQuery
 }
 
 func (c call) String() string {
@@ -106,6 +108,8 @@ type fakeRunner struct {
 	readies    []step[struct{}]
 	replies    []step[struct{}]
 	describes  []step[struct{}]
+	issues     []step[[]engine.Issue]
+	screens    []step[engine.ScreenResult]
 	forge      *fakeForge // when set, answers a look once observes is empty
 	releaseErr error
 	removeErr  error                                   // RemoveProject's
@@ -2634,4 +2638,27 @@ func TestHomeIsRemovedWhenTheTaskIsOver(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, snap.Facts.Home)
 	})
+}
+
+func (r *fakeRunner) NewIssues(ctx context.Context, q engine.IssueQuery) ([]engine.Issue, error) {
+	if err := r.begin(ctx, call{method: "issues", query: q}); err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return pop(&r.issues, nil)
+}
+
+// Screen passes the issue once its queue is empty.
+func (r *fakeRunner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.ScreenResult, error) {
+	if err := r.begin(ctx, call{method: "screen", screen: c}); err != nil {
+		return engine.ScreenResult{}, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return pop(&r.screens, engine.ScreenResult{Outcome: engine.ScreenPass})
 }

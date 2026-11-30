@@ -102,7 +102,7 @@ func runServe(ctx context.Context, args []string, _ io.Reader, stdout, stderr io
 // serve runs the scheduler, the notifier and the handler on ln until ctx ends
 // or the handler stops serving. The notifier posts with client.
 func (a *app) serve(ctx context.Context, ln net.Listener, rt containerRuntime, client *http.Client, stdout io.Writer) error {
-	s := &engine.Scheduler{Loop: a.loop(rt), Checks: true, OnError: func(taskID int64, err error) {
+	s := &engine.Scheduler{Loop: a.loop(rt), Checks: true, Issues: true, OnError: func(taskID int64, err error) {
 		slog.Error("scheduler error", "task", taskID, "err", err)
 	}}
 	l := a.loop(rt)

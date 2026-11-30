@@ -249,4 +249,21 @@ CREATE TABLE batch_tasks (
 	PRIMARY KEY (batch_id, position)
 );
 `},
+	{Version: 12, SQL: `
+ALTER TABLE projects ADD COLUMN issues TEXT NOT NULL DEFAULT '{}';
+
+-- One row per issue of a repository, whatever its project: the repository's
+-- identity and the forge's id of the issue are what a redelivery repeats.
+CREATE TABLE issue_imports (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id INTEGER NOT NULL REFERENCES projects(id),
+	repo       TEXT NOT NULL,
+	issue_id   INTEGER NOT NULL,
+	number     INTEGER NOT NULL,
+	url        TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	task_id    INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+	UNIQUE (repo, issue_id)
+);
+`},
 }

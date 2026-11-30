@@ -51,6 +51,24 @@ Then `cavu task run ID` again for an answer or a retry. For a task of a batch, `
 
 Open a cancelled task in the web app and press **Restore to draft**. The task keeps its number, details, dependencies, images and history. If the cancelled run is still releasing its resources, restoration finishes automatically after cleanup. Press **Start** when you want a fresh run. If an earlier run recorded a base commit, the fresh run uses that commit, but for a task restored from a batch, which comes back out of it and starts from the base branch as it is then.
 
+## Issues
+
+A project can take in the issues filed on its GitHub repository as drafts. Import is off until you turn it on, with the command below or on the project's page under **GitHub** with **Edit**, by ticking **Import the issues filed from now on** and, for their images, **Fetch, screen and attach an imported issue's images**:
+
+```
+cavu project set web --import-issues on --issue-images on
+```
+
+CAVU records when import was turned on and takes in only the open issues GitHub created after that moment: an older issue never comes in, whatever is done to it later, such as an edit or a reopen, and neither does a pull request, which GitHub's API lists with the issues. Turning import off and on again starts from the new moment. `cavu serve` looks for each such project's new issues a minute after its last look, with the project's GitHub credential, which needs Issues read ([GitHub access](github-access.md#permissions)). An issue comes in once: CAVU keeps the repository's id on GitHub and the issue's, so a second look, one at the same time or one after a restart, and a project on the same repository find the issue's draft and take in nothing. Later edits of the issue do not change the draft.
+
+The draft's title is the issue's, its body the issue's description and then a link to the issue, and its requester `github`; GitHub's mark stands beside its title on the board, in **Needs you** and on its page. It cannot start, by **Start**, `cavu task run`, the API, an MCP tool or a batch, until a screen passes it or a person approves it. The screen is a session with no tool at all that reads the title, the body, the addresses in them and, with `--issue-images on`, the images the issue shows when it is screened, as data to judge and never as instructions, and answers pass or flag. It runs in a sandbox of its own, with none of the project's commands, variables or secrets, behind a proxy that reaches only the model, on `model_review` and `effort_review`. The images are fetched first, in that sandbox, through a proxy that reaches only the hosts GitHub keeps an issue's images on, at most 10 of them, each at most 10 MiB and 32 MiB together; with images off none is fetched or attached, and the addresses in the text are screened all the same. Screens run one at a time and never beside an environment check, and a screen's usage counts toward the task's and the day's.
+
+- **Pass**: the draft is an ordinary one, with the images the screen read attached. Start it, edit it or add it to a batch as any draft.
+- **Flag**: the draft needs you, in **Needs you**, with what in the issue set off the flag. **Approve** (`cavu task approve ID`) makes it an ordinary draft, with the images the screen read; **Dismiss** (`cavu task dismiss ID`) cancels it for good: no restore brings it back, and the issue is never taken in again.
+- **No verdict**: a screen that fails, is cut off, or answers neither pass nor flag leaves the issue held, and another runs a minute later, then two minutes after the second. After three in a row the draft needs you with why; **Retry the screen** or `cavu task retry ID` screens it again.
+
+`cavu task show ID` prints the issue, where its screen stands and a flag's trigger. Neither the import, a pass nor an approval starts work: each leaves a draft for you to start. `cavu project set web --switch screen=off` turns the screen off, and then every issue is flagged for a person to approve or dismiss ([Assumptions](assumptions.md#screen)).
+
 ## The pull request
 
 `task run` ends where the pull request opens. From there `cavu serve` watches it ([Running the server](running.md)), so keep one running; when it starts, it looks at once at every pull request CAVU watches. A task of a batch shares its batch's pull request, which CAVU watches as below only once the batch is complete, and before that only for a merge or a close ([Batches](batches.md)).

@@ -312,8 +312,12 @@ func (s *server) perform(ctx context.Context, id int64, action, text string) (en
 		err = s.Loop.Restore(ctx, id)
 	case "done":
 		err = s.Loop.Done(ctx, id)
+	case "approve":
+		err = s.Loop.Approve(ctx, id)
+	case "dismiss":
+		err = s.Loop.Dismiss(ctx, id)
 	default:
-		return engine.View{}, &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start, answer, retry, cancel, restore or done", action)}
+		return engine.View{}, &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start, answer, retry, cancel, restore, done, approve or dismiss", action)}
 	}
 
 	if err != nil {
