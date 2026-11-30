@@ -52,7 +52,21 @@ func EditProject(ctx context.Context, s Store, p store.Project) error {
 		p.Baseline = nil
 	}
 
-	return s.UpdateProject(ctx, p)
+	if err := s.UpdateProject(ctx, p); err != nil {
+		return err
+	}
+
+	// A fault of a look belongs to the window it looked in.
+	if old.ImportFault != "" && !sameWindow(old.Issues.Since, p.Issues.Since) {
+		return s.SetImportFault(ctx, p.ID, "", time.Time{})
+	}
+
+	return nil
+}
+
+// sameWindow reports whether two import windows are the same: both off, or both on since one time.
+func sameWindow(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
 // withoutEmptyCaps copies caps without the empty ones: a stored empty cap

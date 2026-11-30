@@ -736,6 +736,21 @@ func TestProjectSetIssueImport(t *testing.T) {
 	assert.True(t, p.Issues.Since.After(before), "the window opens when import is turned on")
 	assert.True(t, p.Issues.Images)
 
+	assert.Empty(t, labelled(cavuIn(t, dir, "project", "show", "web"), "looks:"), "no look has failed")
+
+	func() {
+		a, err := openApp(t.Context(), dir)
+		require.NoError(t, err)
+
+		defer a.close()
+
+		require.NoError(t, a.store.SetImportFault(t.Context(), p.ID, "forge: 403 Resource not accessible by integration", time.Now()))
+	}()
+
+	looks := labelled(cavuIn(t, dir, "project", "show", "web"), "looks:")
+	require.Len(t, looks, 1)
+	assert.Contains(t, looks[0], "403 Resource not accessible by integration")
+
 	since := *p.Issues.Since
 
 	cavuIn(t, dir, "project", "set", "web", "--import-issues", "on")

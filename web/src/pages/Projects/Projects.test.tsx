@@ -32,6 +32,8 @@ function project(id: number, name: string, more: Partial<Project> = {}): Project
     import_issues: false,
     import_since: null,
     issue_images: false,
+    import_fault: '',
+    import_fault_at: null,
     runnable: true,
     baseline: { commit: 'c0ffee1', passed: true, at: '2030-01-02T03:04:05Z', output: '' },
     check: {
@@ -648,6 +650,16 @@ describe('editing', () => {
     await press('Save')
     expect(patches(calls)).toEqual([['/api/projects/1', { import_issues: true, issue_images: true }]])
     expect(screen.queryByText('not imported')).toBeNull()
+  })
+
+  test('a failing look for new issues is shown under the import, and none while the looks answer', async () => {
+    const failing = { import_issues: true, import_since: '2030-01-02T03:00:00Z', import_fault: 'forge: 403 Resource not accessible by integration', import_fault_at: '2030-01-02T03:01:00Z' }
+    serve({ projects: [project(1, 'web', failing), project(2, 'api', { import_issues: true, import_since: '2030-01-02T03:00:00Z' })] })
+    await show()
+    expect(screen.getByRole('alert')).toHaveTextContent('403 Resource not accessible by integration')
+    fireEvent.click(rows()[1])
+    await settle()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('Cancel drops what was typed', async () => {

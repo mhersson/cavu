@@ -403,6 +403,11 @@ func projectShow(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 
 	fmt.Fprintf(stdout, "issues:   %s\nimages:   %s\n", issues, onOff[p.Issues.Images])
+
+	if p.ImportFault != "" && p.ImportFaultAt != nil {
+		fmt.Fprintf(stdout, "looks:    failing since %s: %s\n", p.ImportFaultAt.Local().Format(time.DateTime), p.ImportFault)
+	}
+
 	fmt.Fprintf(stdout, "detected: %s\nsuggests: %s\n", list(p.CheckResult.Tools), cmp.Or(p.CheckResult.VerifySuggestion, "none"))
 
 	return nil

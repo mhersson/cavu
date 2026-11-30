@@ -172,7 +172,8 @@ func heldText(im *ImportFact) string {
 // project's repository that was created after the project's import was turned
 // on and that no import holds yet. It starts nothing, queues nothing and joins
 // no batch. It returns how many issues it took in; one it found taken in
-// already, by this call or another at the same time, counts as none.
+// already, by this call or another at the same time, counts as none. The
+// project records the error a look met, which a look that answers clears.
 func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 	p, err := l.Store.Project(ctx, projectID)
 	if err != nil {
@@ -183,21 +184,31 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 		return 0, nil
 	}
 
+	pass, err := l.newPass(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := l.importNew(ctx, pass, p)
+	if ctx.Err() != nil {
+		return n, err // a look the server's stop cut short says nothing of the project
+	}
+
+	return n, errors.Join(err, l.noteImportFault(ctx, pass, p, err))
+}
+
+// importNew is ImportIssues' look at the project's repository.
+func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int, error) {
 	since := *p.Issues.Since
 
 	c, err := l.runConfig(ctx, p, store.Task{ProjectID: p.ID}, store.Run{}, nil)
 	if err != nil {
-		return 0, fmt.Errorf("project %d: %w", projectID, err)
+		return 0, fmt.Errorf("project %d: %w", p.ID, err)
 	}
 
 	issues, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: c.Repo.Access, Since: since})
 	if err != nil {
-		return 0, fmt.Errorf("project %d: issues: %w", projectID, err)
-	}
-
-	pass, err := l.newPass(ctx, 0)
-	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("project %d: issues: %w", p.ID, err)
 	}
 
 	n := 0
@@ -210,7 +221,7 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 
 		created, err := l.importIssue(ctx, pass, p, is)
 		if err != nil {
-			return n, fmt.Errorf("project %d: issue %d: %w", projectID, is.Number, err)
+			return n, fmt.Errorf("project %d: issue %d: %w", p.ID, is.Number, err)
 		}
 
 		if created {
@@ -219,6 +230,26 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 	}
 
 	return n, nil
+}
+
+// noteImportFault records on the project how its newest look for new issues
+// ended, as the project read before the look holds it: the error it met, from
+// when it was first met, or none once a look answers. It writes only a change.
+func (l *Loop) noteImportFault(ctx context.Context, pass *pass, p store.Project, cause error) error {
+	var fault string
+	if cause != nil {
+		fault = pass.mask(cause.Error())
+	}
+
+	if fault == p.ImportFault {
+		return nil
+	}
+
+	if err := l.Store.SetImportFault(ctx, p.ID, fault, l.Now()); err != nil {
+		return fmt.Errorf("project %d: %w", p.ID, err)
+	}
+
+	return nil
 }
 
 // importIssue stores the issue as a new draft of the project unless an import

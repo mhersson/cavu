@@ -35,6 +35,8 @@ type Project struct {
 	Forge                       ForgePolicy
 	ForgeCredential             string // a named credential's name; "" is the instance's default
 	Issues                      IssuePolicy
+	ImportFault                 string     // the error of the newest look for the project's new issues, "" once a look answers; SetImportFault alone writes it
+	ImportFaultAt               *time.Time // when the look first met that error
 	RemovedAt                   *time.Time // set by RemoveProject only, never by a write of the project
 }
 
@@ -61,7 +63,7 @@ type CheckResult struct {
 const projectColumns = `id, name, repo_url, base_branch, setup_command, verify_command,
 	verify_waived, tool_overrides, egress_hosts, env, secret_vars, switches,
 	baseline_commit, baseline_passed, baseline_at, baseline_output,
-	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues`
+	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues, import_fault, import_fault_at`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -74,12 +76,12 @@ func scanProject(sc scanner) (Project, error) {
 		checkResult, caps, forge, issues   string
 		bCommit, bOutput, credential       sql.NullString
 		bPassed                            sql.NullBool
-		bAt, checkAt, removedAt            sql.NullInt64
+		bAt, checkAt, removedAt, faultAt   sql.NullInt64
 	)
 
 	if err := sc.Scan(&p.ID, &p.Name, &p.RepoURL, &p.BaseBranch, &p.SetupCommand, &p.VerifyCommand,
 		&p.VerifyWaived, &tools, &egress, &env, &secretVars, &sw,
-		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues); err != nil {
+		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues, &p.ImportFault, &faultAt); err != nil {
 		return Project{}, err
 	}
 
@@ -121,6 +123,11 @@ func scanProject(sc scanner) (Project, error) {
 	if removedAt.Valid {
 		at := time.UnixMilli(removedAt.Int64)
 		p.RemovedAt = &at
+	}
+
+	if faultAt.Valid {
+		at := time.UnixMilli(faultAt.Int64)
+		p.ImportFaultAt = &at
 	}
 
 	return p, nil
@@ -310,4 +317,22 @@ func (s *Store) RemoveProject(ctx context.Context, id int64, at time.Time, secre
 	}
 
 	return nil
+}
+
+// SetImportFault records fault, the error of the newest look for the
+// project's new issues, as first met at at, or clears it when fault is "". It
+// writes no other column, so an edit of the project at the same time loses
+// nothing to it. An unknown id is ErrNotFound.
+func (s *Store) SetImportFault(ctx context.Context, id int64, fault string, at time.Time) error {
+	var atArg any
+	if fault != "" {
+		atArg = at.UnixMilli()
+	}
+
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET import_fault = ?, import_fault_at = ? WHERE id = ?`, fault, atArg, id)
+	if err != nil {
+		return fmt.Errorf("set import fault: %w", err)
+	}
+
+	return rowsAffectedOrNotFound(res)
 }

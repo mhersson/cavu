@@ -266,4 +266,9 @@ CREATE TABLE issue_imports (
 	UNIQUE (repo, issue_id)
 );
 `},
+	{Version: 13, SQL: `
+-- Only SetImportFault writes these, so a write of the whole project keeps them.
+ALTER TABLE projects ADD COLUMN import_fault TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN import_fault_at INTEGER;
+`},
 }

@@ -197,7 +197,7 @@ export default function Sections({ project: p, folded, onRemove, edit: e }: Prop
         row('Review bots', plain(p.review_bots), textarea('review_bots', 'one login a line', 'in')),
         row(
           'New issues',
-          p.import_issues && p.import_since ? `Imported as drafts: those filed after ${clock(p.import_since)}, each screened before it can start.` : small('not imported'),
+          imports(p),
           tick('import_issues', 'Import the issues filed from now on, each screened before it can start'),
         ),
         row(
@@ -240,5 +240,20 @@ export default function Sections({ project: p, folded, onRemove, edit: e }: Prop
       {column(sections.slice(0, 4))}
       {column(sections.slice(4))}
     </div>
+  )
+}
+
+// Whether the project imports new issues and from when, and the error its looks met, which a look that answers clears.
+function imports(p: Project): ReactNode {
+  if (!p.import_issues || !p.import_since) return small('not imported')
+  return (
+    <>
+      Imported as drafts: those filed after {clock(p.import_since)}, each screened before it can start.
+      {p.import_fault && (
+        <span role="alert" className="look-fault">
+          The looks for new issues fail{p.import_fault_at && ` since ${clock(p.import_fault_at)}`}: {p.import_fault}
+        </span>
+      )}
+    </>
   )
 }

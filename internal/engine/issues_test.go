@@ -505,3 +505,53 @@ func TestAScreenThatCannotBeConfiguredSaysWhy(t *testing.T) {
 	assert.Equal(t, 1, v.Issue.Failures, "it counts toward the cap, so a person hears of it")
 	assert.Contains(t, v.Issue.Failure, "model_work")
 }
+
+func TestAFailedLookIsRecordedOnTheProject(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(false)
+
+	project := func() store.Project {
+		p, err := h.store.Project(t.Context(), h.task.ProjectID)
+		require.NoError(t, err)
+
+		return p
+	}
+
+	look := func(err error) {
+		h.runner.mu.Lock()
+		h.runner.issues = append(h.runner.issues, step[[]engine.Issue]{err: err})
+		h.runner.mu.Unlock()
+
+		_, got := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+		if err != nil {
+			require.Error(t, got)
+		} else {
+			require.NoError(t, got)
+		}
+	}
+
+	refused := errors.New("forge: GET https://api.github.com/repos/o/web/issues: 403 Resource not accessible by integration")
+
+	look(refused)
+
+	p := project()
+	assert.Contains(t, p.ImportFault, "403 Resource not accessible by integration")
+	require.NotNil(t, p.ImportFaultAt)
+	first := *p.ImportFaultAt
+
+	h.clock.Advance(time.Minute)
+	look(refused)
+	assert.True(t, first.Equal(*project().ImportFaultAt), "it keeps the time the error was first met")
+
+	look(nil)
+	assert.Empty(t, project().ImportFault, "a look that answers clears it")
+	assert.Nil(t, project().ImportFaultAt)
+
+	look(refused)
+	require.NotEmpty(t, project().ImportFault)
+
+	p = project()
+	engine.SetIssueImport(&p, false, h.clock.Now())
+	require.NoError(t, engine.EditProject(t.Context(), h.store, p))
+	assert.Empty(t, project().ImportFault, "turned off, the window's fault goes with it")
+}

@@ -99,7 +99,7 @@ Asks for an environment check, the one `cavu project check` runs, which the serv
  "caps": {"task_timeout_minutes": "60"},
  "no_ci": false, "ignored_checks": ["lint"], "review_bots": ["copilot[bot]"],
  "forge_credential": "",
- "import_issues": true, "import_since": "2030-01-02T03:00:00Z", "issue_images": false,
+ "import_issues": true, "import_since": "2030-01-02T03:00:00Z", "issue_images": false, "import_fault": "", "import_fault_at": null,
  "runnable": true,
  "baseline": {"commit": "4b825dc", "passed": true, "at": "2030-01-02T03:04:05Z", "output": ""},
  "check": {"requested_at": null, "started_at": null, "tools": ["node"], "ignored_tools": [], "failed_step": "",
@@ -137,6 +137,7 @@ The others are the server's:
 | `secret_vars` | The variables whose values are sealed. |
 | `switches` | Every switch and its state, the defaults included. |
 | `import_since` | When `import_issues` was last turned on, as a UTC time: issues GitHub created after it are imported. Null while import is off. |
+| `import_fault`, `import_fault_at` | The error the newest look for the project's new issues met, such as GitHub refusing the credential Issues read, and when the looks first met it, as a UTC time; `""` and null once a look answers, and cleared as import is turned off or on. |
 | `runnable` | Whether the project's tasks may start: the baseline passed, or verify is waived. |
 | `baseline` | The verify command's result on the base commit at the newest check that ran it, or null. |
 | `check` | The newest check that ended: the tools it found and ignored, the step that failed, the verify command the repository suggests, the error it met (`fault`), the base commit and the output. `requested_at` is the time of a check asked for and not yet answered, or null. `started_at` is the time the server started the check of the project that runs now, or null: a check asked for and not yet started waits for a free slot and for any other project's check to end, since one check runs at a time. |

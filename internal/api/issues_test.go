@@ -51,6 +51,12 @@ func TestProjectIssueImportSettings(t *testing.T) {
 	status, body = f.call(t, "PATCH /api/projects/1", `{"import_issues": true}`)
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Equal(t, rfc3339(f.clock.Now()), object(t, body)["import_since"], "turned on again, a new window opens")
+
+	require.NoError(t, f.store.SetImportFault(t.Context(), 1, "forge: 403 Resource not accessible by integration", f.clock.Now()))
+
+	p = object(t, f.get(t, "/api/projects/1"))
+	assert.Equal(t, "forge: 403 Resource not accessible by integration", p["import_fault"], "a failed look is the project's to show")
+	assert.Equal(t, rfc3339(f.clock.Now()), p["import_fault_at"])
 }
 
 // heldIssue stores a draft imported from issue number of the project, as an

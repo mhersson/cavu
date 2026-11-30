@@ -34,6 +34,8 @@ type projectJSON struct {
 	ImportIssues    bool              `json:"import_issues"`
 	ImportSince     *time.Time        `json:"import_since"`
 	IssueImages     bool              `json:"issue_images"`
+	ImportFault     string            `json:"import_fault"`
+	ImportFaultAt   *time.Time        `json:"import_fault_at"`
 	Runnable        bool              `json:"runnable"`
 	Baseline        *baselineJSON     `json:"baseline"`
 	Check           checkJSON         `json:"check"`
@@ -67,7 +69,8 @@ func (s *server) projectView(p store.Project) projectJSON {
 		Env: maps.Collect(maps.All(p.Env)), SecretVars: append([]string{}, p.SecretVars...),
 		Switches: engine.ProjectSwitches(p), Caps: maps.Collect(maps.All(p.Caps)),
 		NoCI: p.Forge.NoCI, IgnoredChecks: append([]string{}, p.Forge.IgnoredChecks...), ReviewBots: append([]string{}, p.Forge.ReviewBots...),
-		ForgeCredential: p.ForgeCredential, ImportIssues: p.Issues.Since != nil, IssueImages: p.Issues.Images, Runnable: engine.Runnable(p),
+		ForgeCredential: p.ForgeCredential, ImportIssues: p.Issues.Since != nil, IssueImages: p.Issues.Images, ImportFault: p.ImportFault,
+		Runnable: engine.Runnable(p),
 		Check: checkJSON{
 			Tools: append([]string{}, c.Tools...), IgnoredTools: append([]string{}, c.IgnoredTools...),
 			FailedStep: c.FailedStep, VerifySuggestion: c.VerifySuggestion, Fault: c.Fault, Commit: c.BaseCommit, Output: c.Output,
@@ -80,6 +83,10 @@ func (s *server) projectView(p store.Project) projectJSON {
 
 	if at := p.Issues.Since; at != nil {
 		v.ImportSince = new(at.UTC())
+	}
+
+	if at := p.ImportFaultAt; at != nil {
+		v.ImportFaultAt = new(at.UTC())
 	}
 
 	if at := p.CheckRequestedAt; at != nil {

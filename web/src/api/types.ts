@@ -249,6 +249,9 @@ export type Project = {
   import_issues: boolean
   import_since: string | null
   issue_images: boolean
+  // The error of the newest look for new issues, and when it was first met: '' and null once a look answers.
+  import_fault: string
+  import_fault_at: string | null
   runnable: boolean
   baseline: { commit: string; passed: boolean; at: string; output: string } | null
   check: {

@@ -180,3 +180,36 @@ func TestProjectKeepsItsIssuePolicy(t *testing.T) {
 	assert.Nil(t, got.Issues.Since)
 	assert.False(t, got.Issues.Images)
 }
+
+func TestImportFaultIsWrittenAloneAndKeptByAProjectWrite(t *testing.T) {
+	t.Parallel()
+
+	s := openTest(t)
+	ctx := t.Context()
+
+	p, err := s.CreateProject(ctx, Project{Name: "p"})
+	require.NoError(t, err)
+
+	at := time.UnixMilli(1_800_000_000_000)
+	require.NoError(t, s.SetImportFault(ctx, p.ID, "forge: 403 Resource not accessible by integration", at))
+
+	// A write of the whole project read before the fault keeps the fault.
+	p.SetupCommand = "make deps"
+	require.NoError(t, s.UpdateProject(ctx, p))
+
+	got, err := s.Project(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "make deps", got.SetupCommand)
+	assert.Equal(t, "forge: 403 Resource not accessible by integration", got.ImportFault)
+	require.NotNil(t, got.ImportFaultAt)
+	assert.True(t, at.Equal(*got.ImportFaultAt))
+
+	require.NoError(t, s.SetImportFault(ctx, p.ID, "", at))
+
+	got, err = s.Project(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.ImportFault)
+	assert.Nil(t, got.ImportFaultAt)
+
+	require.ErrorIs(t, s.SetImportFault(ctx, p.ID+1, "x", at), ErrNotFound)
+}
