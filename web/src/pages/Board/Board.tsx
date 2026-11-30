@@ -3,7 +3,8 @@ import { Link, useNavigationType, useSearchParams } from 'react-router'
 import { api, ApiError, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchRow, Needs, Project, Row, Status, StopReason } from '../../api/types.ts'
-import { taskFact } from '../../components/batch.ts'
+import AddToBatch from '../../components/AddToBatch.tsx'
+import { joinedLine, taskFact } from '../../components/batch.ts'
 import { count, finishedLimit, readLists } from '../../components/lists.ts'
 import { NewBatchDialog } from '../../components/NewBatchDialog.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
@@ -11,7 +12,7 @@ import PageHead from '../../components/PageHead.tsx'
 import StatusMark, { Marks } from '../../components/StatusMark.tsx'
 import { clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
-import { ListIcon, XIcon } from '../../components/icons.tsx'
+import { AddIcon, ListIcon, XIcon } from '../../components/icons.tsx'
 import BoardIcon from './BoardIcon.tsx'
 import './Board.css'
 
@@ -31,6 +32,12 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
   const navigation = useNavigationType()
   const [projects, setProjects] = useState<Project[]>([])
   const [creating, setCreating] = useState<'' | 'task' | 'batch'>('')
+  // The draft a new batch is offered for, when its row's Add to batch found no batch to take it.
+  const [seed, setSeed] = useState<Row | null>(null)
+  const newBatch = (r: Row | null) => {
+    setSeed(r)
+    setCreating('batch')
+  }
   const input = useRef<HTMLInputElement>(null)
   const finished = params.get('finished') === '1'
   const project = params.get('project') ?? ''
@@ -96,7 +103,7 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
       <PageHead title={title}>
         {narrow ? picker : (
           <>
-            <button className="btn" onClick={() => setCreating('batch')}>New batch</button>
+            <button className="btn" onClick={() => newBatch(null)}>New batch</button>
             <button className="btn primary" onClick={() => setCreating('task')}>New task</button>
           </>
         )}
@@ -132,9 +139,11 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
           <BoardIcon name="done" />Done and cancelled
         </button>
       )}
-      <Groups key={`${finished}/${project}`} project={project} finished={finished} search={search} clearFilters={clearFilters} />
+      <Groups key={`${finished}/${project}`} project={project} finished={finished} search={search} clearFilters={clearFilters} newBatch={newBatch} />
       {creating === 'task' && <NewTaskDialog onClose={() => setCreating('')} />}
-      {creating === 'batch' && <NewBatchDialog project={project} onClose={() => setCreating('')} onNewTask={() => setCreating('task')} />}
+      {creating === 'batch' && (
+        <NewBatchDialog project={seed?.project ?? project} task={seed?.id} onClose={() => setCreating('')} onNewTask={() => setCreating('task')} />
+      )}
     </div>
   )
 }
@@ -152,17 +161,20 @@ function action(needs: Needs, stop: StopReason | '') {
 // An opened batch's view as last read, and the line of a read that failed after it.
 type View = { read: number; batch?: Batch; error?: string }
 
-function Groups({ project, finished, search, clearFilters }: {
+function Groups({ project, finished, search, clearFilters, newBatch }: {
   project: string
   finished: boolean
   search: string
   clearFilters: () => void
+  newBatch: (r: Row) => void
 }) {
   const [{ rows, batches, error }, setResult] = useState<{ read: number; rows: Row[] | null; batches: BatchRow[]; error: string }>({
     read: 0, rows: null, batches: [], error: '',
   })
   const [opened, setOpened] = useState<number[]>([])
   const [views, setViews] = useState<Record<number, View>>({})
+  const [adding, setAdding] = useState<Row | null>(null)
+  const [joined, setJoined] = useState<{ batch: Batch; task: number } | null>(null)
   const sequence = useRef(0)
 
   const readView = (id: number) => {
@@ -176,7 +188,7 @@ function Groups({ project, finished, search, clearFilters }: {
     readView(id)
   }
 
-  useStream(() => {
+  const reload = () => {
     const read = ++sequence.current
     // A slower read may still be the freshest result available while its successor is in flight.
     const apply = (lists: { tasks: Row[]; batches: BatchRow[] } | null, message = '') => {
@@ -188,7 +200,18 @@ function Groups({ project, finished, search, clearFilters }: {
         if (project && e instanceof ApiError && e.status === 400) apply(null, e.message)
       })
     opened.filter((id) => batches.some((b) => b.id === id)).forEach(readView)
-  })
+  }
+  useStream(reload)
+
+  // The batch opens in place with the task at its end, as the write answered it.
+  const added = (b: Batch, task: number) => {
+    setAdding(null)
+    setJoined({ batch: b, task })
+    const read = ++sequence.current
+    setViews((vs) => ({ ...vs, [b.id]: { read, batch: b } }))
+    setOpened((ids) => (ids.includes(b.id) ? ids : [...ids, b.id]))
+    reload()
+  }
 
   const query = normalize(search.trim())
   const exactId = /^#\d+$/.test(query)
@@ -217,6 +240,11 @@ function Groups({ project, finished, search, clearFilters }: {
         {rows ? <>{unit}<span>{scope}</span></> : error || 'Loading tasks…'}
       </p>
       <div id="board-list">
+        {joined && (
+          <p className="board-note" role="status">
+            {joinedLine(joined.batch, joined.task)} <Link to={`/batches/${joined.batch.id}`}>Open the batch</Link>
+          </p>
+        )}
         {limitedHistory && <p className="board-limit" role="note">Finished history is limited to the newest {finishedLimit} done and {finishedLimit} cancelled tasks.</p>}
         {(error || (rows && !n && !m)) && (
           <div className="board-empty">
@@ -232,11 +260,25 @@ function Groups({ project, finished, search, clearFilters }: {
               {groupBatches.map((b) => (
                 <BatchItem key={b.id} batch={b} showProject={!project} open={opened.includes(b.id)} view={views[b.id]} toggle={() => toggle(b.id)} />
               ))}
-              {group.map((r) => <TaskRow key={r.id} row={r} showProject={!project} />)}
+              {group.map((r) => (
+                <TaskRow key={r.id} row={r} showProject={!project} onAdd={r.status === 'draft' ? () => setAdding(r) : undefined} />
+              ))}
             </TaskGroup>
           )
         })}
       </div>
+      {adding && (
+        <AddToBatch
+          task={adding.id}
+          project={adding.project}
+          onClose={() => setAdding(null)}
+          onAdded={(b) => added(b, adding.id)}
+          onNewBatch={() => {
+            setAdding(null)
+            newBatch(adding)
+          }}
+        />
+      )}
     </>
   )
 }
@@ -259,13 +301,15 @@ function TaskGroup({ status, count, children }: { status: Status; count: number 
   )
 }
 
-function TaskRow({ row: r, showProject }: { row: Row; showProject: boolean }) {
-  return (
-    <Link className="board-row" to={`/tasks/${r.id}`}>
+// A draft's row holds a button, which a link may not: there the title's link covers the row instead.
+function TaskRow({ row: r, showProject, onAdd }: { row: Row; showProject: boolean; onAdd?: () => void }) {
+  const title = onAdd ? <Link className="row-title" to={`/tasks/${r.id}`}>{r.title}</Link> : <span className="row-title">{r.title}</span>
+  const cells = (
+    <>
       <span className="row-id">#{r.id}</span>
-      <span className="row-title">{r.title}</span>
+      {title}
       {showProject && <span className="row-project"><BoardIcon name="project" />{r.project}</span>}
-      {(r.needs_you || r.waiting || r.waiting_until) && (
+      {(r.needs_you || r.waiting || r.waiting_until || onAdd) && (
         <span className="row-notes">
           {r.needs_you && (
             <span className="row-action"><BoardIcon name="person" />{action(r.needs, r.stop_reason)}</span>
@@ -275,11 +319,18 @@ function TaskRow({ row: r, showProject }: { row: Row; showProject: boolean }) {
               <span>{r.waiting}{r.waiting_until && ` Until ${clock(r.waiting_until)}.`}</span>
             </span>
           )}
+          {onAdd && (
+            <button className="btn link row-add" aria-label={`Add to batch: task ${r.id}`} onClick={onAdd}>
+              <AddIcon />
+              Add to batch
+            </button>
+          )}
         </span>
       )}
       <BoardIcon name="chevron" />
-    </Link>
+    </>
   )
+  return onAdd ? <div className="board-row draft-row">{cells}</div> : <Link className="board-row" to={`/tasks/${r.id}`}>{cells}</Link>
 }
 
 // A batch as one row, which opens in place to its tasks in order.

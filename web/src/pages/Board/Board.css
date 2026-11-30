@@ -215,6 +215,27 @@
 .batch-tasks .fact.act { color: var(--wait-yellow) }
 .batch-error { padding: 4px 8px; color: var(--grey2); font-size: 13px }
 .batch-tasks + .board-row { border-top: 1px solid var(--bg2) }
+
+/* A draft: its title's link covers the row, and Add to batch, on its second line, sits above it. */
+.draft-row { position: relative }
+.draft-row a.row-title { color: var(--fg) }
+.draft-row a.row-title:hover { text-decoration: none }
+.draft-row a.row-title::after { content: ''; position: absolute; inset: 0 }
+
+.row-add {
+  position: relative;
+  z-index: 1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: -6px;
+  padding: 1px 6px;
+  font-size: 12.5px;
+}
+
+.board-row .row-add .ic { align-self: center; width: 12px; height: 12px; margin: 0 }
+.board-note { margin: 0 0 12px; padding: 4px 0 4px 12px; border-left: 3px solid var(--aqua); color: var(--grey2) }
 .board-empty { display: grid; justify-items: center; gap: 12px; padding: 40px 12px; border-block: 1px solid var(--bg2) }
 .board-limit { margin: 0 0 10px; color: var(--grey2); font-size: 13px }
 

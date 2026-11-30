@@ -300,6 +300,8 @@ VIEWS[44] = base(44, {
   dependencies: [{ id: 42, status: 'running' }],
   images: shots(1),
 })
+// A draft in no batch that depends on no task: its page offers Add to batch.
+VIEWS[81] = base(81, { body: 'One short section: the search, the project picker and Done and cancelled.' })
 
 // GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
 // member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.

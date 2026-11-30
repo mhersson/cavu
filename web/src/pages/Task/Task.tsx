@@ -4,7 +4,8 @@ import { api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useDrop, useUploads } from '../../api/images.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchMark, TaskEvent, Task as TaskView } from '../../api/types.ts'
-import { holds, prState } from '../../components/batch.ts'
+import AddToBatch from '../../components/AddToBatch.tsx'
+import { holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
@@ -12,6 +13,7 @@ import { ListIcon } from '../../components/icons.tsx'
 import Images, { DropBox } from '../../components/Images.tsx'
 import { Markdown } from '../../components/Markdown.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
+import { NewBatchDialog } from '../../components/NewBatchDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import StatusMark from '../../components/StatusMark.tsx'
 import Timeline from '../../components/Timeline.tsx'
@@ -180,6 +182,8 @@ function Page({ id }: { id: number }) {
   const [batch, setBatch] = useState<Batch | null>(null)
   const batchRead = useRef(0)
   const [outOf, setOutOf] = useState<TaskView['batch']>(null)
+  const [adding, setAdding] = useState<'' | 'pick' | 'new'>('')
+  const [joined, setJoined] = useState<Batch | null>(null)
   // The pencil on a batch's page opens a draft here with Edit open.
   const editAsked = useRef(new URLSearchParams(location.search).get('edit') === '1')
 
@@ -346,6 +350,11 @@ function Page({ id }: { id: number }) {
       {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
     </>
   )
+  const addButton = whyNot(task) === '' && (
+    <button className="btn" disabled={sending} onClick={() => setAdding('pick')}>
+      Add to batch
+    </button>
+  )
   const takeOutButton = place && draft && b?.can.edit && (
     <button className="btn" disabled={sending} onClick={() => void takeOut(b, place)}>
       Take out of the batch
@@ -412,6 +421,7 @@ function Page({ id }: { id: number }) {
           {!narrow && (draft || taskAction) && (
             <>
               {draft && editButton}
+              {addButton}
               {draft && !place && startButton}
               {takeOutButton}
               {taskAction}
@@ -430,6 +440,11 @@ function Page({ id }: { id: number }) {
         <span>{task.turns} turns</span>
         <span>{cost}</span>
       </div>
+      {joined && place?.id === joined.id && (
+        <p role="status" className="note">
+          {joinedLine(joined, task.id)}
+        </p>
+      )}
       {outOf && !place && (
         <p role="status" className="note">
           It is out of {outOf.name} and a plain draft again. <Link to={`/batches/${outOf.id}`}>Add it back</Link> from the batch's page.
@@ -499,6 +514,7 @@ function Page({ id }: { id: number }) {
                 <>
                   {draft && !place && startButton}
                   {draft && editButton}
+                  {addButton}
                   {takeOutButton}
                   {taskAction}
                 </>
@@ -531,6 +547,21 @@ function Page({ id }: { id: number }) {
           </aside>
         </div>
       )}
+      {adding === 'pick' && (
+        <AddToBatch
+          task={task.id}
+          project={task.project}
+          onClose={() => setAdding('')}
+          onAdded={(joins) => {
+            setAdding('')
+            setJoined(joins)
+            setOutOf(null)
+            void read()
+          }}
+          onNewBatch={() => setAdding('new')}
+        />
+      )}
+      {adding === 'new' && <NewBatchDialog project={task.project} task={task.id} onClose={() => setAdding('')} onNewTask={() => navigate('/new')} />}
       {asking && (
         <Dialog title="Cancel this task?" onClose={() => setAsking(false)}>
           <div className="acts">

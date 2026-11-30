@@ -1,4 +1,4 @@
-import type { Batch, PullRequest } from '../api/types.ts'
+import type { Batch, PullRequest, Task } from '../api/types.ts'
 import { duration } from './time.ts'
 
 export const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
@@ -19,3 +19,17 @@ export function taskFact(t: Batch['tasks'][number]): string {
   if (t.duration_ms > 0) return duration(t.duration_ms) + (t.status === 'running' ? ' so far' : '')
   return t.waiting
 }
+
+// The server's cap on a batch's tasks.
+export const batchMax = 50
+
+// Why the task cannot join a batch, '' when it can: as the server checks, a draft in no batch that depends on no task.
+export function whyNot(t: Task): string {
+  if (t.status !== 'draft') return `it is ${t.status.replace('_', ' ')}, and only a draft joins a batch`
+  if (t.batch) return `it is in ${t.batch.name} already`
+  if (t.dependencies.length > 0) return "it depends on other tasks, and a task of a batch runs in the batch's order instead. Empty its Depends on with Edit on its page first"
+  return ''
+}
+
+// What a join did, said where the person pressed Add.
+export const joinedLine = (b: Batch, task: number) => `Task ${task} joined ${b.name} as task ${b.task_ids.indexOf(task) + 1} of ${b.task_ids.length}.`
