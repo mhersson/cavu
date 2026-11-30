@@ -156,8 +156,10 @@ func TestApproveAndDismissAFlaggedIssue(t *testing.T) {
 		f.screened(t, id, engine.ScreenEndedPayload{Outcome: engine.ScreenFlag, Trigger: "A hidden comment."})
 	}
 
+	// The owner's session, as the web app holds it.
+	session := f.login(t)
 	act := func(id int64, action string) (int, map[string]any) {
-		status, body := f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "`+action+`"}`)
+		status, body := f.asOwner(t, session, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "`+action+`"}`)
 		if status != http.StatusOK {
 			return status, nil
 		}
@@ -189,4 +191,51 @@ func TestApproveAndDismissAFlaggedIssue(t *testing.T) {
 
 	status, _ = act(dismissed, "approve")
 	assert.Equal(t, http.StatusBadRequest, status)
+}
+
+// asOwner sends route with body under the owner's session cookie, as the web app does.
+func (f *fixture) asOwner(t *testing.T, session *http.Cookie, route, body string) (int, string) {
+	t.Helper()
+
+	r := f.request(t, route, body)
+	r.AddCookie(session)
+	r.Header.Set("X-CAVU-CSRF", "1")
+
+	resp, got := send(t, r)
+
+	return resp.StatusCode, got
+}
+
+func TestAnAPITokenCannotDecideOnAFlaggedIssue(t *testing.T) {
+	f := newServer(t)
+
+	status, body := f.call(t, "POST /api/projects", `{"name": "web", "repo_url": "https://github.com/o/web.git", "verify_waived": true}`)
+	require.Equal(t, http.StatusCreated, status, body)
+
+	id := f.heldIssue(t, 1, 7)
+	f.screened(t, id, engine.ScreenEndedPayload{Outcome: engine.ScreenFlag, Trigger: "A hidden comment."})
+
+	for _, action := range []string{"approve", "dismiss"} {
+		status, body := f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "`+action+`"}`)
+		assert.Equal(t, http.StatusForbidden, status, body)
+
+		// Beside the owner's cookie a token still decides who asks.
+		r := f.request(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "`+action+`"}`)
+		r.Header.Set("Authorization", "Bearer "+f.token)
+		r.AddCookie(f.login(t))
+		r.Header.Set("X-CAVU-CSRF", "1")
+		resp, body := send(t, r)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, body)
+	}
+
+	v := object(t, f.get(t, fmt.Sprintf("/api/tasks/%d", id)))
+	assert.Equal(t, "flagged", v["issue"].(map[string]any)["screen"], "no decision was recorded") //nolint:forcetypeassert // an object
+
+	status, body = f.asOwner(t, f.login(t), fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "approve"}`)
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Equal(t, "approved", object(t, body)["issue"].(map[string]any)["screen"]) //nolint:forcetypeassert // an object
+
+	// A token keeps every other action.
+	status, body = f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "start"}`)
+	assert.Equal(t, http.StatusOK, status, body)
 }

@@ -222,10 +222,10 @@ Records a person's action on the task:
 | `cancel` | Cancels the task, and takes it out of its batch. | The task is cancelled or done, or it is in a batch that has started. |
 | `restore` | Returns the cancelled task to an editable draft. If its run still has resources to release, restoration finishes automatically after cleanup. | The task has any other status, its project has been removed, or it is a replay’s copy of a task. |
 | `done` | Records that the task's change was merged. | The task is not `in_review`, has a pull request, or is in a batch, whose pull request's merge makes it done. |
-| `approve` | Releases the draft of an issue the screen flagged as an ordinary draft, with the images the screen read. It starts nothing. | The task was not imported from an issue, is cancelled, or its issue is not flagged. |
-| `dismiss` | Closes the import of an issue the screen flagged: the task is cancelled for good, no restore brings it back, and the issue is never imported again. | As `approve`. |
+| `approve` | Releases the draft of an issue the screen flagged as an ordinary draft, with the images the screen read. It starts nothing. Only under the session cookie, as the web app sends it: the decision is the owner's, so a request an API token authorizes is 403, and `cavu task approve` on the server's host makes it too. | The task was not imported from an issue, is cancelled, or its issue is not flagged. |
+| `dismiss` | Closes the import of an issue the screen flagged: the task is cancelled for good, no restore brings it back, and the issue is never imported again. Under the session cookie alone, as `approve`. | As `approve`. |
 
-Only `answer` reads `text`. No MCP tool approves or dismisses an issue: the decision is a person's. Answers 200 with the task, 400 for an unknown action or one that is refused, or 409 if the project is being removed during restoration or events kept being recorded on the task, such as the server's own progress, between the action's read and its write every time the server tried. A 409 records nothing and the request may be sent again.
+Only `answer` reads `text`. No MCP tool approves or dismisses an issue: the decision is a person's. Answers 200 with the task, 400 for an unknown action or one that is refused, 403 for `approve` or `dismiss` that an API token authorized, or 409 if the project is being removed during restoration or events kept being recorded on the task, such as the server's own progress, between the action's read and its write every time the server tried. A 409 records nothing and the request may be sent again.
 
 ### The task
 
