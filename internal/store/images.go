@@ -291,3 +291,78 @@ func (s *Store) CopyImages(ctx context.Context, from, to int64) error {
 
 	return nil
 }
+
+// AppendKeeping keeps the uploads as images of the task and appends events
+// and usage rows, all in one transaction: the task gets the images together
+// with the events that tell of them, or neither. An upload that would take the
+// task's images past the most its ReceiveImage was given is left out. It
+// returns the images kept, in their order. expectLast is as Append takes it.
+// On an error nothing is written; the caller discards the uploads.
+func (s *Store) AppendKeeping(ctx context.Context, taskID, expectLast int64, uploads []*Upload, events []Event, usage []Usage) ([]Image, error) {
+	s.imagesMu.Lock()
+	defer s.imagesMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("append keeping images: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		kept   []Image
+		placed []string
+	)
+
+	// Contents placed for a write that does not commit go again, unless an image names them.
+	fail := func(err error) ([]Image, error) {
+		_ = tx.Rollback()
+
+		s.unlink(ctx, placed...)
+
+		return nil, fmt.Errorf("append keeping images: %w", err)
+	}
+
+	if _, err := newestEvent(ctx, tx, taskID, expectLast); err != nil {
+		return fail(err)
+	}
+
+	now := time.UnixMilli(time.Now().UnixMilli())
+
+	for _, u := range uploads {
+		img := u.img
+		if img.TaskID != taskID {
+			return fail(fmt.Errorf("an upload of task %d", img.TaskID))
+		}
+
+		if err := s.place(u.tmp, img.SHA256); err != nil {
+			return fail(err)
+		}
+
+		placed = append(placed, img.SHA256)
+		img.CreatedAt = now
+
+		err := tx.QueryRowContext(ctx, `INSERT INTO task_images (task_id, name, type, size, sha256, created_at)
+			SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COALESCE(SUM(size), 0) FROM task_images WHERE task_id = ?) <= ?
+			RETURNING id`,
+			img.TaskID, img.Name, img.Type, img.Size, img.SHA256, img.CreatedAt.UnixMilli(), img.TaskID, u.most-img.Size).Scan(&img.ID)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue
+		case err != nil:
+			return fail(err)
+		}
+
+		kept = append(kept, img)
+	}
+
+	if _, err := insertEvents(ctx, tx, taskID, events, usage); err != nil {
+		return fail(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+
+	return kept, nil
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -395,6 +396,8 @@ type spyStore struct {
 	runWrites  []store.Run
 	usageTies  []string // per append with usage rows, the type of its last event, which the rows are tied to
 	imageOpens int
+	receives   int
+	receiveErr func(n int) error                       // fails the nth image received when it returns an error
 	afterDeps  func(ctx context.Context, taskID int64) // runs after each read of a task's dependencies that succeeded
 }
 
@@ -2661,4 +2664,19 @@ func (r *fakeRunner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.
 	defer r.mu.Unlock()
 
 	return pop(&r.screens, engine.ScreenResult{Outcome: engine.ScreenPass})
+}
+
+func (s *spyStore) ReceiveImage(ctx context.Context, img store.Image, r io.Reader, most int64) (*store.Upload, error) {
+	s.mu.Lock()
+	s.receives++
+	n, fail := s.receives, s.receiveErr
+	s.mu.Unlock()
+
+	if fail != nil {
+		if err := fail(n); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.Store.ReceiveImage(ctx, img, r, most)
 }

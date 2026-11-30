@@ -6,6 +6,8 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -554,4 +556,71 @@ func TestAFailedLookIsRecordedOnTheProject(t *testing.T) {
 	engine.SetIssueImport(&p, false, h.clock.Now())
 	require.NoError(t, engine.EditProject(t.Context(), h.store, p))
 	assert.Empty(t, project().ImportFault, "turned off, the window's fault goes with it")
+}
+
+func TestAScreenWhoseImagesCannotBeKeptKeepsNoneOfThem(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(true)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+
+	task := h.imported(7)
+
+	var big bytes.Buffer
+	require.NoError(t, png.Encode(&big, image.NewRGBA(image.Rect(0, 0, 3, 3))))
+
+	pics := []engine.TaskImage{{Name: "image-1", Type: "image/png", Data: pngOf(t)}, {Name: "image-2", Type: "image/png", Data: big.Bytes()}}
+
+	// The second of two images fails after the first was received.
+	h.spy.mu.Lock()
+	h.spy.receiveErr = func(n int) error {
+		if n == 2 {
+			return errors.New("no space left on device")
+		}
+
+		return nil
+	}
+	h.spy.mu.Unlock()
+
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass, Images: pics})
+
+	v := h.viewOf(task.ID, nil)
+	assert.Empty(t, v.Images, "no image of a screen without a verdict is the task's")
+	assert.Equal(t, engine.ImportScreening, v.Issue.Screen)
+	assert.Equal(t, 1, v.Issue.Failures)
+
+	for _, name := range imageFiles(t, h.imagesDir) {
+		assert.True(t, strings.HasPrefix(name, "upload-"), "no contents are kept for no image: %s", name)
+	}
+
+	h.spy.mu.Lock()
+	h.spy.receiveErr = nil
+	h.spy.mu.Unlock()
+
+	h.clock.Advance(time.Minute)
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass, Images: pics})
+
+	v = h.viewOf(task.ID, nil)
+	assert.Equal(t, engine.ImportPassed, v.Issue.Screen)
+	require.Len(t, v.Images, 2, "the retry's images, once each")
+	assert.Equal(t, []string{"issue-7-image-1.png", "issue-7-image-2.png"}, []string{v.Images[0].Name, v.Images[1].Name})
+}
+
+// imageFiles lists every name in the store's images directory, none when it does not exist.
+func imageFiles(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	require.NoError(t, err)
+
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+
+	return names
 }

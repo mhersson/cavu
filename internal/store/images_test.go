@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -430,4 +431,49 @@ func TestCopyImages(t *testing.T) {
 	assert.Empty(t, taskImages(t, s, src.ID))
 	assert.Equal(t, []byte("one"), readImage(t, s, shadow.ID, got[0].ID), "the copy keeps the contents")
 	assert.Equal(t, []byte("two"), readImage(t, s, shadow.ID, got[1].ID))
+}
+
+func TestAppendKeepingWritesImagesAndEventsTogetherOrNeither(t *testing.T) {
+	t.Parallel()
+
+	s, dir := openWithImages(t)
+	ctx := t.Context()
+	task := seedTask(t, s)
+
+	receive := func(name, data string) *Upload {
+		u, err := s.ReceiveImage(ctx, Image{TaskID: task.ID, Name: name, Type: "image/png"}, strings.NewReader(data), 1<<20)
+		require.NoError(t, err)
+		t.Cleanup(u.Discard)
+
+		return u
+	}
+
+	verdict := []Event{{Type: "screen_ended", Actor: "runner", Payload: json.RawMessage(`{"outcome":"pass"}`)}}
+	usage := []Usage{{Source: "agent", Model: "m", Input: 3}}
+
+	// A write that loses to a newer event keeps neither, and leaves no contents behind.
+	_, err := s.AppendKeeping(ctx, task.ID, 12345, []*Upload{receive("a.png", "first"), receive("b.png", "second")}, verdict, usage)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Empty(t, taskImages(t, s, task.ID))
+
+	evs, err := s.Events(ctx, task.ID, 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, evs)
+
+	for _, name := range imageFiles(t, dir) {
+		assert.True(t, strings.HasPrefix(name, "upload-"), "only uploads not yet discarded are left: %s", name)
+	}
+
+	kept, err := s.AppendKeeping(ctx, task.ID, -1, []*Upload{receive("a.png", "first"), receive("b.png", "second")}, verdict, usage)
+	require.NoError(t, err)
+	require.Len(t, kept, 2)
+	assert.Equal(t, []string{"a.png", "b.png"}, []string{taskImages(t, s, task.ID)[0].Name, taskImages(t, s, task.ID)[1].Name})
+
+	evs, err = s.Events(ctx, task.ID, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+
+	totals, err := s.UsageTotals(ctx, task.ID)
+	require.NoError(t, err)
+	assert.Len(t, totals, 1, "the usage is tied to the event")
 }

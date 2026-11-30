@@ -302,9 +302,10 @@ func IssueBody(is Issue) string {
 // Screen screens the imported issue of the task when its screen is due, and
 // records how it ended: a pass releases the task as an ordinary draft, a flag
 // holds it for a person, and a screen with no verdict leaves it held for the
-// next. With images, those the screen read become the task's before its
-// verdict is recorded. A screen whose end a stop cut off is recorded first, as
-// one with no verdict. It starts no task, and queues none.
+// next. With images, those the screen read become the task's in the one write
+// that records its verdict, and a screen with no verdict keeps none. A screen
+// whose end a stop cut off is recorded first, as one with no verdict. It starts
+// no task, and queues none.
 func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	s, err := l.Snapshot(ctx, taskID)
 	if err != nil {
@@ -382,16 +383,18 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 		}
 	}
 
-	var kept []int64
+	var staged []*store.Upload
 
 	if res.Outcome != ScreenIncomplete {
-		if kept, err = l.keepScreened(rctx, t, f.Import.Number, res.Images); err != nil {
+		if staged, err = l.stageScreened(rctx, t, f.Import.Number, res.Images); err != nil {
 			res.Outcome, res.Detail = ScreenIncomplete, "The screened images could not be kept: "+err.Error()
 		}
 	}
 
+	defer discard(staged)
+
 	end := ScreenEndedPayload{
-		Outcome: res.Outcome, Detail: res.Detail, Images: len(kept), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
+		Outcome: res.Outcome, Detail: res.Detail, Images: len(staged), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
 	}
 
 	if res.Outcome == ScreenFlag {
@@ -401,13 +404,20 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 		}
 	}
 
-	// Recorded whatever a person did meanwhile: a cancelled task keeps its verdict for a restore.
-	if err := pass.write(rctx, -1, 0, res.Usage, draft{ScreenEnded, actorRunner, end}); err != nil {
-		if len(kept) > 0 {
-			err = errors.Join(err, l.Store.EditTask(rctx, taskID, store.TaskEdit{RemoveImages: kept}, -1))
+	// The images and the verdict are kept in one write, so no attempt's images
+	// are the task's without its verdict. It is recorded whatever a person did
+	// meanwhile: a cancelled task keeps its verdict for a restore.
+	events, err := pass.events(taskID, 0, draft{ScreenEnded, actorRunner, end})
+	if err != nil {
+		return err
+	}
+
+	if _, err := l.Store.AppendKeeping(rctx, taskID, -1, staged, events, res.Usage); err != nil {
+		lost := ScreenEndedPayload{
+			Outcome: ScreenIncomplete, Detail: "The screen's images and verdict could not be kept: " + err.Error(), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
 		}
 
-		return err
+		return errors.Join(err, pass.write(rctx, -1, 0, res.Usage, draft{ScreenEnded, actorRunner, lost}))
 	}
 
 	return nil
@@ -461,12 +471,13 @@ func (l *Loop) screenConfig(ctx context.Context, p store.Project, t store.Task, 
 	return &c, nil
 }
 
-// keepScreened keeps the images a screen read as the task's, each of a type a
-// task's image may have, as its contents show, and within the size a task's
-// image may have, until the task's images are full. It returns the ids of
-// those it kept.
-func (l *Loop) keepScreened(ctx context.Context, t store.Task, number int, images []TaskImage) ([]int64, error) {
-	var kept []int64
+// stageScreened receives the images a screen read as uploads of the task's,
+// each of a type a task's image may have, as its contents show, and within the
+// size a task's image may have, until the task's images would be full. None is
+// the task's until AppendKeeping keeps the uploads with the screen's verdict.
+// On an error it discards what it received.
+func (l *Loop) stageScreened(ctx context.Context, t store.Task, number int, images []TaskImage) ([]*store.Upload, error) {
+	var staged []*store.Upload
 
 	for i, img := range images {
 		typ := http.DetectContentType(img.Data)
@@ -482,24 +493,21 @@ func (l *Loop) keepScreened(ctx context.Context, t store.Task, number int, image
 		}
 
 		if err != nil {
-			return kept, err
+			discard(staged)
+
+			return nil, err
 		}
 
-		saved, err := l.Store.KeepImage(ctx, u, -1)
-		u.Discard()
-
-		if errors.Is(err, store.ErrImagesFull) {
-			break
-		}
-
-		if err != nil {
-			return kept, err
-		}
-
-		kept = append(kept, saved.ID)
+		staged = append(staged, u)
 	}
 
-	return kept, nil
+	return staged, nil
+}
+
+func discard(uploads []*store.Upload) {
+	for _, u := range uploads {
+		u.Discard()
+	}
 }
 
 // imageExt is the file extension of an image type.
