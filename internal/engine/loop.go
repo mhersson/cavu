@@ -66,7 +66,7 @@ type Store interface {
 	Imports(ctx context.Context) ([]store.Import, error)
 	ImportOf(ctx context.Context, taskID int64) (store.Import, error)
 	SetImportFault(ctx context.Context, id int64, fault string, at time.Time, w store.ImportWindow) error
-	SetImportCursor(ctx context.Context, id int64, at time.Time, w store.ImportWindow) error
+	SetImportCursor(ctx context.Context, id int64, since time.Time, page int, w store.ImportWindow) error
 	ResetImportLook(ctx context.Context, id int64) error
 }
 

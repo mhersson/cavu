@@ -831,7 +831,7 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 	}
 
 	t.Run("import turned off while a look is out", func(t *testing.T) {
-		release, end := h.lookHeld(t, engine.IssueList{Issues: []engine.Issue{filed}, Next: h.clock.Now()}, nil)
+		release, end := h.lookHeld(t, engine.IssueList{Issues: []engine.Issue{filed}, Next: engine.IssuePlace{Since: h.clock.Now(), Page: 1}}, nil)
 
 		p := project()
 		engine.SetIssueImport(&p, false, h.clock.Now())
@@ -876,40 +876,54 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 	})
 }
 
-func TestTheLooksFinishABacklogFromWhereTheLastStopped(t *testing.T) {
+func TestTheLooksFinishABacklogFromWhereTheLastLeftOff(t *testing.T) {
 	h := newHarness(t)
 	p := h.importOn(false)
 	since := *p.Issues.Since
 
-	read := since.Add(10 * time.Minute)
+	// A second of more updates than a look reads: the looks go on through its pages.
+	tied := since.Add(10 * time.Minute)
+	inTie := engine.IssuePlace{Since: tied.Add(-time.Second), Page: 10}
+	after := engine.IssuePlace{Since: tied.Add(time.Minute - time.Second), Page: 1}
 
 	h.runner.mu.Lock()
 	h.runner.issues = []step[engine.IssueList]{
-		{res: engine.IssueList{Next: read, More: true}}, // a look that stopped at its bound
-		{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, since.Add(time.Minute))}, Next: read.Add(time.Minute)}},
+		{res: engine.IssueList{Next: engine.IssuePlace{Since: tied.Add(-time.Second), Page: 1}}},
+		{res: engine.IssueList{Next: inTie}},
+		{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, since.Add(time.Minute))}, Next: after}},
 	}
 	h.runner.mu.Unlock()
 
-	n, err := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
-	require.NoError(t, err)
-	assert.Zero(t, n)
+	for range 2 {
+		n, err := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+	}
 
-	n, err = h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+	// A restart: a loop of its own over the same store has only what the project keeps.
+	restarted := &engine.Loop{Store: h.store, Vault: h.vault, Runner: h.runner, Now: h.clock.Now, DataDir: t.TempDir(), Image: "cavu-sandbox:test"}
+
+	n, err := restarted.ImportIssues(t.Context(), h.task.ProjectID)
 	require.NoError(t, err)
-	assert.Equal(t, 1, n, "the next look takes in what the first did not reach")
+	assert.Equal(t, 1, n, "the look after the restart takes in what the first did not reach")
 
 	looks := h.runner.callsOf("issues")
-	require.Len(t, looks, 2)
-	assert.True(t, looks[0].query.From.Equal(since), "the first look starts at the window")
-	assert.True(t, looks[0].query.Since.Equal(since))
-	assert.True(t, looks[1].query.From.Equal(read.Add(-time.Second)), "the next goes on where the last stopped, a second early")
-	assert.True(t, looks[1].query.Since.Equal(since), "the cutoff stays the window's")
+	require.Len(t, looks, 3)
+	assert.True(t, samePlace(engine.IssuePlace{Since: since, Page: 1}, looks[0].query.From), "the first look starts at the window")
+	assert.True(t, samePlace(engine.IssuePlace{Since: tied.Add(-time.Second), Page: 1}, looks[1].query.From))
+	assert.True(t, samePlace(inTie, looks[2].query.From), "on through the second's pages, after a restart too: %+v", looks[2].query.From)
+
+	for _, l := range looks {
+		assert.True(t, l.query.Since.Equal(since), "the cutoff stays the window's")
+	}
 
 	stored, err := h.store.Project(t.Context(), h.task.ProjectID)
 	require.NoError(t, err)
 	require.NotNil(t, stored.ImportCursor)
-	assert.True(t, read.Add(time.Minute).Equal(*stored.ImportCursor), "a restart goes on from there too")
+	assert.True(t, samePlace(after, engine.IssuePlace{Since: *stored.ImportCursor, Page: stored.ImportPage}), "the next look starts past the second")
 }
+
+func samePlace(a, b engine.IssuePlace) bool { return a.Since.Equal(b.Since) && a.Page == b.Page }
 
 func TestAStartedTaskGetsTheSlotBeforeScreens(t *testing.T) {
 	h := newHarness(t) // its task is started

@@ -215,16 +215,15 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 	return n, errors.Join(err, noted)
 }
 
-// importNew is ImportIssues' look at the project's repository: from where
-// the window's last look stopped, a second early, since a look that stopped
-// at its bound may have left some of that second's updates unread. Every
-// write holds only while the project has the window the look read.
+// importNew is ImportIssues' look at the project's repository, at the place
+// the window's last look left for it, which the project keeps over a restart.
+// Every write holds only while the project has the window the look read.
 func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int, error) {
 	since, w := *p.Issues.Since, store.WindowOf(p)
 
-	from := since
-	if c := p.ImportCursor; c != nil && c.Add(-time.Second).After(since) {
-		from = c.Add(-time.Second)
+	from := IssuePlace{Since: since, Page: 1}
+	if c := p.ImportCursor; c != nil && !c.Before(since) {
+		from = IssuePlace{Since: *c, Page: max(p.ImportPage, 1)}
 	}
 
 	values, err := l.Store.Settings(ctx)
@@ -261,13 +260,14 @@ func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int,
 	}
 
 	next := list.Next
-	if list.More && !next.After(from) {
-		// A bound's worth of updates in one second would hold every look there.
-		next = from.Add(2 * time.Second)
+	if next.Since.Before(since) {
+		next.Since = since
 	}
 
-	if !next.IsZero() && (p.ImportCursor == nil || next.After(*p.ImportCursor)) {
-		if err := l.Store.SetImportCursor(ctx, p.ID, next, w); err != nil {
+	next.Page = max(next.Page, 1)
+
+	if !next.Since.Equal(from.Since) || next.Page != from.Page || p.ImportCursor == nil {
+		if err := l.Store.SetImportCursor(ctx, p.ID, next.Since, next.Page, w); err != nil {
 			return n, fmt.Errorf("project %d: %w", p.ID, err)
 		}
 	}

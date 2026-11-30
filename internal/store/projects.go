@@ -37,7 +37,8 @@ type Project struct {
 	Issues                      IssuePolicy
 	ImportFault                 string     // the error of the newest look for the project's new issues, "" once a look answers; SetImportFault alone writes it
 	ImportFaultAt               *time.Time // when the look first met that error
-	ImportCursor                *time.Time // the newest update the looks for new issues have read up to, where the next goes on; SetImportCursor alone writes it
+	ImportCursor                *time.Time // where the next look for new issues starts: the since of the listing it reads; SetImportCursor alone writes it
+	ImportPage                  int        // and the page of that listing, from 1; 0 with no cursor
 	RemovedAt                   *time.Time // set by RemoveProject only, never by a write of the project
 }
 
@@ -64,7 +65,7 @@ type CheckResult struct {
 const projectColumns = `id, name, repo_url, base_branch, setup_command, verify_command,
 	verify_waived, tool_overrides, egress_hosts, env, secret_vars, switches,
 	baseline_commit, baseline_passed, baseline_at, baseline_output,
-	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues, import_fault, import_fault_at, import_cursor`
+	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues, import_fault, import_fault_at, import_cursor, import_page`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -83,7 +84,7 @@ func scanProject(sc scanner) (Project, error) {
 
 	if err := sc.Scan(&p.ID, &p.Name, &p.RepoURL, &p.BaseBranch, &p.SetupCommand, &p.VerifyCommand,
 		&p.VerifyWaived, &tools, &egress, &env, &secretVars, &sw,
-		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues, &p.ImportFault, &faultAt, &cursor); err != nil {
+		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues, &p.ImportFault, &faultAt, &cursor, &p.ImportPage); err != nil {
 		return Project{}, err
 	}
 
@@ -415,12 +416,12 @@ func (s *Store) SetImportFault(ctx context.Context, id int64, fault string, at t
 	return nil
 }
 
-// SetImportCursor records at, the newest update the looks for the project's
-// new issues have read up to, while the project has the window w, as
-// SetImportFault writes the fault.
-func (s *Store) SetImportCursor(ctx context.Context, id int64, at time.Time, w ImportWindow) error {
+// SetImportCursor records where the next look for the project's new issues
+// starts, at page of the listing from since, while the project has the
+// window w, as SetImportFault writes the fault.
+func (s *Store) SetImportCursor(ctx context.Context, id int64, since time.Time, page int, w ImportWindow) error {
 	err := s.whileWindowHolds(ctx, id, w, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE projects SET import_cursor = ? WHERE id = ?`, at.UnixMilli(), id)
+		_, err := tx.ExecContext(ctx, `UPDATE projects SET import_cursor = ?, import_page = ? WHERE id = ?`, since.UnixMilli(), page, id)
 
 		return err
 	})
@@ -434,7 +435,7 @@ func (s *Store) SetImportCursor(ctx context.Context, id int64, at time.Time, w I
 // ResetImportLook forgets the looks of a window the project no longer has:
 // their fault and how far they read. An unknown id is ErrNotFound.
 func (s *Store) ResetImportLook(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET import_fault = '', import_fault_at = NULL, import_cursor = NULL WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET import_fault = '', import_fault_at = NULL, import_cursor = NULL, import_page = 0 WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("reset import look: %w", err)
 	}

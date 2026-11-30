@@ -33,11 +33,17 @@ type Issue struct {
 }
 
 // IssueList is one look's part of a repository's issues: those created after
-// the cutoff among the entries it read, and where the next look goes on.
+// the cutoff among the entries it read, and where the next look starts.
 type IssueList struct {
 	Issues []Issue
-	Next   time.Time // the newest update of the entries read; zero when it read none
-	More   bool      // entries updated later remain beyond the look's bound
+	Next   IssuePlace
+}
+
+// IssuePlace is where a look starts: at Page, from 1, of the listing of the
+// entries updated at or after Since, the least recently updated first.
+type IssuePlace struct {
+	Since time.Time
+	Page  int
 }
 
 type issueJSON struct {
@@ -52,15 +58,23 @@ type issueJSON struct {
 	PullRequest *map[string]any `json:"pull_request"`
 }
 
-// NewIssues reads r's issues and pull requests, open or closed, updated at or
-// after from, the least recently updated first, at most 1000 of them, and
-// gives the issues among them created after cutoff, in that order. An issue
-// created after cutoff has been updated after it too, so a look from cutoff,
-// and each next one from where the last stopped, misses none however many
-// there are. An issue created before cutoff is left out whatever happened to
-// it after, so an edit or a reopen never brings an older issue in, and so is
-// every pull request, which the API lists as an issue.
-func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff, from time.Time) (IssueList, error) {
+// NewIssues reads r's issues and pull requests, open or closed, at the place
+// at, at most 1000 of them, and gives the issues among them created after
+// cutoff, in their order, with where the next look starts. An issue created
+// after cutoff has been updated after it too, so a look from cutoff, and each
+// next one from where the last left off, misses none however many there are.
+// An issue created before cutoff is left out whatever happened to it after, so
+// an edit or a reopen never brings an older issue in, and so is every pull
+// request, which the API lists as an issue.
+//
+// The listing's since is to the second. A look that read past at.Since's
+// second has the next start a second before the last update it read. One whose
+// every entry was updated in at.Since's second, as after a bulk change of more
+// entries than a look reads, has the next go on through that second's pages
+// from the last page it read, since an entry read before that an update moved
+// on shifts the rest back a place. The second is left only once a look reads
+// past it.
+func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff time.Time, at IssuePlace) (IssueList, error) {
 	token, err := c.Token(ctx, r, a, ForIssues)
 	if err != nil {
 		return IssueList{}, err
@@ -71,15 +85,26 @@ func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff, from t
 		return IssueList{}, err
 	}
 
+	start := max(at.Page, 1)
 	q := url.Values{
 		"state": {"all"}, "sort": {"updated"}, "direction": {"asc"}, "per_page": {"100"},
-		"since": {from.UTC().Format(time.RFC3339)},
+		"since": {at.Since.UTC().Format(time.RFC3339)},
 	}
+
+	if start > 1 {
+		q.Set("page", strconv.Itoa(start))
+	}
+
 	addr := r.restURL() + r.path() + "/issues?" + q.Encode()
 
-	var out IssueList
+	var (
+		out   IssueList
+		last  time.Time // the update of the last entry read
+		pages int
+		read  bool
+	)
 
-	for page := 0; page < maxIssuePages && addr != ""; page++ {
+	for ; pages < maxIssuePages && addr != ""; pages++ {
 		var items []issueJSON
 
 		if addr, err = c.page(ctx, token, addr, &items); err != nil {
@@ -87,7 +112,7 @@ func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff, from t
 		}
 
 		for _, it := range items {
-			out.Next = it.UpdatedAt
+			last, read = it.UpdatedAt, true
 
 			if it.PullRequest == nil && it.CreatedAt.After(cutoff) {
 				out.Issues = append(out.Issues, Issue{
@@ -97,9 +122,28 @@ func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff, from t
 		}
 	}
 
-	out.More = addr != ""
+	out.Next = nextPlace(at.Since, start, pages, read, last)
 
 	return out, nil
+}
+
+// nextPlace is where the look after one at page start of the listing since
+// starts, once it read pages pages of it, the last entry it read updated at
+// last.
+func nextPlace(since time.Time, start, pages int, read bool, last time.Time) IssuePlace {
+	back := last.Add(-time.Second)
+
+	switch {
+	case !read:
+		// Nothing there, as when updates moved every entry past the page: the listing again from its start.
+		return IssuePlace{Since: since, Page: 1}
+	case back.After(since):
+		// Past since's second: on from just before the last update read.
+		return IssuePlace{Since: back, Page: 1}
+	}
+
+	// Every entry read is in since's second: on through its pages, from the last read.
+	return IssuePlace{Since: since, Page: start + pages - 1}
 }
 
 // identity is r's host and the forge's id for r, which a rename or a transfer

@@ -275,4 +275,8 @@ ALTER TABLE projects ADD COLUMN import_fault_at INTEGER;
 -- Only SetImportCursor and ResetImportLook write it, as import_fault.
 ALTER TABLE projects ADD COLUMN import_cursor INTEGER;
 `},
+	{Version: 15, SQL: `
+-- The page of the listing from import_cursor the next look starts at; written as import_cursor is.
+ALTER TABLE projects ADD COLUMN import_page INTEGER NOT NULL DEFAULT 0;
+`},
 }
