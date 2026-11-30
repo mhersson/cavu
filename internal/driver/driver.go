@@ -68,11 +68,19 @@ type Spec struct {
 	ConfigDir     string
 	Env           []string // extra environment: proxy variables, CA path, toolchain paths
 	WebTools      bool
-	ReadOnly      bool // the workspace is read-only: the agent gets no editing tool
+	ReadOnly      bool    // the workspace is read-only: the agent gets no editing tool
+	NoTools       bool    // the agent gets no tool at all, so it can only answer
+	Images        []Image // shown with the prompt, before its text, in their order
 	// The instance's instruction file and its skills, by their path under the
 	// skills directory, for every session, a read-only one too.
 	InstanceInstructions string
 	InstanceSkills       map[string]File
+}
+
+// Image is an image a session's prompt shows, by its media type.
+type Image struct {
+	Type string // image/png, image/jpeg, image/gif or image/webp
+	Data []byte
 }
 
 // File is one file of the instance's skills.

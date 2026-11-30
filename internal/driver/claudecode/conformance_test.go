@@ -1718,3 +1718,43 @@ func rawLine(o outcome, typ string) string {
 
 	return ""
 }
+
+// TestNoToolSessionAnswersAndCannotAct: a session with NoTools has no tool in
+// its init line or in any request, gets its images as image blocks of its
+// first request, and a tool call its model makes anyway runs nothing.
+func TestNoToolSessionAnswersAndCannotAct(t *testing.T) {
+	const probe = confDir + "/.conformance-no-tools"
+
+	var pic bytes.Buffer
+	require.NoError(t, png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+
+	b := keyBox(t,
+		mockapi.Step{Tool: "Bash", Input: map[string]any{"command": "touch " + probe}},
+		mockapi.Step{Text: `{"verdict": "pass", "trigger": ""}`},
+	)
+	b.phase(sandbox.PhaseReadOnly)
+
+	s := b.spec()
+	s.NoTools, s.MaxTurns, s.BaseCommit = true, 2, ""
+	s.Images = []driver.Image{{Type: "image/png", Data: pic.Bytes()}}
+
+	o := b.run(conformanceDriver(), s)
+	requireDone(t, o)
+
+	var tools []string
+
+	raw, err := json.Marshal(o.line(t, "system", "init")["tools"])
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &tools))
+	assert.Empty(t, tools, "in init")
+
+	calls := modelCalls(b.mock)
+	require.NotEmpty(t, calls)
+
+	for i, r := range calls {
+		assert.Empty(t, r.Tools, "model call %d", i+1)
+	}
+
+	assert.True(t, carries(calls[0], base64.StdEncoding.EncodeToString(pic.Bytes())), "the image is in the first request")
+	assert.False(t, b.exists(probe), "the tool call ran nothing")
+}
