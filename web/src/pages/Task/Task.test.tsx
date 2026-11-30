@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
 import type { Batch, BatchMark, Status, Task, TaskEvent } from '../../api/types.ts'
@@ -1126,4 +1127,37 @@ test.each([
   fireEvent.click(add()!)
   await settle()
   expect(patches(calls).map((c) => c.body)).toEqual([{ version: 5, tasks: [...next().task_ids, 7] }])
+})
+
+test('the chooser opened from the keyboard keeps Tab inside it, so the page behind cannot be started, and Escape gives the focus back', async () => {
+  const calls = serveShelf({ task: free, drafts: [shelved(3, 'Image attachments', [5, 9]), shelved(4, 'Release notes', [11])] })
+  // Testing Library's wrapper of user-event waits on a timer it advances only under Jest's fake timers.
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  render(
+    <MemoryRouter initialEntries={['/tasks/7']}>
+      <App />
+    </MemoryRouter>,
+  )
+  await settle()
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  const opener = button('Add to batch')!
+  opener.focus()
+  await user.keyboard('{Enter}')
+  await settle()
+  const dialog = screen.getByRole('dialog')
+  const inside = () => expect(dialog).toContainElement(document.activeElement as HTMLElement)
+  inside()
+  // The keys that, with the focus left on the opener, reached Start and started the draft.
+  await user.tab()
+  inside()
+  await user.keyboard('{Enter}')
+  for (const shift of [false, false, false, false, false, true, true, true, true, true]) {
+    await user.tab({ shift })
+    inside()
+  }
+  expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(document.activeElement).toBe(button('Add to batch'))
 })
