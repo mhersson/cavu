@@ -1721,9 +1721,11 @@ func rawLine(o outcome, typ string) string {
 
 // TestNoToolSessionAnswersAndCannotAct: a session with NoTools has no tool in
 // its init line or in any request, gets its images as image blocks of its
-// first request, and a tool call its model makes anyway runs nothing.
+// first request, and a tool call its model makes anyway runs nothing: the
+// call would write in the home, which the read-only phase mounts writable, and
+// the next request carries the call's error result instead.
 func TestNoToolSessionAnswersAndCannotAct(t *testing.T) {
-	const probe = confDir + "/.conformance-no-tools"
+	const probe = confHome + "/.conformance-no-tools"
 
 	var pic bytes.Buffer
 	require.NoError(t, png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 2))))
@@ -1749,12 +1751,49 @@ func TestNoToolSessionAnswersAndCannotAct(t *testing.T) {
 	assert.Empty(t, tools, "in init")
 
 	calls := modelCalls(b.mock)
-	require.NotEmpty(t, calls)
+	require.Len(t, calls, 2)
 
 	for i, r := range calls {
 		assert.Empty(t, r.Tools, "model call %d", i+1)
 	}
 
 	assert.True(t, carries(calls[0], base64.StdEncoding.EncodeToString(pic.Bytes())), "the image is in the first request")
+	assert.True(t, toolErrorIn(t, calls[1]), "the second request answers the tool call with an error")
 	assert.False(t, b.exists(probe), "the tool call ran nothing")
+
+	// The probe's place is one the phase lets a command write, so its absence is the tool's doing.
+	res := b.sh("touch " + probe + " && rm " + probe)
+	require.Equal(t, 0, res.ExitCode, res.Output)
+}
+
+// toolErrorIn reports whether a request's messages hold a tool_result block
+// marked as an error.
+func toolErrorIn(t *testing.T, r mockapi.Request) bool {
+	t.Helper()
+
+	for _, raw := range r.Messages {
+		var m struct {
+			Content json.RawMessage `json:"content"`
+		}
+
+		require.NoError(t, json.Unmarshal(raw, &m))
+
+		var blocks []struct {
+			Type    string `json:"type"`
+			IsError bool   `json:"is_error"`
+		}
+
+		// A message's content is a string or a list of blocks.
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+
+		for _, b := range blocks {
+			if b.Type == "tool_result" && b.IsError {
+				return true
+			}
+		}
+	}
+
+	return false
 }
