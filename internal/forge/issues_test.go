@@ -45,7 +45,11 @@ func (l *listed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(l.t, "asc", q.Get("direction"))
 
 	since, err := time.Parse(time.RFC3339, q.Get("since"))
-	require.NoError(l.t, err)
+	if !assert.NoError(l.t, err) {
+		w.WriteHeader(http.StatusBadRequest)
+
+		return
+	}
 
 	var kept []map[string]any
 
@@ -93,7 +97,7 @@ func ids(issues []Issue) []int64 {
 
 func TestNewIssuesKeepsOnlyIssuesCreatedAfterTheCutoff(t *testing.T) {
 	l := &listed{t: t}
-	at := func(min int) time.Time { return issueSince.Add(time.Duration(min) * time.Minute) }
+	at := func(minutes int) time.Time { return issueSince.Add(time.Duration(minutes) * time.Minute) }
 
 	l.add(9, at(-60), at(-30), "open", false) // older and not updated since: not listed
 	l.add(1, at(-60), at(1), "open", false)   // older, edited or reopened since
