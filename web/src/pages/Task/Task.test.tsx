@@ -1109,6 +1109,29 @@ test('a read that comes back while a later one is out is shown, and one older th
   expect(chooser().queryByText('Old attachments')).toBeNull()
 })
 
+test("an older read that succeeds after a newer one failed shows its batches, and the newer one's error stays until a later read succeeds", async () => {
+  const lists: ((r: Response) => void)[] = []
+  serve(free, (c) => (c.method === 'GET' && c.path === draftsPath ? new Promise<Response>((resolve) => lists.push(resolve)) : undefined))
+  await show()
+  await openChooser()
+  await event(1, 99)
+  expect(lists).toHaveLength(2)
+  await act(async () => lists[1](json({ error: 'the server is restarting' }, 503)))
+  await settle()
+  expect(chooser().getByRole('alert')).toHaveTextContent('the server is restarting')
+  await act(async () => lists[0](json({ batches: [shelved(3, 'Image attachments', [5, 9])] })))
+  await settle()
+  expect(radio('Image attachments')).toBeInTheDocument()
+  expect(chooser().getByRole('alert')).toHaveTextContent('the server is restarting')
+
+  await event(2, 99)
+  expect(lists).toHaveLength(3)
+  await act(async () => lists[2](json({ batches: [shelved(3, 'Image attachments', [5, 9])] })))
+  await settle()
+  expect(chooser().queryByRole('alert')).toBeNull()
+  expect(radio('Image attachments')).toBeInTheDocument()
+})
+
 test.each([
   ['renamed', () => shelved(3, 'Photo attachments', [5, 9], 5), /^Image attachments changed meanwhile, and is now named Photo attachments\./],
   ['reordered', () => shelved(3, 'Image attachments', [9, 5], 5), /^Image attachments changed meanwhile\./],

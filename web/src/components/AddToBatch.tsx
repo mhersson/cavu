@@ -42,25 +42,32 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
   const sequence = useRef(0)
+  // The read whose task and batches are shown, and the read whose outcome the error line says, each the newest so far.
   const shown = useRef(0)
+  const said = useRef(0)
   const out = useRef(0)
   const sending = useRef(false)
 
-  // Reads are numbered as sent: one is shown unless a later one was shown first, so a busy stream still shows each.
+  // Reads are numbered as sent, so a busy stream, whose reads each go out before the one before comes back, still
+  // shows each. An older read that succeeds shows its task and batches but does not clear a newer read's error.
   const read = () => {
     const n = ++sequence.current
     out.current++
     return Promise.all([api<Task>('GET', `/tasks/${id}`), listBatches(['draft'], project)])
       .then(
         ([task, batches]) => {
-          if (n > shown.current) {
-            shown.current = n
-            setSeen((s) => ({ task, batches, error: '', free: s.free || blocked(task) === '' }))
-          }
+          const fresh = n > shown.current
+          const newest = n > said.current
+          if (fresh) shown.current = n
+          if (newest) said.current = n
+          if (fresh) setSeen((s) => ({ task, batches, error: newest ? '' : s.error, free: s.free || blocked(task) === '' }))
           return { task, batches }
         },
         (e: unknown) => {
-          if (n > shown.current) setSeen((s) => ({ ...s, error: message(e) }))
+          if (n > said.current) {
+            said.current = n
+            setSeen((s) => ({ ...s, error: message(e) }))
+          }
           return null
         },
       )
