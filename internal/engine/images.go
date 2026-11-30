@@ -25,7 +25,7 @@ var ImageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 // image this returns and none it refuses. An image that would take the task's
 // images past TaskImagesMaxBytes together is store.ErrImagesFull.
 func AddImage(ctx context.Context, s Store, img store.Image, r io.Reader) (store.Image, error) {
-	if err := editable(ctx, s, img.TaskID); err != nil {
+	if err := editable(ctx, s, img.TaskID, true); err != nil {
 		return store.Image{}, err
 	}
 
@@ -37,7 +37,7 @@ func AddImage(ctx context.Context, s Store, img store.Image, r io.Reader) (store
 
 	var kept store.Image
 
-	err = whileEditable(ctx, s, img.TaskID, func(last int64) (err error) {
+	err = whileEditable(ctx, s, img.TaskID, true, func(last int64) (err error) {
 		kept, err = s.KeepImage(ctx, u, last)
 
 		return err

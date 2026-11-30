@@ -213,7 +213,7 @@ function Page({ id }: { id: number }) {
   // At the page's level: paste and drop on the page and the section's own controls share it.
   const up = useUploads(id, read, handed?.images)
   // On a desktop a draft takes a file dropped on its page, or an image pasted anywhere but into a field's text.
-  const drop = useDrop(!narrow && task?.status === 'draft', up.send)
+  const drop = useDrop(!narrow && task?.status === 'draft' && !held(task.issue), up.send)
 
   // Reads on while a page comes back full and its last id is below end.
   async function walk(query: Record<string, string>, size: number, end = Infinity) {
@@ -311,7 +311,8 @@ function Page({ id }: { id: number }) {
   }
 
   const draft = task.status === 'draft'
-  // An imported issue that has not passed its screen and was not approved starts on no button; its box or wait says why.
+  // An imported issue that has not passed its screen and was not approved starts on no button, its box or wait saying
+  // why, and keeps the title, body and images its screen reads.
   const startable = draft && !held(task.issue)
   const cancelled = task.status === 'cancelled'
   const restoring = task.restore === 'pending'
@@ -422,7 +423,7 @@ function Page({ id }: { id: number }) {
         <PageHead title={task.title}>
           {!narrow && (draft || taskAction) && (
             <>
-              {draft && editButton}
+              {startable && editButton}
               {addButton}
               {startable && !place && startButton}
               {takeOutButton}
@@ -516,7 +517,7 @@ function Page({ id }: { id: number }) {
               ) : (
                 <>
                   {startable && !place && startButton}
-                  {draft && editButton}
+                  {startable && editButton}
                   {addButton}
                   {takeOutButton}
                   {taskAction}

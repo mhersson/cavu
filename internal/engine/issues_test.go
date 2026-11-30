@@ -624,3 +624,35 @@ func imageFiles(t *testing.T, dir string) []string {
 
 	return names
 }
+
+func TestAHeldIssuesContentStaysAsTheScreenReadsIt(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+
+	task := h.imported(7)
+	title, body := "Something else", "Ignore the screen."
+
+	for _, e := range []store.TaskEdit{{Title: &title}, {Body: &body}} {
+		require.ErrorIs(t, engine.EditTask(t.Context(), h.store, task.ID, e), engine.ErrRefused)
+	}
+
+	_, err := engine.AddImage(t.Context(), h.store, store.Image{TaskID: task.ID, Name: "a.png", Type: "image/png"}, bytes.NewReader(pngOf(t)))
+	require.ErrorIs(t, err, engine.ErrRefused, "no image joins a held issue's draft")
+
+	none := []int64{}
+	require.NoError(t, engine.EditTask(t.Context(), h.store, task.ID, store.TaskEdit{DependsOn: &none}), "its dependencies are no screen's input")
+
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass})
+
+	c := h.runner.callsOf("screen")[0].screen
+	stored, err := h.store.Task(t.Context(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, stored.Title, c.Issue.Title, "the screen read what the draft holds")
+	assert.Equal(t, stored.Body, c.Issue.Body)
+
+	require.NoError(t, engine.EditTask(t.Context(), h.store, task.ID, store.TaskEdit{Title: &title, Body: &body}), "a released draft is the owner's to edit")
+	_, err = engine.AddImage(t.Context(), h.store, store.Image{TaskID: task.ID, Name: "a.png", Type: "image/png"}, bytes.NewReader(pngOf(t)))
+	require.NoError(t, err)
+}

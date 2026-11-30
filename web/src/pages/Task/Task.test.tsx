@@ -1193,8 +1193,8 @@ test("an imported issue links to GitHub, and its draft offers Start only once th
   const imported: Task = { ...draft, dependencies: [], requester: 'github' }
 
   for (const [state, buttons] of [
-    ['screening', ['Edit', 'Cancel task']],
-    ['flagged', ['Edit', 'Cancel task']],
+    ['screening', ['Cancel task']],
+    ['flagged', ['Cancel task']],
     ['passed', ['Edit', 'Add to batch', 'Start', 'Cancel task']],
     ['approved', ['Edit', 'Add to batch', 'Start', 'Cancel task']],
   ] as const) {
@@ -1203,6 +1203,8 @@ test("an imported issue links to GitHub, and its draft offers Start only once th
     expect(screen.getByRole('link', { name: /Issue 212/ })).toHaveAttribute('href', 'https://github.com/acme/web/issues/212')
     expect(screen.getByRole('img', { name: 'GitHub issue' })).toBeInTheDocument()
     expect(headButtons(), state).toEqual(buttons)
+    // The images the screen reads take no other while the issue is held.
+    expect(screen.queryByRole('button', { name: /Attach an image/ }) === null, state).toBe(state === 'screening' || state === 'flagged')
     cleanup()
   }
 })

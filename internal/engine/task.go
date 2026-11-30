@@ -80,7 +80,9 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 		}
 	}
 
-	if err := editable(ctx, s, taskID); err != nil {
+	content := e.Title != nil || e.Body != nil || len(e.RemoveImages) > 0
+
+	if err := editable(ctx, s, taskID, content); err != nil {
 		return err
 	}
 
@@ -90,7 +92,7 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 		}
 	}
 
-	return whileEditable(ctx, s, taskID, func(last int64) error {
+	return whileEditable(ctx, s, taskID, content, func(last int64) error {
 		if e.DependsOn != nil && len(*e.DependsOn) > 0 {
 			place, err := s.TaskBatch(ctx, taskID)
 			if err != nil {
@@ -109,8 +111,11 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 // editable refuses a task that is not a draft. The start, not the run, is the
 // cutoff: the scheduler reads a started task's dependencies before it records
 // its run, so an edit in between would not reach that run. A restored draft is
-// editable again until it is started.
-func editable(ctx context.Context, s Store, id int64) error {
+// editable again until it is started. An edit of content, the title, the body
+// or the images, is refused too while the task's issue is held: a screen's
+// verdict holds for what it read, and the verdict comes as an event, which
+// an edit at an earlier one loses to.
+func editable(ctx context.Context, s Store, id int64, content bool) error {
 	if _, err := s.Task(ctx, id); err != nil {
 		return fmt.Errorf("task %d: %w", id, err)
 	}
@@ -120,8 +125,14 @@ func editable(ctx context.Context, s Store, id int64) error {
 		return fmt.Errorf("task %d: %w", id, err)
 	}
 
-	switch StatusOf(Reduce(events)) {
+	f := Reduce(events)
+
+	switch StatusOf(f) {
 	case StatusDraft:
+		if content && f.Import != nil && f.Import.Held() {
+			return refuse("task %d: its issue is held for its screen, which reads its title, body and images as they are; they change once the issue passes or is approved", id)
+		}
+
 		return nil
 	case StatusCancelled:
 		return refuse("task %d is cancelled", id)
@@ -134,7 +145,7 @@ func editable(ctx context.Context, s Store, id int64) error {
 // editable allows an edit at that event, and again after each write that lost
 // to a newer one with store.ErrConflict, up to maxConflicts times. write is
 // to change the task only while last is still its newest event.
-func whileEditable(ctx context.Context, s Store, taskID int64, write func(last int64) error) error {
+func whileEditable(ctx context.Context, s Store, taskID int64, content bool, write func(last int64) error) error {
 	var err error
 
 	for range maxConflicts {
@@ -145,7 +156,7 @@ func whileEditable(ctx context.Context, s Store, taskID int64, write func(last i
 			return fmt.Errorf("task %d: %w", taskID, err)
 		}
 
-		if err = editable(ctx, s, taskID); err != nil {
+		if err = editable(ctx, s, taskID, content); err != nil {
 			return err
 		}
 
