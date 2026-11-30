@@ -765,35 +765,56 @@ func TestAScreenWaitsForTheDaysCapAndSaysSo(t *testing.T) {
 }
 
 // lookHeld starts a look for the project's new issues that waits, once the
-// forge was asked, until the returned release is called, and gives what it
-// ended with on the channel.
-func (h *harness) lookHeld(list engine.IssueList, err error) (release func(), done <-chan error) {
-	h.t.Helper()
+// forge was asked, until the returned release is called or t ends. end gives
+// what the look ended with; each wait fails t after wait.
+func (h *harness) lookHeld(t *testing.T, list engine.IssueList, err error) (release func(), end func() error) {
+	t.Helper()
 
 	asked, free := make(chan struct{}), make(chan struct{})
 
 	h.runner.mu.Lock()
 	h.runner.issues = append(h.runner.issues, step[engine.IssueList]{res: list, err: err})
-	h.runner.gate = func(_ context.Context, c call) error {
-		if c.method == "issues" {
-			close(asked)
-			<-free
+	h.runner.gate = func(ctx context.Context, c call) error {
+		if c.method != "issues" {
+			return nil
 		}
 
-		return nil
+		close(asked)
+
+		select {
+		case <-free:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	h.runner.mu.Unlock()
 
 	ended := make(chan error, 1)
 
 	go func() {
-		_, err := h.loop.ImportIssues(context.Background(), h.task.ProjectID)
+		_, err := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
 		ended <- err
 	}()
 
-	<-asked
+	select {
+	case <-asked:
+	case <-time.After(wait):
+		t.Fatal("the look never asked the forge")
+	}
 
-	return func() { close(free) }, ended
+	return func() { close(free) }, func() error {
+		t.Helper()
+
+		select {
+		case err := <-ended:
+			return err
+		case <-time.After(wait):
+			t.Fatal("the look did not end")
+
+			return nil
+		}
+	}
 }
 
 func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
@@ -810,14 +831,14 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 	}
 
 	t.Run("import turned off while a look is out", func(t *testing.T) {
-		release, done := h.lookHeld(engine.IssueList{Issues: []engine.Issue{filed}, Next: h.clock.Now()}, nil)
+		release, end := h.lookHeld(t, engine.IssueList{Issues: []engine.Issue{filed}, Next: h.clock.Now()}, nil)
 
 		p := project()
 		engine.SetIssueImport(&p, false, h.clock.Now())
 		require.NoError(t, engine.EditProject(t.Context(), h.store, p))
 
 		release()
-		require.NoError(t, <-done)
+		require.NoError(t, end())
 
 		ims, err := h.store.Imports(t.Context())
 		require.NoError(t, err)
@@ -829,7 +850,7 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 		h.importOn(false)
 
 		refused := errors.New("forge: 403 Resource not accessible by integration")
-		release, done := h.lookHeld(engine.IssueList{}, refused)
+		release, end := h.lookHeld(t, engine.IssueList{}, refused)
 
 		h.clock.Advance(time.Hour)
 
@@ -839,7 +860,7 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 		h.importOn(false)
 
 		release()
-		require.NoError(t, <-done)
+		require.NoError(t, end())
 		assert.Empty(t, project().ImportFault, "the old window's failed look says nothing of the new one")
 
 		// A look in the new window: the issue filed in the old one stays out.
