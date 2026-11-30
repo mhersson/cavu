@@ -201,12 +201,17 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int, error) {
 	since := *p.Issues.Since
 
-	c, err := l.runConfig(ctx, p, store.Task{ProjectID: p.ID}, store.Run{}, nil)
+	values, err := l.Store.Settings(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	access, err := l.forgeAccess(ctx, p, values)
 	if err != nil {
 		return 0, fmt.Errorf("project %d: %w", p.ID, err)
 	}
 
-	issues, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: c.Repo.Access, Since: since})
+	issues, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: access, Since: since})
 	if err != nil {
 		return 0, fmt.Errorf("project %d: issues: %w", p.ID, err)
 	}
@@ -428,14 +433,26 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 // force the least of the task's cap and what the day has left. It is nil,
 // with no error, while the day has spent its cap.
 func (l *Loop) screenConfig(ctx context.Context, p store.Project, t store.Task, number int) (*ScreenConfig, error) {
-	rc, err := l.runConfig(ctx, p, t, store.Run{}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("task %d: %w", t.ID, err)
-	}
-
 	values, err := l.Store.Settings(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// Only what the screen uses: no commit identity, and none of the project's secrets.
+	rc, err := readSettings(values)
+	if err != nil {
+		return nil, err
+	}
+
+	if rc.Endpoint.Credential, _, err = l.Vault.Get(ctx, SecretEndpointCredential); err != nil {
+		return nil, err
+	}
+
+	// The forge is asked only for images.
+	if p.Issues.Images {
+		if rc.Repo.Access, err = l.forgeAccess(ctx, p, values); err != nil {
+			return nil, err
+		}
 	}
 
 	limits, err := readLimits(values, p.Caps)
@@ -445,8 +462,8 @@ func (l *Loop) screenConfig(ctx context.Context, p store.Project, t store.Task, 
 
 	var c ScreenConfig
 
-	c.InstanceID, c.Image = rc.InstanceID, rc.Image
-	c.Repo.URL, c.Repo.Access = rc.Repo.URL, rc.Repo.Access
+	c.InstanceID, c.Image = rc.InstanceID, l.Image
+	c.Repo.URL, c.Repo.Access = p.RepoURL, rc.Repo.Access
 	c.Issue.Number, c.Issue.Title, c.Issue.Body = number, t.Title, t.Body
 	c.Images = p.Issues.Images
 	c.Endpoint = rc.Endpoint

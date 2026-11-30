@@ -656,3 +656,23 @@ func TestAHeldIssuesContentStaysAsTheScreenReadsIt(t *testing.T) {
 	_, err = engine.AddImage(t.Context(), h.store, store.Image{TaskID: task.ID, Name: "a.png", Type: "image/png"}, bytes.NewReader(pngOf(t)))
 	require.NoError(t, err)
 }
+
+func TestImportAndScreenNeedNoSetupSecret(t *testing.T) {
+	h := newHarness(t)
+
+	p := h.importOn(false)
+	p.SecretVars = []string{"NPM_TOKEN"} // never stored: the setup command alone would need it
+	require.NoError(t, h.store.UpdateProject(t.Context(), p))
+	h.set("commit_name", "")
+	require.NoError(t, h.vault.Set(t.Context(), engine.SecretForgeToken, "ghp_validtoken123"))
+
+	h.clock.Advance(time.Minute)
+	require.Equal(t, 1, h.deliver(issueAt(7, 7, h.clock.Now())), "the look needs the forge's access alone")
+	assert.Equal(t, "ghp_validtoken123", h.runner.callsOf("issues")[0].query.Access.Token)
+
+	task := h.imported(7)
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass})
+
+	require.Len(t, h.runner.callsOf("screen"), 1, "the screen needs the model alone")
+	assert.Equal(t, engine.ImportPassed, h.viewOf(task.ID, nil).Issue.Screen)
+}
