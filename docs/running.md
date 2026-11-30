@@ -66,7 +66,7 @@ CAVU's sidecar, which holds the credential, and its clone and push containers ru
 To check whether a host has it, stop `cavu serve` (`systemctl --user stop cavu` for the service) and run these as the user that runs `cavu`, without `sudo`, while `podman ps` lists no other container: while another container stays on a bridge network, Podman leaves pasta running and the removal succeeds whatever the profile allows. `VERSION` is the tag of the sandbox image, which the last line of `cavu image build` printed and `podman images cavu-sandbox` lists. The check makes one container, under a name Podman picks, and removes it by the ID `podman run` printed and nothing else, so it is safe to run again.
 
 ```
-start=$(date '+%Y-%m-%d %H:%M:%S')
+sleep 1; start=$(date '+%Y-%m-%d %H:%M:%S')
 id=$(podman run --detach --pull=never --network=bridge cavu-sandbox:VERSION sleep 60) && echo "probe $id"
 ps -eo label,args | grep '[p]asta'
 [ -n "$id" ] && { podman rm --force --time 0 "$id"; echo "podman rm exited $?"; }
@@ -74,13 +74,13 @@ sudo journalctl -k --since "$start" --no-pager | grep -F 'apparmor="DENIED"' | g
   grep -F 'requested_mask="receive"' | grep -F 'signal=term' | grep -F 'peer="podman"'
 ```
 
-When `podman run` prints no ID, it made no container and the rest removes nothing: its error says why, such as a tag the image does not have.
+When `podman run` prints no ID, it made no container and the rest removes nothing: its error says why, such as a tag the image does not have. The last command reads only the denials logged from `start` on, and the `sleep 1` puts `start` in a later second than anything a run just before did, so a run right after another, such as one right after the fix, never shows the denial of the run before it.
 
 The host has this problem when all of these hold:
 
 - `ps` shows a pasta process whose label is `pasta (enforce)`: pasta is Podman's network process and AppArmor confines it.
 - `podman rm` exits 125 with `rootless netns: kill network process: permission denied`.
-- The last command prints a line: a denial logged since the check began, in which the `pasta` profile refused to receive `term` from `podman`. With `auditd` installed, the kernel hands its denials to `auditd` and not to the journal: in that command put `sudo ausearch -m AVC -ts recent`, which reads the last 10 minutes, in place of `sudo journalctl -k --since "$start" --no-pager`.
+- The last command prints a line: a denial logged since the check began, in which the `pasta` profile refused to receive `term` from `podman`. With `auditd` installed, the kernel hands its denials to `auditd` and not to the journal: in that command put `sudo env LC_ALL=C ausearch -m AVC -ts $(LC_ALL=C date -d "$start" '+%x %H:%M:%S')` in place of `sudo journalctl -k --since "$start" --no-pager`. It reads from the same `start`: `-ts` takes a date and a time in the form of the locale, which `LC_ALL=C` makes the same for `date` and `ausearch`.
 
 When `podman rm` exits 0, the host does not have this problem. When it fails otherwise, or the last command prints no line, the rule below is not the fix: a refusal of another signal or from another peer is a problem of its own.
 
