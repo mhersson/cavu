@@ -88,9 +88,20 @@ func TestScreenMapsItsAnswer(t *testing.T) {
 		outcome string
 	}{
 		{"a pass", answered(`{"verdict":"pass","trigger":""}`), engine.ScreenPass},
-		{"a pass inside prose", answered("Here it is:\n{\"verdict\": \"pass\", \"trigger\": \"\"}\n"), engine.ScreenPass},
+		{"a flag", answered(`{"verdict": "flag", "trigger": "A raw IP address."}`), engine.ScreenFlag},
+		{"a pass in one code fence", answered("```json\n{\"verdict\": \"pass\", \"trigger\": \"\"}\n```"), engine.ScreenPass},
+		{
+			"an inconclusive answer that quotes a pass", answered(
+				"The scan was inconclusive: the image would not load. Had it loaded, I would answer:\n{\"verdict\": \"pass\", \"trigger\": \"\"}\n"),
+			engine.ScreenIncomplete,
+		},
+		{"a pass with a word after it", answered(`{"verdict":"pass","trigger":""} probably`), engine.ScreenIncomplete},
+		{"two objects", answered(`{"verdict":"pass","trigger":""}{"verdict":"flag","trigger":"x"}`), engine.ScreenIncomplete},
+		{"a pass that names a trigger", answered(`{"verdict":"pass","trigger":"A raw IP address."}`), engine.ScreenIncomplete},
+		{"a field beyond the contract", answered(`{"verdict":"pass","trigger":"","confidence":"low"}`), engine.ScreenIncomplete},
+		{"no trigger", answered(`{"verdict":"pass"}`), engine.ScreenIncomplete},
 		{"no JSON", answered("It looks fine to me."), engine.ScreenIncomplete},
-		{"another verdict", answered(`{"verdict":"maybe"}`), engine.ScreenIncomplete},
+		{"another verdict", answered(`{"verdict":"maybe","trigger":""}`), engine.ScreenIncomplete},
 		{"a session that did not finish", driver.Result{Reason: driver.ReasonMaxTurns, Text: `{"verdict":"pass"}`}, engine.ScreenIncomplete},
 		{"an endpoint failure", driver.Result{Reason: driver.ReasonEndpointFailed, Detail: "API Error: 529"}, engine.ScreenIncomplete},
 	}

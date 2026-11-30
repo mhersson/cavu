@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -314,30 +315,64 @@ func (s *session) screenResult(dr driver.Result, limit error) engine.ScreenResul
 		return res
 	}
 
-	var out struct {
-		Verdict string `json:"verdict"`
-		Trigger string `json:"trigger"`
-	}
-
-	text := dr.Text
-	i, j := strings.Index(text, "{"), strings.LastIndex(text, "}")
-
-	if i < 0 || j < i || json.Unmarshal([]byte(text[i:j+1]), &out) != nil {
-		res.Detail = "The screen's answer held no verdict."
+	verdict, trigger, ok := parseVerdict(dr.Text)
+	if !ok {
+		res.Detail = "The screen's answer was not one verdict object and nothing else."
 
 		return res
 	}
 
-	switch out.Verdict {
+	switch verdict {
 	case engine.ScreenPass:
 		res.Outcome = engine.ScreenPass
 	case engine.ScreenFlag:
-		res.Outcome, res.Trigger = engine.ScreenFlag, s.mask(out.Trigger)
-	default:
-		res.Detail = fmt.Sprintf("The screen's answer held the verdict %q, neither pass nor flag.", s.mask(out.Verdict))
+		res.Outcome, res.Trigger = engine.ScreenFlag, s.mask(trigger)
 	}
 
 	return res
+}
+
+// parseVerdict reads an answer that is one verdict object and nothing else,
+// as the screen's instructions ask, inside one code fence at most: verdict
+// pass with an empty trigger, or flag. Anything else is no verdict, so text
+// around a quoted object, or a pass that names a trigger, keeps the issue held.
+func parseVerdict(text string) (verdict, trigger string, ok bool) {
+	text = strings.TrimSpace(text)
+
+	if rest, fenced := strings.CutPrefix(text, "```"); fenced {
+		body, closed := strings.CutSuffix(rest, "```")
+		_, inner, newline := strings.Cut(body, "\n")
+
+		if !closed || !newline {
+			return "", "", false
+		}
+
+		text = strings.TrimSpace(inner)
+	}
+
+	var out struct {
+		Verdict *string `json:"verdict"`
+		Trigger *string `json:"trigger"`
+	}
+
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+
+	if dec.Decode(&out) != nil || out.Verdict == nil || out.Trigger == nil {
+		return "", "", false
+	}
+
+	// One object: whatever follows it is more than the contract holds.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", "", false
+	}
+
+	switch {
+	case *out.Verdict == engine.ScreenPass && *out.Trigger == "", *out.Verdict == engine.ScreenFlag:
+		return *out.Verdict, *out.Trigger, true
+	}
+
+	return "", "", false
 }
 
 // NewIssues lists the open issues of q's repository created after q.Since.
