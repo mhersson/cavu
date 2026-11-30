@@ -359,8 +359,9 @@ func (s *session) screenResult(dr driver.Result, limit error) engine.ScreenResul
 
 // parseVerdict reads an answer that is one verdict object and nothing else,
 // as the screen's instructions ask, inside one code fence at most: verdict
-// pass with an empty trigger, or flag. Anything else is no verdict, so text
-// around a quoted object, or a pass that names a trigger, keeps the issue held.
+// pass with an empty trigger, or flag, each member once. Anything else is no
+// verdict, so text around a quoted object, a pass that names a trigger, or two
+// verdicts in one object keeps the issue held.
 func parseVerdict(text string) (verdict, trigger string, ok bool) {
 	text = strings.TrimSpace(text)
 
@@ -375,29 +376,67 @@ func parseVerdict(text string) (verdict, trigger string, ok bool) {
 		text = strings.TrimSpace(inner)
 	}
 
-	var out struct {
-		Verdict *string `json:"verdict"`
-		Trigger *string `json:"trigger"`
+	fields, ok := verdictFields(text)
+	if !ok {
+		return "", "", false
 	}
 
-	dec := json.NewDecoder(strings.NewReader(text))
-	dec.DisallowUnknownFields()
+	verdict, trigger = fields["verdict"], fields["trigger"]
 
-	if dec.Decode(&out) != nil || out.Verdict == nil || out.Trigger == nil {
-		return "", "", false
+	switch {
+	case verdict == engine.ScreenPass && trigger == "", verdict == engine.ScreenFlag:
+		return verdict, trigger, true
+	}
+
+	return "", "", false
+}
+
+// verdictFields reads text as one object whose members are exactly verdict
+// and trigger, each once and spelled so, each a string, and nothing after the
+// object. It reads token by token: a decode into a struct would match a name
+// in any case and keep the last of two members of one name, so an answer that
+// held two verdicts would read as the later.
+func verdictFields(text string) (map[string]string, bool) {
+	dec := json.NewDecoder(strings.NewReader(text))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+
+	fields := map[string]string{}
+
+	for dec.More() {
+		key, err := dec.Token()
+		name, isName := key.(string)
+
+		if err != nil || !isName || name != "verdict" && name != "trigger" {
+			return nil, false
+		}
+
+		if _, seen := fields[name]; seen {
+			return nil, false
+		}
+
+		value, err := dec.Token()
+		text, isText := value.(string)
+
+		if err != nil || !isText {
+			return nil, false
+		}
+
+		fields[name] = text
+	}
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(fields) != 2 {
+		return nil, false
 	}
 
 	// One object: whatever follows it is more than the contract holds.
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return "", "", false
+		return nil, false
 	}
 
-	switch {
-	case *out.Verdict == engine.ScreenPass && *out.Trigger == "", *out.Verdict == engine.ScreenFlag:
-		return *out.Verdict, *out.Trigger, true
-	}
-
-	return "", "", false
+	return fields, true
 }
 
 // NewIssues reads the issues of q's repository updated at or after q.From
