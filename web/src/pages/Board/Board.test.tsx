@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
-import type { Batch, BatchMark, BatchRow, Row, Status } from '../../api/types.ts'
+import type { Batch, BatchMark, BatchRow, Row, Status, Task } from '../../api/types.ts'
 import { clock, duration } from '../../components/time.ts'
 import { FakeEventSource, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 
@@ -27,6 +27,7 @@ function row(id: number, status: Status, more: Partial<Row> = {}): Row {
     batch: null,
     excerpt: '',
     image_count: 0,
+    depends_on: [],
     ...more,
   }
 }
@@ -58,10 +59,14 @@ const batchReads = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && 
 
 // The server answers from world, which a test changes between reads: a task or a batch is listed under the statuses a
 // request names, and the tasks of batches are in every task list that does not leave them out. While down, a batch's
-// view is refused.
-function serve(world: { tasks: Row[]; batches?: Batch[]; down?: boolean }) {
+// view is refused. A task's own view is in views, and a write is write's to answer.
+type World = { tasks: Row[]; batches?: Batch[]; down?: boolean; views?: Record<number, Task>; write?: (c: Call) => Response }
+function serve(world: World) {
   return fakeServer((c) => {
     if (c.path === '/api/projects') return json({ projects: [{ id: 1, name: 'web' }, { id: 2, name: 'api' }] })
+    if (c.method !== 'GET') return world.write?.(c)
+    const own = /^\/api\/tasks\/(\d+)$/.exec(c.path)
+    if (own) return world.views?.[Number(own[1])] ? json(world.views[Number(own[1])]) : undefined
     if (c.path === '/api/tasks?needs_you=true') return json({ tasks: [] }) // the frame's count
     const view = /^\/api\/batches\/(\d+)$/.exec(c.path)
     if (view && world.down) return json({ error: 'the server is restarting' }, 502)
@@ -514,4 +519,99 @@ test("a cancelled batch's opened row raises none of its tasks", async () => {
   fireEvent.click(within(group('cancelled')).getByRole('button', { name: /Batch 7/ }))
   await act(() => vi.advanceTimersByTimeAsync(0))
   expect(taskLinks('cancelled').map((l) => l.getAttribute('aria-current'))).toEqual([null, null])
+})
+
+// Add to batch: task 7, a free draft of web, beside batch 3, a draft of web, and batch 4 of api.
+function viewOf(r: Row, more: Partial<Task> = {}): Task {
+  return {
+    id: r.id, project: r.project, title: r.title, body: '', requester: 'api', created_at: r.created_at, status: r.status, needs_you: false, needs: '',
+    needs_you_since: null, waiting: '', waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request: null, change: null,
+    turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1, minutes: 0, max_minutes: 1 },
+    images: [], batch: null, ...more,
+  }
+}
+
+function shelf(more: Partial<Task> = {}): World {
+  const world: World = {
+    tasks: [row(7, 'draft'), row(8, 'running')],
+    batches: [batch(3, 'draft', [[5, 'draft'], [6, 'draft']]), batch(4, 'draft', [[41, 'draft']], { project: 'api' })],
+  }
+  world.views = { 7: viewOf(world.tasks[0], more) }
+  // A write appends as the server does, at the next version: the task leaves the plain list for the batch's.
+  world.write = (c) => {
+    const sent = c.body as { version: number; tasks: number[] }
+    const b = world.batches!.find((x) => c.path === `/api/batches/${x.id}`)!
+    if (sent.version !== b.version) return json({ error: 'the batch has changed since it was read' }, 409)
+    const next = { ...batch(b.id, 'draft', sent.tasks.map((t) => [t, 'draft'])), version: b.version + 1 }
+    world.batches = world.batches!.map((x) => (x.id === b.id ? next : x))
+    world.tasks = world.tasks.filter((t) => !sent.tasks.includes(t.id))
+    return json(next)
+  }
+  return world
+}
+
+const addButton = (id: number) => screen.queryByRole('button', { name: `Add to batch: task ${id}` })
+const chooser = () => within(screen.getByRole('dialog'))
+const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path, c.body])
+
+test("only a draft's row offers Add to batch, which appends the task to a draft batch of its project and opens the batch with it last", async () => {
+  const calls = serve(shelf())
+  await show()
+  expect(addButton(8)).toBeNull()
+  expect(within(group('draft')).getByRole('link', { name: 'Task 7' })).toHaveAttribute('href', '/tasks/7')
+
+  fireEvent.click(addButton(7)!)
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(calls.some((c) => c.path === '/api/batches?status=draft&project=web')).toBe(true)
+  expect(chooser().getAllByRole('radio').map((r) => r.closest('label')!.querySelector('.pk-t')!.textContent)).toEqual(['Batch 3'])
+  fireEvent.click(chooser().getByRole('radio', { name: /Batch 3/ }))
+  fireEvent.click(chooser().getByRole('button', { name: 'Add' }))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+
+  expect(writes(calls)).toEqual([['PATCH', '/api/batches/3', { version: 1, tasks: [5, 6, 7] }]])
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByText(/Task 7 joined Batch 3/)).toHaveTextContent(/3\D+3/)
+  expect(within(screen.getByText(/Task 7 joined Batch 3/)).getByRole('link')).toHaveAttribute('href', '/batches/3')
+  expect(screen.getByRole('button', { name: 'Tasks of Batch 3' })).toHaveAttribute('aria-expanded', 'true')
+  expect(within(document.getElementById('batch-3')!).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/tasks/5', '/tasks/6', '/tasks/7'])
+  expect(addButton(7)).toBeNull()
+})
+
+test('a draft whose row depends on another task offers no Add to batch, as its page offers none, while a free draft does', async () => {
+  const world = shelf({ dependencies: [{ id: 8, status: 'running' }] })
+  world.tasks = [row(7, 'draft', { depends_on: [8] }), row(8, 'running'), row(9, 'draft')]
+  const calls = serve(world)
+  await show()
+  expect(within(group('draft')).getByRole('link', { name: /Task 7/ })).toHaveAttribute('href', '/tasks/7')
+  expect(addButton(7)).toBeNull()
+  expect(addButton(9)).not.toBeNull()
+  expect(calls.filter((c) => c.path.startsWith('/api/batches?status=draft&'))).toHaveLength(0)
+})
+
+test("dismissing the board's chooser sends nothing and leaves the draft's row", async () => {
+  const calls = serve(shelf())
+  await show()
+  fireEvent.click(addButton(7)!)
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  fireEvent.click(chooser().getByRole('radio', { name: /Batch 3/ }))
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(writes(calls)).toHaveLength(0)
+  expect(addButton(7)).not.toBeNull()
+})
+
+test("a project with no draft batch offers New batch, which opens with the project and the task ticked", async () => {
+  const world = shelf()
+  world.batches = world.batches!.filter((b) => b.project !== 'web')
+  serve(world)
+  await show()
+  fireEvent.click(addButton(7)!)
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(chooser().getByText('web has no draft batch that can take it')).toBeInTheDocument()
+  fireEvent.click(chooser().getByRole('button', { name: 'New batch' }))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByRole('dialog', { name: 'New batch' })).toBeInTheDocument()
+  expect(within(screen.getByRole('dialog', { name: 'New batch' })).getByRole('combobox', { name: 'Project' })).toHaveValue('web')
+  expect(screen.getByRole('checkbox', { name: /#7/ })).toBeChecked()
 })

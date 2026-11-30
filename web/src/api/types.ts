@@ -146,6 +146,8 @@ export type Row = {
   // The body's first non-empty line, at most 160 characters.
   excerpt: string
   image_count: number
+  // The ids of the tasks it depends on.
+  depends_on: number[]
 }
 
 // One per task of a batch, in order. 'waiting' is a draft whose turn has not come in a started batch.

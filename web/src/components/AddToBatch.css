@@ -1,0 +1,30 @@
+.add-to-batch .ask {
+  margin: 0 0 10px;
+  color: var(--grey2);
+}
+
+.add-to-batch .pick-list {
+  margin-bottom: 12px;
+}
+
+.add-to-batch .pick:has(input:disabled) {
+  color: var(--grey1);
+  cursor: default;
+}
+
+.add-to-batch .pick:has(input:disabled):hover {
+  background: none;
+}
+
+/* What a read or a refused write showed while the chooser was open. */
+.add-to-batch .note {
+  margin: 0 0 10px;
+  padding: 4px 0 4px 12px;
+  border-left: 3px solid var(--aqua);
+  color: var(--grey2);
+}
+
+.add-to-batch .refused {
+  margin: 0 0 10px;
+  color: var(--red);
+}

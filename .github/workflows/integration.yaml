@@ -66,3 +66,21 @@ jobs:
         run: make test-integration
         env:
           CAVU_TEST_RUNTIME: podman
+
+  # The runner's Docker. The tests need the internet but neither busybox nor
+  # the web app. Each fixture is a subtest, so a failure is logged under
+  # TestPrepareEcosystems/<fixture> and the other fixtures still run.
+  ecosystems:
+    runs-on: ubuntu-latest
+    # Above the 60 minutes test-ecosystems gives the tests.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: make test-ecosystems
+        run: make test-ecosystems

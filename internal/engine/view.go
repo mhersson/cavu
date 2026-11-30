@@ -136,6 +136,7 @@ type Row struct {
 	Batch            *Place     `json:"batch"`
 	Excerpt          string     `json:"excerpt"`     // the body's first line that is not blank, cut to excerptRunes
 	ImageCount       int        `json:"image_count"` // of the task's images
+	DependsOn        []int64    `json:"depends_on"`  // the tasks it depends on, in id order
 }
 
 // excerptRunes is the most a row's excerpt holds.
@@ -330,12 +331,12 @@ type finishedRow struct {
 // anew each time: its batch changes with no event of its own.
 func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int64, waiting func(int64) string, reads batchReads) (Row, error) {
 	if kept, ok := l.finished.Load(taskID); ok {
-		r := kept.(finishedRow)
+		r := kept.(*finishedRow)
 		if r.Status == StatusDone || latest == r.lastEventID {
 			return r.Row, nil
 		}
 
-		l.finished.CompareAndDelete(taskID, r)
+		l.finished.CompareAndDelete(taskID, kept)
 	}
 
 	s, _, err := l.snapshot(ctx, taskID, reads)
@@ -350,7 +351,7 @@ func (l *Loop) row(ctx context.Context, taskID int64, project string, latest int
 
 	if (s.Batch == nil || s.Batch.EndedAt != nil) && (r.Status == StatusDone || r.Status == StatusCancelled) && r.Waiting == "" &&
 		Decide(s).Kind == KindNone {
-		l.finished.Store(taskID, finishedRow{Row: r, lastEventID: s.LastEventID})
+		l.finished.Store(taskID, &finishedRow{Row: r, lastEventID: s.LastEventID})
 	}
 
 	return r, nil
@@ -365,8 +366,13 @@ func (l *Loop) rowOf(ctx context.Context, s Snapshot, project string, waiting fu
 
 	r := Row{
 		ID: s.Task.ID, Project: project, Title: s.Task.Title, Status: StatusOf(s.Facts), CreatedAt: s.Task.CreatedAt.UTC(),
-		Batch: placeOf(s.Batch), Excerpt: excerptOf(s.Task.Body), ImageCount: len(images),
+		Batch: placeOf(s.Batch), Excerpt: excerptOf(s.Task.Body), ImageCount: len(images), DependsOn: make([]int64, 0, len(s.Deps)),
 	}
+
+	for _, d := range s.Deps {
+		r.DependsOn = append(r.DependsOn, d.TaskID)
+	}
+
 	r.Needs, r.NeedsYouSince = needsOf(s)
 	r.NeedsYou = r.Needs != ""
 	r.Waiting, r.WaitingUntil = waitingOf(s, waiting)

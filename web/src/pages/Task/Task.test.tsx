@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
 import type { Batch, BatchMark, Status, Task, TaskEvent } from '../../api/types.ts'
+import { refreshMs } from '../../components/AddToBatch.tsx'
 import { clock } from '../../components/time.ts'
 import { FakeEventSource, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 
@@ -719,7 +721,7 @@ function batchOf(marks: BatchMark[], more: Partial<Batch> = {}, ids = [5, 7, 9])
     tasks: ids.map((id, i) => ({
       id, project: 'web', title: `Task ${id}`, status: statusOf(marks[i]), needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
       waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: { ...place, position: i + 1, size: ids.length }, excerpt: '',
-      image_count: 0, mark: marks[i], duration_ms: 0,
+      image_count: 0, depends_on: [], mark: marks[i], duration_ms: 0,
     })),
     complete: false, pull_request: null, branch: 'cavu/image-attachments', can: none, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, ...more,
   }
@@ -791,7 +793,7 @@ test('Take out of the batch is one edit of its list without the task and with th
   fireEvent.click(button('Take out of the batch')!)
   await settle()
   expect(patches(calls).map((c) => [c.path, c.body])).toEqual([['/api/batches/3', { version: 4, tasks: [5, 9] }]])
-  expect(headButtons()).toEqual(['Edit', 'Start', 'Cancel task'])
+  expect(headButtons()).toEqual(['Edit', 'Add to batch', 'Start', 'Cancel task'])
   expect(bar()).toBeNull()
   expect(within(taskPage().getByRole('status')).getByRole('link')).toHaveAttribute('href', '/batches/3')
 })
@@ -889,4 +891,296 @@ test('a cancelled task of an ended batch offers Restore to draft and sends nobod
   await show()
   expect(headButtons()).toEqual(['Restore to draft'])
   expect(document.querySelector('.waitline')).toBeNull()
+})
+
+// Add to batch: task 7 as a free draft, and the draft batches of its project; a write appends as the server does.
+const free: Task = { ...base, status: 'draft', dependencies: [] }
+const draftsPath = '/api/batches?status=draft&project=web'
+const shelved = (id: number, name: string, ids: number[], version = 4) =>
+  batchOf(ids.map(() => 'draft'), { id, name, status: 'draft', started_at: null, version, can: { ...none, edit: true, rename: true, start: true, delete: true } }, ids)
+type Shelf = { task: Task; drafts: Batch[]; write?: (c: Call) => Response | undefined }
+
+function serveShelf(world: Shelf) {
+  return serve(world.task, (c) => {
+    if (isTask(c)) return json(world.task)
+    if (c.path === '/api/projects') return json({ projects: [{ id: 1, name: 'web' }] })
+    if (c.path === '/api/tasks?status=draft&batch=none&project=web') return json({ tasks: [{ ...world.task, excerpt: '', image_count: 0 }] })
+    if (c.method === 'GET' && c.path === draftsPath) return json({ batches: world.drafts })
+    const m = /^\/api\/batches\/(\d+)$/.exec(c.path)
+    const b = m && world.drafts.find((x) => x.id === Number(m[1]))
+    if (!b) return undefined
+    if (c.method === 'GET') return json(b)
+    const answer = world.write?.(c)
+    if (answer) return answer
+    const sent = c.body as { version: number; tasks: number[] }
+    if (sent.version !== b.version) return json({ error: 'the batch has changed since it was read' }, 409)
+    const next = shelved(b.id, b.name, sent.tasks, b.version + 1)
+    world.drafts = world.drafts.map((x) => (x.id === b.id ? next : x))
+    world.task = { ...world.task, batch: { id: b.id, name: b.name, position: sent.tasks.indexOf(7) + 1, size: sent.tasks.length } }
+    return json(next)
+  })
+}
+
+const chooser = () => within(screen.getByRole('dialog'))
+const radio = (name: string) => chooser().getByRole('radio', { name: new RegExp(name) })
+const add = () => chooser().queryByRole('button', { name: 'Add' })
+async function openChooser() {
+  fireEvent.click(button('Add to batch')!)
+  await settle()
+}
+const event = async (id: number, task: number) => {
+  act(() => FakeEventSource.all[0].send(id, { task_id: task }))
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  await settle()
+}
+
+test.each([
+  ['a free draft', free, true],
+  ['a draft that depends on other tasks', draft, false],
+  ['a draft in a batch', memberDraft, false],
+  ['a started task', base, false],
+  ['a cancelled task', cancelled, false],
+])('%s offers Add to batch only when it can join one', async (_, task, offered) => {
+  serveMember({ task, batch: unstarted() })
+  await show()
+  expect(button('Add to batch') !== null).toBe(offered)
+})
+
+test('on a phone a free draft offers Add to batch at the foot', async () => {
+  narrow(true)
+  serveShelf({ task: free, drafts: [] })
+  await show()
+  const foot = within(document.querySelector<HTMLElement>('.foot-acts')!)
+  expect(foot.getAllByRole('button').map((b) => b.textContent)).toEqual(['Start', 'Edit', 'Add to batch', 'Cancel task'])
+})
+
+test("Add to batch lists the project's draft batches and appends the task once to the one picked, keeping its order, then shows its place", async () => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9]), shelved(4, 'Release notes', [11])] }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  expect(calls.filter((c) => c.path.startsWith('/api/batches?')).map((c) => c.path)).toEqual([draftsPath])
+  expect(chooser().getAllByRole('radio').map((r) => r.closest('label')!.querySelector('.pk-t')!.textContent)).toEqual(['Image attachments', 'Release notes'])
+  expect(add()).toBeDisabled()
+
+  fireEvent.click(radio('Image attachments'))
+  fireEvent.click(add()!)
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls).map((c) => [c.path, c.body])).toEqual([['/api/batches/3', { version: 4, tasks: [5, 9, 7] }]])
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(bar()).toHaveTextContent(/3\D+3 in Image attachments/)
+  expect(hrefs(bar()!)).toEqual(['/tasks/9', '/batches/3'])
+  expect(taskPage().getByRole('status')).toHaveTextContent(/3\D+3/)
+  expect(headButtons()).toEqual(['Edit', 'Take out of the batch'])
+})
+
+test('dismissing the chooser by Cancel or Escape sends nothing and leaves the task as it was', async () => {
+  const calls = serveShelf({ task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] })
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  fireEvent.click(chooser().getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0)
+  expect(bar()).toBeNull()
+  expect(button('Add to batch')).not.toBeNull()
+})
+
+test.each([
+  ['no draft batch', []],
+  ['only full draft batches', [shelved(3, 'Image attachments', Array.from({ length: 50 }, (_, i) => 100 + i))]],
+])('a project with %s offers no batch to pick, and New batch with the task ticked', async (_, drafts) => {
+  const calls = serveShelf({ task: free, drafts })
+  await show()
+  await openChooser()
+  expect(chooser().queryAllByRole('radio', { checked: false }).filter((r) => !(r as HTMLInputElement).disabled)).toHaveLength(0)
+  expect(add()).toBeNull()
+
+  fireEvent.click(chooser().getByRole('button', { name: 'New batch' }))
+  await settle()
+  expect(screen.getByRole('dialog', { name: 'New batch' })).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: /#7/ })).toBeChecked()
+  expect(patches(calls)).toHaveLength(0)
+})
+
+test('a batch that changed meanwhile is refused, read again and said, never sent again; Add then sends from its new version and keeps the other edit', async () => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  world.write = () => {
+    // Another hand adds task 11 between the read and the write.
+    world.drafts = [shelved(3, 'Image attachments', [5, 9, 11], 5)]
+    world.write = undefined
+    return json({ error: 'the batch has changed since it was read' }, 409)
+  }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls).map((c) => c.body)).toEqual([{ version: 4, tasks: [5, 9, 7] }])
+  expect(chooser().getByRole('status')).toHaveTextContent(/Image attachments changed meanwhile/)
+  expect(radio('Image attachments')).toBeChecked()
+  expect(radio('Image attachments').closest('label')).toHaveTextContent(/3 tasks\D+4/)
+  expect(bar()).toBeNull()
+
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls).map((c) => c.body)).toEqual([{ version: 4, tasks: [5, 9, 7] }, { version: 5, tasks: [5, 9, 11, 7] }])
+  expect(bar()).toHaveTextContent(/4\D+4/)
+})
+
+test('a task that changes while the chooser is open is read again and explained, and offers no Add', async () => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  world.task = { ...free, status: 'queued' }
+  await event(1, 7)
+  expect(chooser().getByText(/changed meanwhile and cannot join a batch now/)).toHaveTextContent(/queued/)
+  expect(chooser().queryAllByRole('radio')).toHaveLength(0)
+  expect(add()).toBeNull()
+  expect(patches(calls)).toHaveLength(0)
+})
+
+test('a picked batch that starts while the chooser is open is said to be gone, and nothing is sent', async () => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  world.drafts = []
+  await event(1, 5)
+  expect(chooser().getByRole('status')).toHaveTextContent(/Image attachments changed meanwhile and can no longer take it/)
+  expect(add()).toBeNull()
+  expect(patches(calls)).toHaveLength(0)
+})
+
+test.each([
+  ['the server refuses it', false, true],
+  ['the task gained a dependency meanwhile', true, false],
+])('an add refused with 400 because %s reads again, says why once and is not sent again', async (_, changed, alert) => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  world.write = () => {
+    if (changed) world.task = { ...free, dependencies: [{ id: 3, status: 'done' }] }
+    return json({ error: 'task 7 depends on other tasks, and a task of a batch runs in the batch\'s order' }, 400)
+  }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls)).toHaveLength(1)
+  expect(chooser().queryByRole('alert') !== null).toBe(alert)
+  expect(chooser().queryByText(/changed meanwhile and cannot join a batch now/) !== null).toBe(changed)
+  expect(bar()).toBeNull()
+})
+
+test('a read that comes back while a later one is out is shown, and one older than what is shown is not', async () => {
+  const lists: ((drafts: Batch[]) => void)[] = []
+  serve(free, (c) =>
+    c.method === 'GET' && c.path === draftsPath ? new Promise<Response>((resolve) => lists.push((drafts) => resolve(json({ batches: drafts })))) : undefined,
+  )
+  await show()
+  await openChooser()
+  // Events of other tasks keep reads going, each sent before the one before it comes back.
+  await event(1, 99)
+  expect(lists).toHaveLength(2)
+  await act(async () => lists[0]([shelved(3, 'Image attachments', [5, 9])]))
+  await settle()
+  expect(radio('Image attachments')).toBeInTheDocument()
+
+  await event(2, 99)
+  expect(lists).toHaveLength(3)
+  await act(async () => lists[2]([shelved(3, 'Photo attachments', [5, 9], 5)]))
+  await settle()
+  expect(radio('Photo attachments')).toBeInTheDocument()
+  await act(async () => lists[1]([shelved(3, 'Old attachments', [5], 3)]))
+  await settle()
+  expect(radio('Photo attachments')).toBeInTheDocument()
+  expect(chooser().queryByText('Old attachments')).toBeNull()
+})
+
+test("an older read that succeeds after a newer one failed shows its batches, and the newer one's error stays until a later read succeeds", async () => {
+  const lists: ((r: Response) => void)[] = []
+  serve(free, (c) => (c.method === 'GET' && c.path === draftsPath ? new Promise<Response>((resolve) => lists.push(resolve)) : undefined))
+  await show()
+  await openChooser()
+  await event(1, 99)
+  expect(lists).toHaveLength(2)
+  await act(async () => lists[1](json({ error: 'the server is restarting' }, 503)))
+  await settle()
+  expect(chooser().getByRole('alert')).toHaveTextContent('the server is restarting')
+  await act(async () => lists[0](json({ batches: [shelved(3, 'Image attachments', [5, 9])] })))
+  await settle()
+  expect(radio('Image attachments')).toBeInTheDocument()
+  expect(chooser().getByRole('alert')).toHaveTextContent('the server is restarting')
+
+  await event(2, 99)
+  expect(lists).toHaveLength(3)
+  await act(async () => lists[2](json({ batches: [shelved(3, 'Image attachments', [5, 9])] })))
+  await settle()
+  expect(chooser().queryByRole('alert')).toBeNull()
+  expect(radio('Image attachments')).toBeInTheDocument()
+})
+
+test.each([
+  ['renamed', () => shelved(3, 'Photo attachments', [5, 9], 5), /^Image attachments changed meanwhile, and is now named Photo attachments\./],
+  ['reordered', () => shelved(3, 'Image attachments', [9, 5], 5), /^Image attachments changed meanwhile\./],
+])('a picked batch %s elsewhere, with no task event, is read again and said, and Add sends from its new version', async (_, next, said) => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  world.drafts = [next()]
+  await act(() => vi.advanceTimersByTimeAsync(refreshMs))
+  await settle()
+  expect(chooser().getByRole('status')).toHaveTextContent(said)
+  expect(chooser().getByRole('radio', { checked: true })).toHaveAccessibleName(new RegExp(next().name))
+
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls).map((c) => c.body)).toEqual([{ version: 5, tasks: [...next().task_ids, 7] }])
+})
+
+test('the chooser opened from the keyboard keeps Tab inside it, so the page behind cannot be started, and Escape gives the focus back', async () => {
+  const calls = serveShelf({ task: free, drafts: [shelved(3, 'Image attachments', [5, 9]), shelved(4, 'Release notes', [11])] })
+  // Testing Library's wrapper of user-event waits on a timer it advances only under Jest's fake timers.
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  render(
+    <MemoryRouter initialEntries={['/tasks/7']}>
+      <App />
+    </MemoryRouter>,
+  )
+  await settle()
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  const opener = button('Add to batch')!
+  opener.focus()
+  await user.keyboard('{Enter}')
+  await settle()
+  const dialog = screen.getByRole('dialog')
+  const inside = () => expect(dialog).toContainElement(document.activeElement as HTMLElement)
+  inside()
+  // The keys that, with the focus left on the opener, reached Start and started the draft.
+  await user.tab()
+  inside()
+  await user.keyboard('{Enter}')
+  for (const shift of [false, false, false, false, false, true, true, true, true, true]) {
+    await user.tab({ shift })
+    inside()
+  }
+  expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(document.activeElement).toBe(button('Add to batch'))
 })

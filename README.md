@@ -35,7 +35,7 @@ You describe a task in plain words, on a web page or on the command line. CAVU h
 ### What you need
 
 - A computer with Linux or macOS. Linux with Docker and with Podman is tested; on macOS only the unit tests run, in CI, and nothing has run there with a container runtime.
-- A container runtime, Docker or Podman: the program that runs containers. CAVU starts every sandbox with it, and uses the one its `runtime` setting names, else Docker, else Podman.
+- A container runtime, Docker or Podman: the program that runs containers. CAVU starts every sandbox with it, and uses the one its `runtime` setting names, else Docker, else Podman. Rootless Podman on Ubuntu 26.04 can fail to remove CAVU's containers until AppArmor lets pasta receive Podman's SIGTERM: [Rootless Podman on Ubuntu 26.04 cannot remove a container](docs/running.md#rootless-podman-on-ubuntu-2604-cannot-remove-a-container) says how to check a host and fix it.
 - `cavu`, a single binary. On Linux it comes built, from the [releases page](https://github.com/mhersson/cavu/releases). On macOS, or to build it yourself, you need what builds it: Go (`go.mod` names the version, 1.27.4), Node (the version in `.nvmrc`, 26) with npm, `make`, and a copy of this repository.
 - A Claude subscription, with Claude Code on your own machine to make the token CAVU uses (step 6), or an API key for a model endpoint together with that endpoint's address.
 - A repository on GitHub, on github.com or GitHub Enterprise, for CAVU to work on, and a way for CAVU to act on it there: a personal access token, a secret that lets CAVU act on GitHub with the access the token was given, or a GitHub App installed on the repository. [GitHub access](docs/github-access.md) lists the permissions each needs.
@@ -138,7 +138,7 @@ Each step says what to do and what you then see. Type the commands in a terminal
     - **Ready for your review**: **Open pull request** opens it on GitHub, where you read it and merge it.
     - **A change to take by hand**, only for a project with the switch `publish` off, which opens no pull request: **Download the bundle** or **Download the diff**, merge the change yourself, then press **Record the merge**.
 
-    On desktop, start a task with **New task** on **Needs you** or the **Board**, and line up drafts as a batch with **New batch** on the **Board**. On a phone, use the **New task** tab. The desktop **Board** and phone **Status** tab group open tasks by status, with each batch as one row in the group of its status and its tasks in no other. Select a project, search by title or task number, which finds the batch that holds the task, or collapse a group to focus the list. **Done and cancelled** includes the newest 30 tasks in no batch and the newest 30 batches of each of those statuses for the selected project or across all projects. Open a cancelled task and press **Restore to draft** to edit it or start a fresh run.
+    On desktop, start a task with **New task** on **Needs you** or the **Board**, and line up drafts as a batch with **New batch** on the **Board**. On a phone, use the **New task** tab. Add a draft that depends on no task to a draft batch with **Add to batch** on its row of the **Board** or phone **Status** tab, or on its page. The desktop **Board** and phone **Status** tab group open tasks by status, with each batch as one row in the group of its status and its tasks in no other. Select a project, search by title or task number, which finds the batch that holds the task, or collapse a group to focus the list. **Done and cancelled** includes the newest 30 tasks in no batch and the newest 30 batches of each of those statuses for the selected project or across all projects. Open a cancelled task and press **Restore to draft** to edit it or start a fresh run.
 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
@@ -165,7 +165,7 @@ Every step above can be done with commands instead, for those who prefer a termi
 ## Documentation
 
 - [GitHub access](docs/github-access.md): what CAVU needs of a GitHub App or a personal access token, and how to set each up.
-- [Running the server](docs/running.md): `cavu serve`, the service, a phone, a proxy or a tunnel, notifications and upgrading.
+- [Running the server](docs/running.md): `cavu serve`, the service, a phone, a proxy or a tunnel, notifications, upgrading, and rootless Podman on Ubuntu 26.04.
 - [Tasks](docs/tasks.md): adding, running and answering tasks, the pull request and its stops, and budgets.
 - [Batches](docs/batches.md): a project's draft tasks run one after another into one pull request, and what to do when one stops.
 - [Configuration](docs/configuration.md): building from source, settings and secrets, projects, the doctor, skills, Go and Python projects and replaying.

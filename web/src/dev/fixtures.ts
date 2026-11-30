@@ -29,7 +29,8 @@ export const SETTINGS: Settings = { settings: { endpoint_mode: 'subscription', m
   switches: SWITCHES, forge_credentials: [], push_key: 'BPd2VZ8vJ0wq6mR1nTt3kUo5xYc7LhGfIe9sAaQbDjKiMlNpOrSuWvXyZ0123456789abcdefghijklmnopqrstuvwxyzAB', image_max_bytes: 10 << 20 };
 
 // GET /api/tasks, oldest first: plain tasks, in no batch
-const plain = (rows: Omit<Row, 'batch' | 'excerpt' | 'image_count'>[]): Row[] => rows.map((r) => ({ ...r, batch: null, excerpt: '', image_count: 0 }));
+const plain = (rows: (Omit<Row, 'batch' | 'excerpt' | 'image_count' | 'depends_on'> & { depends_on?: number[] })[]): Row[] =>
+  rows.map((r) => ({ depends_on: [], ...r, batch: null, excerpt: '', image_count: 0 }));
 export const ROWS: Row[] = plain([
   { id: 29, project: 'homelander', title: 'Try the new router', status: 'cancelled', needs_you: false, needs: '', needs_you_since: null, stop_reason: 'cancelled', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T09:12:00Z' },
   { id: 30, project: 'cavu', title: 'Print the view of a task', status: 'done', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-18T11:40:00Z' },
@@ -43,13 +44,13 @@ export const ROWS: Row[] = plain([
   { id: 40, project: 'homelander', title: 'Split the router into one file per page', status: 'blocked', needs_you: false, needs: '', needs_you_since: null, stop_reason: 'usage_limit', waiting: 'The usage limit has not reset yet.', waiting_until: '2026-11-19T22:10:00Z', pull_request_ready: false, created_at: '2026-11-19T16:44:00Z' },
   { id: 41, project: 'homelander', title: 'Add a footer with the build version', status: 'blocked', needs_you: true, needs: 'answer', needs_you_since: '2026-11-19T17:05:00Z', stop_reason: 'question', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T17:02:00Z' },
   { id: 42, project: 'cavu', title: "Serve the web app's files from the binary", status: 'running', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:21:00Z' },
-  { id: 43, project: 'cavu', title: 'Add a login page', status: 'queued', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: 'Task 42, which this task depends on, is not done.', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:22:00Z' },
-  { id: 44, project: 'cavu', title: 'Write the web app into the README', status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:30:00Z' },
+  { id: 43, project: 'cavu', title: 'Add a login page', status: 'queued', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: 'Task 42, which this task depends on, is not done.', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:22:00Z', depends_on: [42] },
+  { id: 44, project: 'cavu', title: 'Write the web app into the README', status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T19:30:00Z', depends_on: [42] },
 ]);
 // More drafts of cavu, in no batch: what New batch and Add a task offer.
 const free = (id: number, title: string, excerpt: string, image_count = 0): Row =>
   ({ id, project: 'cavu', title, status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '', waiting_until: null,
-    pull_request_ready: false, created_at: '2026-11-19T20:00:00Z', batch: null, excerpt, image_count })
+    pull_request_ready: false, created_at: '2026-11-19T20:00:00Z', batch: null, excerpt, image_count, depends_on: [] })
 ROWS.push(
   free(80, 'Add a dark favicon', 'Use the outline logo, so the tab reads on a dark tab bar.'),
   free(81, "Explain the board's filters in the README", 'One short section: the search, the project picker and Done and cancelled.'),
@@ -300,6 +301,8 @@ VIEWS[44] = base(44, {
   dependencies: [{ id: 42, status: 'running' }],
   images: shots(1),
 })
+// A draft in no batch that depends on no task: its page offers Add to batch.
+VIEWS[81] = base(81, { body: 'One short section: the search, the project picker and Done and cancelled.' })
 
 // GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
 // member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
@@ -308,7 +311,7 @@ export const batch = (id: number, project: string, name: string, status: Batch['
   const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
     id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
     needs_you_since: null, stop_reason: '' as const, waiting: '', waiting_until: null, pull_request_ready: false, created_at: '2026-11-19T10:00:00Z',
-    batch: { id, name, position: i + 1, size: members.length }, excerpt: '', image_count: 0, mark, duration_ms: minutes * 60000 + (minutes ? task * 7000 % 60000 : 0), ...own,
+    batch: { id, name, position: i + 1, size: members.length }, excerpt: '', image_count: 0, depends_on: [], mark, duration_ms: minutes * 60000 + (minutes ? task * 7000 % 60000 : 0), ...own,
   }))
   return {
     id, project, name, status, version: 3, size: tasks.length, verified: tasks.filter((t) => t.mark === 'verified' || t.mark === 'done').length, marks: tasks.map((t) => t.mark),

@@ -11,9 +11,10 @@ import './NewBatchDialog.css'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-// The batch is made a draft: it starts only from its page, where its order is set.
-export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
+// The batch is made a draft: it starts only from its page, where its order is set. A task given is ticked from the start.
+export function NewBatchForm({ project: shown = '', task, onCancel, onNewTask }: {
   project?: string
+  task?: number
   onCancel?: () => void
   onNewTask: () => void
 }) {
@@ -21,7 +22,7 @@ export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
   const [projects, setProjects] = useState<Project[]>([])
   const [project, setProject] = useState(shown)
   const [name, setName] = useState('')
-  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set())
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(() => new Set(task === undefined ? [] : [task]))
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const { drafts, error: unread } = useFreeDrafts(project)
@@ -106,10 +107,10 @@ export function NewBatchForm({ project: shown = '', onCancel, onNewTask }: {
   )
 }
 
-export function NewBatchDialog({ project, onClose, onNewTask }: { project?: string; onClose: () => void; onNewTask: () => void }) {
+export function NewBatchDialog({ project, task, onClose, onNewTask }: { project?: string; task?: number; onClose: () => void; onNewTask: () => void }) {
   return (
     <Dialog title="New batch" onClose={onClose} className="pick-dialog">
-      <NewBatchForm project={project} onCancel={onClose} onNewTask={onNewTask} />
+      <NewBatchForm project={project} task={task} onCancel={onClose} onNewTask={onNewTask} />
     </Dialog>
   )
 }
