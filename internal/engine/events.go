@@ -359,6 +359,7 @@ type (
 		Trigger         string  `json:"trigger,omitempty"`
 		Detail          string  `json:"detail,omitempty"`
 		Images          int     `json:"images"`
+		Spent           bool    `json:"spent,omitempty"` // an incomplete screen's: the task's money cap was spent, so none ran
 		Turns           int     `json:"turns"`
 		CostEstimateUSD float64 `json:"cost_estimate_usd"`
 	}

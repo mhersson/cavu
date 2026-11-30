@@ -502,7 +502,7 @@ func waitingOf(s Snapshot, waiting func(int64) string) (string, *time.Time) {
 		until *time.Time
 	)
 
-	if why, until, ok := screenWait(s.Facts); ok {
+	if why, until, ok := screenWait(s); ok {
 		return why, until
 	}
 

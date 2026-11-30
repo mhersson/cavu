@@ -64,12 +64,20 @@ type ImportFact struct {
 	FailedAt    time.Time // when it ended
 	ScreenedAt  time.Time // when the newest screen ended, whatever its verdict
 	ScreenCount int       // screens that ended
+	Spent       bool      // the newest screen found the task's money cap spent, which only a person's retry gives again
 }
 
 // Held reports whether the issue keeps its task from starting: it has
 // neither passed its screen nor been approved by a person.
 func (im *ImportFact) Held() bool {
 	return im.State != ImportPassed && im.State != ImportApproved
+}
+
+// waitsForPerson reports whether the next screen of the issue waits for a
+// person's retry: too many screens in a row gave no verdict, or the screens
+// spent the task's money cap.
+func (im *ImportFact) waitsForPerson() bool {
+	return im.State == ImportScreening && !im.Screening && (im.Failures >= MaxScreenFailures || im.Spent)
 }
 
 // due is when the next screen of a held issue may start, the zero time for
@@ -80,7 +88,7 @@ func (im *ImportFact) due() (time.Time, bool) {
 		return time.Time{}, false
 	case im.Screening || im.Failures == 0:
 		return time.Time{}, true
-	case im.Failures >= MaxScreenFailures:
+	case im.waitsForPerson():
 		return time.Time{}, false
 	}
 
@@ -141,10 +149,11 @@ func (f *Facts) imported(e store.Event) {
 			im.State, im.Trigger, im.FlaggedAt = ImportFlagged, p.Trigger, e.At
 		default:
 			im.Failures++
-			im.Failure, im.FailedAt = p.Detail, e.At
+			im.Failure, im.FailedAt, im.Spent = p.Detail, e.At, p.Spent
 		}
 	case ScreenRetried:
-		im.Failures = 0
+		// A person's action: the task's spend counts from here, as after a retry of a stop.
+		im.Failures, im.Spent, f.LastHumanEventID = 0, false, e.ID
 	case IssueApproved:
 		if im.State == ImportFlagged {
 			im.State = ImportApproved
@@ -347,16 +356,25 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 			draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenFlag, Trigger: screenOff}})
 	}
 
-	c, err := l.screenConfig(ctx, p, t, f.Import.Number)
+	// The task's cap counts every screen since a person last acted: a retry of its own gives none.
+	if c := s.Limits.TaskMicroUSD; c > 0 && s.Spent.TaskMicroUSD >= c {
+		return pass.write(ctx, s.LastEventID, 0, nil,
+			draft{ScreenStarted, actorEngine, ScreenStartedPayload{Images: p.Issues.Images, Why: "the task's money cap is spent"}},
+			draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Spent: true, Detail: fmt.Sprintf(
+				"The screens spent %s of the task's %s money cap since a person last acted; retrying the screen gives the whole cap again.",
+				dollars(s.Spent.TaskMicroUSD), dollars(c))}})
+	}
+
+	if _, waits := dayUsed(s); waits {
+		return nil // the day spent its cap: the draft says so, and the scheduler reads it again later
+	}
+
+	c, err := l.screenConfig(ctx, p, s)
 	if err != nil {
 		// Recorded as a screen with no verdict, so its count and its cap hold, and a person reads why.
 		return pass.write(ctx, s.LastEventID, 0, nil,
 			draft{ScreenStarted, actorEngine, ScreenStartedPayload{Images: p.Issues.Images, Why: "the screen's config cannot be built"}},
 			draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Detail: "The screen cannot be configured: " + err.Error()}})
-	}
-
-	if c == nil {
-		return nil // the day spent its cap; the scheduler reads the task again later
 	}
 
 	why := "screening the issue's text"
@@ -428,11 +446,13 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	return nil
 }
 
-// screenConfig builds the config of a screen of the task's issue: the
-// endpoint, the review role's model and effort, and while a money cap is in
-// force the least of the task's cap and what the day has left. It is nil,
-// with no error, while the day has spent its cap.
-func (l *Loop) screenConfig(ctx context.Context, p store.Project, t store.Task, number int) (*ScreenConfig, error) {
+// screenConfig builds the config of a screen of the snapshot's task's issue:
+// the endpoint, the review role's model and effort, and while a money cap is
+// in force the least of what the task's cap and the day's have left, the
+// task's counted since a person last acted, earlier screens included.
+func (l *Loop) screenConfig(ctx context.Context, p store.Project, s Snapshot) (*ScreenConfig, error) {
+	t := s.Task
+
 	values, err := l.Store.Settings(ctx)
 	if err != nil {
 		return nil, err
@@ -455,35 +475,18 @@ func (l *Loop) screenConfig(ctx context.Context, p store.Project, t store.Task, 
 		}
 	}
 
-	limits, err := readLimits(values, p.Caps)
-	if err != nil {
-		return nil, err
-	}
-
 	var c ScreenConfig
 
 	c.InstanceID, c.Image = rc.InstanceID, l.Image
 	c.Repo.URL, c.Repo.Access = p.RepoURL, rc.Repo.Access
-	c.Issue.Number, c.Issue.Title, c.Issue.Body = number, t.Title, t.Body
+	c.Issue.Number, c.Issue.Title, c.Issue.Body = s.Facts.Import.Number, t.Title, t.Body
 	c.Images = p.Issues.Images
 	c.Endpoint = rc.Endpoint
 	c.Agent.Model, c.Agent.Effort, c.Agent.Timeout = rc.Agent.Review.Model, rc.Agent.Review.Effort, screenTimeout
 
-	if !limits.capped() {
-		return &c, nil
+	if s.Limits.capped() {
+		c.Budget.Capped, c.Budget.MicroUSD, c.Budget.Prices = true, moneyLeft(s), s.prices
 	}
-
-	spent, prices, err := l.spent(ctx, t.ID, 0, values, l.Now())
-	if err != nil {
-		return nil, err
-	}
-
-	left := moneyLeft(Snapshot{Limits: limits, Spent: Spent{DayMicroUSD: spent.DayMicroUSD}})
-	if left == 0 {
-		return nil, nil
-	}
-
-	c.Budget.Capped, c.Budget.MicroUSD, c.Budget.Prices = true, left, prices
 
 	return &c, nil
 }
@@ -581,7 +584,9 @@ func screenRetriable(f Facts) bool {
 
 // screenWait is why a draft whose issue has no verdict waits, and until when,
 // with ok; a draft that waits for a person's retry waits for nothing else.
-func screenWait(f Facts) (why string, until *time.Time, ok bool) {
+func screenWait(s Snapshot) (why string, until *time.Time, ok bool) {
+	f := s.Facts
+
 	im := f.Import
 	if im == nil || f.Started || f.Cancelled || im.State != ImportScreening {
 		return "", nil, false
@@ -594,7 +599,13 @@ func screenWait(f Facts) (why string, until *time.Time, ok bool) {
 		return "The screen is reading the issue.", nil, true
 	case !due:
 		return "", nil, true
-	case im.Failures > 0:
+	}
+
+	if day, waits := dayUsed(s); waits {
+		return "The issue's screen waits: " + day.Why, new(day.Until.UTC()), true
+	}
+
+	if im.Failures > 0 {
 		return "The last screen gave no verdict, so another runs: " + im.Failure, new(at.UTC()), true
 	}
 

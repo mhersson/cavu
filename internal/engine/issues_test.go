@@ -676,3 +676,87 @@ func TestImportAndScreenNeedNoSetupSecret(t *testing.T) {
 	require.Len(t, h.runner.callsOf("screen"), 1, "the screen needs the model alone")
 	assert.Equal(t, engine.ImportPassed, h.viewOf(task.ID, nil).Issue.Screen)
 }
+
+func TestScreensShareTheTasksMoneyCap(t *testing.T) {
+	h := newHarness(t)
+	h.set("endpoint_mode", "key")
+	h.set("endpoint_url", "https://gateway.example")
+	h.set("endpoint_auth_header", "bearer")
+	h.set("task_budget_usd", "1")
+	h.set("model_prices", `{"*": {"input": 1, "output": 1, "cache_read": 1, "cache_write": 1}}`)
+
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+
+	task := h.imported(7)
+
+	// A screen with no verdict that spent $0.80 at a dollar per million tokens.
+	charged := func(tokens int64) engine.ScreenResult {
+		return engine.ScreenResult{
+			Outcome: engine.ScreenIncomplete, Detail: "The screen's answer held no verdict.",
+			Usage: []store.Usage{{Source: "proxy", Model: "model-a", Input: tokens}},
+		}
+	}
+
+	h.screen(task.ID, charged(800_000))
+	h.clock.Advance(time.Minute)
+	h.screen(task.ID, charged(200_000))
+
+	screens := h.runner.callsOf("screen")
+	require.Len(t, screens, 2)
+	assert.True(t, screens[0].screen.Budget.Capped)
+	assert.Equal(t, int64(1_000_000), screens[0].screen.Budget.MicroUSD)
+	assert.Equal(t, int64(200_000), screens[1].screen.Budget.MicroUSD, "the second attempt gets what the first left of the cap")
+
+	// The cap is spent: no screen runs, and the draft waits for a person.
+	h.clock.Advance(time.Hour)
+	require.NoError(t, h.loop.Screen(t.Context(), task.ID))
+	assert.Len(t, h.runner.callsOf("screen"), 2)
+
+	v := h.viewOf(task.ID, nil)
+	assert.Equal(t, engine.NeedsScreen, v.Needs)
+	assert.Contains(t, v.Issue.Failure, "$1.00")
+
+	snap, err := h.loop.Snapshot(t.Context(), task.ID)
+	require.NoError(t, err)
+	assert.False(t, engine.ScreenDue(snap.Facts, h.clock.Now().Add(24*time.Hour)))
+
+	// A person's retry gives the whole cap again.
+	require.NoError(t, h.loop.Retry(t.Context(), task.ID))
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass})
+
+	screens = h.runner.callsOf("screen")
+	require.Len(t, screens, 3)
+	assert.Equal(t, int64(1_000_000), screens[2].screen.Budget.MicroUSD)
+	assert.Equal(t, engine.ImportPassed, h.viewOf(task.ID, nil).Issue.Screen)
+}
+
+func TestAScreenWaitsForTheDaysCapAndSaysSo(t *testing.T) {
+	h := newHarness(t)
+	h.set("endpoint_mode", "key")
+	h.set("endpoint_url", "https://gateway.example")
+	h.set("endpoint_auth_header", "bearer")
+	h.set("daily_budget_usd", "1")
+	h.set("model_prices", `{"*": {"input": 1, "output": 1, "cache_read": 1, "cache_write": 1}}`)
+
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+
+	task := h.imported(7)
+
+	// Another task spent the day's dollar.
+	_, err := h.store.Append(t.Context(), h.task.ID, -1, []store.Event{{Type: engine.SessionCut, Actor: "runner", Payload: json.RawMessage(`{}`), At: h.clock.Now()}},
+		[]store.Usage{{Source: "proxy", Model: "model-a", Input: 1_000_000}})
+	require.NoError(t, err)
+
+	require.NoError(t, h.loop.Screen(t.Context(), task.ID))
+	assert.Empty(t, h.runner.callsOf("screen"))
+
+	v := h.viewOf(task.ID, nil)
+	assert.False(t, v.NeedsYou, "the day's cap lifts at midnight by itself")
+	assert.NotEmpty(t, v.Waiting)
+	require.NotNil(t, v.WaitingUntil, "it waits until local midnight")
+	assert.Equal(t, 0, v.Issue.Failures, "a wait is no failed screen")
+}

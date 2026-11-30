@@ -73,7 +73,7 @@ func Needs(s Snapshot) (string, time.Time) {
 			switch {
 			case im.State == ImportFlagged:
 				return NeedsFlagged, im.FlaggedAt
-			case im.State == ImportScreening && !im.Screening && im.Failures >= MaxScreenFailures:
+			case im.waitsForPerson():
 				return NeedsScreen, im.FailedAt
 			}
 		}
