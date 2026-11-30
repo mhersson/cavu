@@ -39,7 +39,19 @@ export type Stop = {
 }
 
 // How a task needs a person, as the server says: "" when it does not.
-export type Needs = '' | 'answer' | 'retry' | 'review' | 'take'
+// 'flagged' and 'screen' are an imported issue's: its screen flagged it, or its screens gave no verdict too often.
+export type Needs = '' | 'answer' | 'retry' | 'review' | 'take' | 'flagged' | 'screen'
+
+// The GitHub issue a task was imported from, and where its screen stands. Only a passed or approved one may start.
+export type Issue = {
+  number: number
+  url: string
+  screen: 'screening' | 'passed' | 'flagged' | 'approved' | 'dismissed'
+  screening: boolean
+  trigger: string
+  failures: number
+  failure: string
+}
 
 export type Question = { question: string; suggested_answer: string }
 
@@ -99,7 +111,7 @@ export type Task = {
   project: string
   title: string
   body: string
-  requester: 'cli' | 'api' | 'mcp'
+  requester: 'cli' | 'api' | 'mcp' | 'github'
   created_at: string
   status: Status
   restore?: 'available' | 'pending'
@@ -123,6 +135,7 @@ export type Task = {
   budget: Budget
   images: Image[]
   batch: BatchPlace | null
+  issue: Issue | null
 }
 
 // A task's place in its batch.
@@ -148,6 +161,7 @@ export type Row = {
   image_count: number
   // The ids of the tasks it depends on.
   depends_on: number[]
+  issue: Issue | null
 }
 
 // One per task of a batch, in order. 'waiting' is a draft whose turn has not come in a started batch.
@@ -232,6 +246,12 @@ export type Project = {
   ignored_checks: string[]
   review_bots: string[]
   forge_credential: string
+  import_issues: boolean
+  import_since: string | null
+  issue_images: boolean
+  // The error of the newest look for new issues, and when it was first met: '' and null once a look answers.
+  import_fault: string
+  import_fault_at: string | null
   runnable: boolean
   baseline: { commit: string; passed: boolean; at: string; output: string } | null
   check: {

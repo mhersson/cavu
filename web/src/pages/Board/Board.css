@@ -296,3 +296,12 @@
 
   .batch-tasks .fact { max-width: none; text-align: left }
 }
+
+/* A task imported from a GitHub issue carries GitHub's mark before its title. */
+.row-title .ic.gh {
+  width: 13px;
+  height: 13px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  color: var(--grey1);
+}

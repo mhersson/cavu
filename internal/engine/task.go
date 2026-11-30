@@ -80,7 +80,9 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 		}
 	}
 
-	if err := editable(ctx, s, taskID); err != nil {
+	content := e.Title != nil || e.Body != nil || len(e.RemoveImages) > 0
+
+	if err := editable(ctx, s, taskID, content); err != nil {
 		return err
 	}
 
@@ -90,7 +92,7 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 		}
 	}
 
-	return whileEditable(ctx, s, taskID, func(last int64) error {
+	return whileEditable(ctx, s, taskID, content, func(last int64) error {
 		if e.DependsOn != nil && len(*e.DependsOn) > 0 {
 			place, err := s.TaskBatch(ctx, taskID)
 			if err != nil {
@@ -109,8 +111,11 @@ func EditTask(ctx context.Context, s Store, taskID int64, e store.TaskEdit) erro
 // editable refuses a task that is not a draft. The start, not the run, is the
 // cutoff: the scheduler reads a started task's dependencies before it records
 // its run, so an edit in between would not reach that run. A restored draft is
-// editable again until it is started.
-func editable(ctx context.Context, s Store, id int64) error {
+// editable again until it is started. An edit of content, the title, the body
+// or the images, is refused too while the task's issue is held: a screen's
+// verdict holds for what it read, and the verdict comes as an event, which
+// an edit at an earlier one loses to.
+func editable(ctx context.Context, s Store, id int64, content bool) error {
 	if _, err := s.Task(ctx, id); err != nil {
 		return fmt.Errorf("task %d: %w", id, err)
 	}
@@ -120,8 +125,14 @@ func editable(ctx context.Context, s Store, id int64) error {
 		return fmt.Errorf("task %d: %w", id, err)
 	}
 
-	switch StatusOf(Reduce(events)) {
+	f := Reduce(events)
+
+	switch StatusOf(f) {
 	case StatusDraft:
+		if content && f.Import != nil && f.Import.Held() {
+			return refuse("task %d: its issue is held for its screen, which reads its title, body and images as they are; they change once the issue passes or is approved", id)
+		}
+
 		return nil
 	case StatusCancelled:
 		return refuse("task %d is cancelled", id)
@@ -134,7 +145,7 @@ func editable(ctx context.Context, s Store, id int64) error {
 // editable allows an edit at that event, and again after each write that lost
 // to a newer one with store.ErrConflict, up to maxConflicts times. write is
 // to change the task only while last is still its newest event.
-func whileEditable(ctx context.Context, s Store, taskID int64, write func(last int64) error) error {
+func whileEditable(ctx context.Context, s Store, taskID int64, content bool, write func(last int64) error) error {
 	var err error
 
 	for range maxConflicts {
@@ -145,7 +156,7 @@ func whileEditable(ctx context.Context, s Store, taskID int64, write func(last i
 			return fmt.Errorf("task %d: %w", taskID, err)
 		}
 
-		if err = editable(ctx, s, taskID); err != nil {
+		if err = editable(ctx, s, taskID, content); err != nil {
 			return err
 		}
 
@@ -220,7 +231,8 @@ func checkDeps(ctx context.Context, s Store, taskID int64, dependsOn []int64) er
 }
 
 // Start records that a person started a draft task. A started task is left
-// as it is. A cancelled task, one whose project has neither a passed baseline
+// as it is. A cancelled task, one imported from an issue that neither passed
+// its screen nor was approved, one whose project has neither a passed baseline
 // nor a waived verify, and one whose images hold more than
 // TaskImagesMaxBytes together, is refused.
 func (l *Loop) Start(ctx context.Context, taskID int64) error {
@@ -239,6 +251,8 @@ func (l *Loop) Start(ctx context.Context, taskID int64) error {
 			return false, refuse("the task is in the batch %q: start the batch, which starts the task in its turn", b.Name)
 		case b != nil:
 			return false, refuse("the task is in the batch %q, which starts it in its turn", b.Name)
+		case f.Import != nil && f.Import.Held():
+			return false, heldRefusal(f.Import)
 		case !Runnable(p):
 			return false, noBaseline(p)
 		case held != "":
@@ -265,8 +279,15 @@ func (l *Loop) Answer(ctx context.Context, taskID int64, text string) error {
 	})
 }
 
-// Retry records a person's retry of the open stop on a task that is not cancelled.
+// Retry records a person's retry of the open stop on a task that is not
+// cancelled, or of the screen of an imported issue whose newest screens gave no verdict.
 func (l *Loop) Retry(ctx context.Context, taskID int64) error {
+	if _, f, err := l.factsOf(ctx, taskID); err != nil {
+		return err
+	} else if screenRetriable(f) {
+		return l.retryScreen(ctx, taskID)
+	}
+
 	return l.human(ctx, taskID, HumanRetried, struct{}{}, func(f Facts, _ store.Project, _ *store.Batch) (bool, error) {
 		switch {
 		case f.Cancelled:
@@ -342,6 +363,8 @@ func restoreRefusal(t store.Task, p store.Project, f Facts) string {
 		return fmt.Sprintf("project %q has been removed", p.Name)
 	case t.ReplayID != 0:
 		return "a replay's copy of a task is kept for comparison"
+	case f.Import != nil && f.Import.State == ImportDismissed:
+		return "a person dismissed the task's issue"
 	default:
 		return ""
 	}

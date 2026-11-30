@@ -26,6 +26,8 @@ var (
 		"contents": "read", "pull_requests": "write", "checks": "read",
 		"statuses": "read", "actions": "read", "metadata": "read",
 	}
+	// A token of its own, so an App granted no issues access keeps every other call.
+	issuePermissions = map[string]string{"issues": "read", "metadata": "read"}
 )
 
 // Use is what a token is for.
@@ -35,6 +37,7 @@ const (
 	ForAPI          Use = iota // the API calls this package makes, and a clone
 	ForPush                    // a push
 	ForWorkflowPush            // a push that changes a workflow
+	ForIssues                  // reading the repository's issues, for their import
 )
 
 // Access is the credential for a repository's forge.
@@ -47,6 +50,7 @@ type Access struct {
 type tokenKey struct {
 	repo  Repo
 	appID int64
+	use   Use
 }
 
 // appToken is a cached App token. Its lock makes callers for one repository
@@ -60,7 +64,7 @@ type appToken struct {
 // Token is a token for git and for the API on r. For a personal access token it is that token.
 // For an App: for a push, a new token each call that may write r's contents and, for a push that
 // changes a workflow, its workflows, and nothing else; a 422 on that mint is a *TokenRefusedError.
-// For the API, a token kept until five minutes before it expires.
+// For the API, and apart from it for reading issues, a token kept until five minutes before it expires.
 func (c *Client) Token(ctx context.Context, r Repo, a Access, use Use) (string, error) {
 	switch {
 	case a.AppID == 0 && a.Token == "":
@@ -69,7 +73,7 @@ func (c *Client) Token(ctx context.Context, r Repo, a Access, use Use) (string, 
 		return a.Token, nil
 	case a.AppKey == "":
 		return "", errors.New("forge: the GitHub App has no private key")
-	case use != ForAPI:
+	case use == ForPush || use == ForWorkflowPush:
 		token, _, err := c.mint(ctx, r, a, pushPermissions[use])
 		if he, ok := errors.AsType[*httpError](err); ok && he.status == http.StatusUnprocessableEntity {
 			return "", &TokenRefusedError{Use: use, Message: he.message}
@@ -78,7 +82,7 @@ func (c *Client) Token(ctx context.Context, r Repo, a Access, use Use) (string, 
 		return token, err
 	}
 
-	t := c.cached(tokenKey{repo: r, appID: a.AppID})
+	t := c.cached(tokenKey{repo: r, appID: a.AppID, use: use})
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -87,7 +91,12 @@ func (c *Client) Token(ctx context.Context, r Repo, a Access, use Use) (string, 
 		return t.token, nil
 	}
 
-	token, expires, err := c.mint(ctx, r, a, apiPermissions)
+	perms := apiPermissions
+	if use == ForIssues {
+		perms = issuePermissions
+	}
+
+	token, expires, err := c.mint(ctx, r, a, perms)
 	if err != nil {
 		return "", err
 	}

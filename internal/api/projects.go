@@ -31,6 +31,11 @@ type projectJSON struct {
 	IgnoredChecks   []string          `json:"ignored_checks"`
 	ReviewBots      []string          `json:"review_bots"`
 	ForgeCredential string            `json:"forge_credential"`
+	ImportIssues    bool              `json:"import_issues"`
+	ImportSince     *time.Time        `json:"import_since"`
+	IssueImages     bool              `json:"issue_images"`
+	ImportFault     string            `json:"import_fault"`
+	ImportFaultAt   *time.Time        `json:"import_fault_at"`
 	Runnable        bool              `json:"runnable"`
 	Baseline        *baselineJSON     `json:"baseline"`
 	Check           checkJSON         `json:"check"`
@@ -64,7 +69,8 @@ func (s *server) projectView(p store.Project) projectJSON {
 		Env: maps.Collect(maps.All(p.Env)), SecretVars: append([]string{}, p.SecretVars...),
 		Switches: engine.ProjectSwitches(p), Caps: maps.Collect(maps.All(p.Caps)),
 		NoCI: p.Forge.NoCI, IgnoredChecks: append([]string{}, p.Forge.IgnoredChecks...), ReviewBots: append([]string{}, p.Forge.ReviewBots...),
-		ForgeCredential: p.ForgeCredential, Runnable: engine.Runnable(p),
+		ForgeCredential: p.ForgeCredential, ImportIssues: p.Issues.Since != nil, IssueImages: p.Issues.Images, ImportFault: p.ImportFault,
+		Runnable: engine.Runnable(p),
 		Check: checkJSON{
 			Tools: append([]string{}, c.Tools...), IgnoredTools: append([]string{}, c.IgnoredTools...),
 			FailedStep: c.FailedStep, VerifySuggestion: c.VerifySuggestion, Fault: c.Fault, Commit: c.BaseCommit, Output: c.Output,
@@ -73,6 +79,14 @@ func (s *server) projectView(p store.Project) projectJSON {
 
 	if b := p.Baseline; b != nil {
 		v.Baseline = &baselineJSON{Commit: b.Commit, Passed: b.Passed, At: b.At.UTC(), Output: b.Output}
+	}
+
+	if at := p.Issues.Since; at != nil {
+		v.ImportSince = new(at.UTC())
+	}
+
+	if at := p.ImportFaultAt; at != nil {
+		v.ImportFaultAt = new(at.UTC())
 	}
 
 	if at := p.CheckRequestedAt; at != nil {
@@ -101,13 +115,16 @@ type projectFields struct {
 	NoCI            *bool              `json:"no_ci"`
 	IgnoredChecks   *[]string          `json:"ignored_checks"`
 	ReviewBots      *[]string          `json:"review_bots"`
+	ImportIssues    *bool              `json:"import_issues"`
+	IssueImages     *bool              `json:"issue_images"`
 	Switches        map[string]bool    `json:"switches"` // merged per key
 	Caps            map[string]string  `json:"caps"`     // merged per key; an empty value removes the cap
 	Secrets         map[string]string  `json:"secrets"`  // variable to value; an empty value removes the variable
 }
 
-// apply writes the fields over p. What p may hold is the engine's to refuse.
-func (f projectFields) apply(p *store.Project) {
+// apply writes the fields over p at now, which a newly turned on import of
+// issues starts from. What p may hold is the engine's to refuse.
+func (f projectFields) apply(p *store.Project, now time.Time) {
 	set(&p.RepoURL, f.RepoURL)
 	set(&p.BaseBranch, f.BaseBranch)
 	set(&p.SetupCommand, f.SetupCommand)
@@ -120,6 +137,11 @@ func (f projectFields) apply(p *store.Project) {
 	set(&p.Forge.NoCI, f.NoCI)
 	set(&p.Forge.IgnoredChecks, f.IgnoredChecks)
 	set(&p.Forge.ReviewBots, f.ReviewBots)
+	set(&p.Issues.Images, f.IssueImages)
+
+	if f.ImportIssues != nil {
+		engine.SetIssueImport(p, *f.ImportIssues, now)
+	}
 
 	sw := map[string]bool{}
 	maps.Copy(sw, p.Switches)
@@ -176,7 +198,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	p := store.Project{Name: in.Name, BaseBranch: "main"}
-	in.apply(&p)
+	in.apply(&p, s.Loop.Now())
 
 	p, err := engine.AddProject(r.Context(), s.Store, p)
 	if err != nil {
@@ -208,7 +230,7 @@ func (s *server) editProject(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	in.apply(&p)
+	in.apply(&p, s.Loop.Now())
 
 	if err := engine.EditProject(r.Context(), s.Store, p); err != nil {
 		return err

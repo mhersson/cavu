@@ -14,6 +14,8 @@ export type Form = {
   switches: Record<string, boolean>
   forge_credential: string
   no_ci: boolean
+  import_issues: boolean
+  issue_images: boolean
   ignored_checks: string
   review_bots: string
   removed: string[]
@@ -41,6 +43,8 @@ export const formOf = (p: Project): Form => ({
   switches: p.switches,
   forge_credential: p.forge_credential,
   no_ci: p.no_ci,
+  import_issues: p.import_issues,
+  issue_images: p.issue_images,
   ignored_checks: p.ignored_checks.join('\n'),
   review_bots: p.review_bots.join('\n'),
   removed: [],
@@ -69,7 +73,7 @@ const sameMap = (a: Record<string, string>, b: Record<string, string>) =>
 // The body of a PATCH: what differs from the project as it was when the edit began, and per key for what merges per key.
 export function changes(was: Project, f: Form): Record<string, unknown> {
   const body: Record<string, unknown> = {}
-  for (const k of ['repo_url', 'base_branch', 'setup_command', 'verify_command', 'verify_waived', 'forge_credential', 'no_ci'] as const)
+  for (const k of ['repo_url', 'base_branch', 'setup_command', 'verify_command', 'verify_waived', 'forge_credential', 'no_ci', 'import_issues', 'issue_images'] as const)
     if (f[k] !== was[k]) body[k] = f[k]
   for (const k of ['egress_hosts', 'ignored_checks', 'review_bots'] as const) {
     const v = listOf(f[k])

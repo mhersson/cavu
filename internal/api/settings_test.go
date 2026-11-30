@@ -21,7 +21,7 @@ var (
 	taskImagesCap = strconv.FormatInt(engine.TaskImagesMaxBytes, 10)
 )
 
-const settingSwitches = `{"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true}`
+const settingSwitches = `{"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true, "screen": true}`
 
 // The parts every answer of GET /api/settings carries beside what is set.
 const settingDefaults = `{"runtime": "", "ca_bundle_path": "", "endpoint_mode": "", "endpoint_url": "", "endpoint_auth_header": "",

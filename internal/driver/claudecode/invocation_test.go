@@ -263,6 +263,8 @@ func TestSpecRefused(t *testing.T) {
 		{"key mode without token", func(s *driver.Spec) { s.Auth = driver.Auth{Mode: modeKey, BaseURL: testBridgeURL} }},
 		{"key mode without base url", func(s *driver.Spec) { s.Auth = driver.Auth{Mode: modeKey, Token: testStandIn} }},
 		{"schema not json", func(s *driver.Spec) { s.OutputSchema = json.RawMessage(`{"type":`) }},
+		{"empty image", func(s *driver.Spec) { s.Images = []driver.Image{{Type: "image/png"}} }},
+		{"image of another type", func(s *driver.Spec) { s.Images = []driver.Image{{Type: "image/svg+xml", Data: []byte("<svg/>")}} }},
 	}
 
 	for _, tt := range tests {
@@ -402,4 +404,73 @@ func TestEnvValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInvocationWithNoTools(t *testing.T) {
+	d := claudeCode{binary: "claude", runRoot: runRoot}
+	s := driver.Spec{
+		Auth: driver.Auth{Mode: modeSubscription, Token: testToken}, Model: testModel, MaxTurns: 1,
+		SessionID: testSessionID, Prompt: testPrompt, Home: "/home/agent", ConfigDir: "/home/agent/.claude-cavu",
+	}
+
+	plain, err := d.newInvocation(s)
+	require.NoError(t, err)
+	assert.NotContains(t, plain.argv, "--tools")
+
+	s.NoTools = true
+
+	none, err := d.newInvocation(s)
+	require.NoError(t, err)
+
+	i := slices.Index(none.argv, "--tools")
+	require.GreaterOrEqual(t, i, 0)
+	require.Less(t, i+1, len(none.argv))
+	assert.Empty(t, none.argv[i+1], "an empty list loads no tool")
+	// Each invocation has a directory of its own for its settings file.
+	same := func(argv []string) []string {
+		out := slices.Clone(argv)
+		out[slices.Index(out, "--settings")+1] = ""
+
+		return out
+	}
+
+	assert.Equal(t, same(plain.argv), same(slices.Delete(slices.Clone(none.argv), i, i+2)), "the flag is all that changes")
+}
+
+func TestUserMessageCarriesImagesBeforeTheText(t *testing.T) {
+	png, gif := []byte("\x89PNG\r\n\x1a\nrest"), []byte("GIF89a rest")
+
+	var line struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Source *struct {
+					Type      string `json:"type"`
+					MediaType string `json:"media_type"`
+					Data      []byte `json:"data"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+
+	raw := userMessage(testPrompt, driver.Image{Type: "image/png", Data: png}, driver.Image{Type: "image/gif", Data: gif})
+	require.True(t, strings.HasSuffix(string(raw), "\n"))
+	require.NoError(t, json.Unmarshal(raw, &line))
+
+	c := line.Message.Content
+	require.Len(t, c, 3)
+	assert.Equal(t, "image", c[0].Type)
+	assert.Equal(t, "base64", c[0].Source.Type)
+	assert.Equal(t, "image/png", c[0].Source.MediaType)
+	assert.Equal(t, png, c[0].Source.Data)
+	assert.Equal(t, "image/gif", c[1].Source.MediaType)
+	assert.Equal(t, gif, c[1].Source.Data)
+	assert.Equal(t, "text", c[2].Type)
+	assert.Equal(t, testPrompt, c[2].Text)
+
+	assert.JSONEq(t, string(userMessage(testPrompt)),
+		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":`+strconv.Quote(testPrompt)+`}]}}`, "without images, the text alone")
 }

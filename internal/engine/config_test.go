@@ -380,7 +380,7 @@ func TestCheckSettingForge(t *testing.T) {
 
 func TestProjectSwitchesDefaults(t *testing.T) {
 	assert.Equal(t, map[string]bool{
-		"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true,
+		"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true, "screen": true,
 	}, engine.ProjectSwitches(store.Project{}))
 }
 

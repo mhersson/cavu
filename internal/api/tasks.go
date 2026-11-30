@@ -278,6 +278,12 @@ func (s *server) act(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	if in.Action == "approve" || in.Action == "dismiss" {
+		if err := s.owner(r); err != nil {
+			return err
+		}
+	}
+
 	id, err := pathID(r)
 	if err != nil {
 		return err
@@ -312,8 +318,12 @@ func (s *server) perform(ctx context.Context, id int64, action, text string) (en
 		err = s.Loop.Restore(ctx, id)
 	case "done":
 		err = s.Loop.Done(ctx, id)
+	case "approve":
+		err = s.Loop.Approve(ctx, id)
+	case "dismiss":
+		err = s.Loop.Dismiss(ctx, id)
 	default:
-		return engine.View{}, &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start, answer, retry, cancel, restore or done", action)}
+		return engine.View{}, &apiError{http.StatusBadRequest, fmt.Sprintf("action %q: want start, answer, retry, cancel, restore, done, approve or dismiss", action)}
 	}
 
 	if err != nil {
@@ -333,6 +343,22 @@ func (s *server) replyTask(w http.ResponseWriter, r *http.Request, id int64, sta
 	}
 
 	reply(w, status, v)
+
+	return nil
+}
+
+// owner refuses a request an API token authorized: a decision on a flagged
+// issue is the owner's, made signed in to the web app or with cavu task on the
+// server's host, never by automation, which holds a token.
+func (s *server) owner(r *http.Request) error {
+	byToken, err := s.bearer(r)
+	if err != nil {
+		return err
+	}
+
+	if byToken {
+		return &apiError{http.StatusForbidden, "approving or dismissing an issue is the owner's: sign in to the web app, or use cavu task approve or dismiss on the server's host; an API token cannot"}
+	}
 
 	return nil
 }

@@ -1316,7 +1316,7 @@ func TestBatchViewJSON(t *testing.T) {
 	}
 	taskRow := []string{
 		"id", "project", "title", "status", "needs_you", "needs", "needs_you_since", "stop_reason", "waiting", "waiting_until",
-		"pull_request_ready", "created_at", "batch", "excerpt", "image_count", "depends_on",
+		"pull_request_ready", "created_at", "batch", "excerpt", "image_count", "depends_on", "issue",
 	}
 
 	assert.ElementsMatch(t, row, keys(t, v.BatchRow))

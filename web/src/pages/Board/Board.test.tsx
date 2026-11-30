@@ -28,6 +28,7 @@ function row(id: number, status: Status, more: Partial<Row> = {}): Row {
     excerpt: '',
     image_count: 0,
     depends_on: [],
+    issue: null,
     ...more,
   }
 }
@@ -527,7 +528,7 @@ function viewOf(r: Row, more: Partial<Task> = {}): Task {
     id: r.id, project: r.project, title: r.title, body: '', requester: 'api', created_at: r.created_at, status: r.status, needs_you: false, needs: '',
     needs_you_since: null, waiting: '', waiting_until: null, dependencies: [], stop: null, questions: [], review: null, pull_request: null, change: null,
     turns: 0, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, usage: [], budget: { turns: 0, max_turns: 1, minutes: 0, max_minutes: 1 },
-    images: [], batch: null, ...more,
+    images: [], batch: null, issue: null, ...more,
   }
 }
 
@@ -614,4 +615,17 @@ test("a project with no draft batch offers New batch, which opens with the proje
   expect(screen.getByRole('dialog', { name: 'New batch' })).toBeInTheDocument()
   expect(within(screen.getByRole('dialog', { name: 'New batch' })).getByRole('combobox', { name: 'Project' })).toHaveValue('web')
   expect(screen.getByRole('checkbox', { name: /#7/ })).toBeChecked()
+})
+
+test("an imported issue's row carries GitHub's mark, and one held for its screen offers no Add to batch", async () => {
+  const issue = (number: number, screen: NonNullable<Row['issue']>['screen']): Row['issue'] => ({
+    number, url: `https://github.com/acme/web/issues/${number}`, screen, screening: false, trigger: '', failures: 0, failure: '',
+  })
+  serve({ tasks: [row(7, 'draft', { issue: issue(212, 'flagged') }), row(8, 'draft', { issue: issue(214, 'passed') }), row(9, 'draft')] })
+  await show()
+  expect(within(group('draft')).getByRole('img', { name: 'From GitHub issue 212' })).toBeInTheDocument()
+  expect(within(group('draft')).getByRole('img', { name: 'From GitHub issue 214' })).toBeInTheDocument()
+  expect(within(group('draft')).getAllByRole('img', { name: /^From GitHub issue/ })).toHaveLength(2)
+  expect(addButton(7)).toBeNull()
+  expect(addButton(8)).not.toBeNull()
 })

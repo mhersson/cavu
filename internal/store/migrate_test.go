@@ -354,8 +354,9 @@ func TestMigrationSevenKeepsEverythingAndFreesNames(t *testing.T) {
 
 	t.Cleanup(func() { _ = s.Close() })
 
-	assert.Equal(t, append(before, columnInfo{Name: "removed_at", Type: "INTEGER"}, columnInfo{Name: "forge_credential", Type: "TEXT"}),
-		projectColumnInfo(t, s), "the rebuilt table is the old one plus removed_at and the later forge_credential")
+	assert.Equal(t, append(before, columnInfo{Name: "removed_at", Type: "INTEGER"}, columnInfo{Name: "forge_credential", Type: "TEXT"}, columnInfo{Name: "issues", Type: "TEXT", NotNull: true, Default: "'{}'"},
+		columnInfo{Name: "import_fault", Type: "TEXT", NotNull: true, Default: "''"}, columnInfo{Name: "import_fault_at", Type: "INTEGER"}, columnInfo{Name: "import_page", Type: "INTEGER", NotNull: true, Default: "0"}),
+		projectColumnInfo(t, s), "the rebuilt table is the old one plus removed_at and the later columns")
 
 	var uniques []string
 
@@ -378,7 +379,7 @@ func TestMigrationSevenKeepsEverythingAndFreesNames(t *testing.T) {
 	require.Len(t, newRows, len(oldRows))
 
 	for i, want := range oldRows {
-		require.Equal(t, append(want, nil, nil), newRows[i], "every column and id kept, removed_at and forge_credential empty")
+		require.Equal(t, append(want, nil, nil, "{}", "", nil, int64(0)), newRows[i], "every column and id kept, removed_at and forge_credential empty, no issue import and no fault of one")
 	}
 
 	var tasks, events, bad int

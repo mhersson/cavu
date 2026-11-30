@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -75,6 +76,8 @@ type call struct {
 	ref    engine.RunRef
 	eco    []string         // the config's ecosystems
 	cfg    engine.RunConfig // the config of every call but a release
+	screen engine.ScreenConfig
+	query  engine.IssueQuery
 }
 
 func (c call) String() string {
@@ -106,6 +109,8 @@ type fakeRunner struct {
 	readies    []step[struct{}]
 	replies    []step[struct{}]
 	describes  []step[struct{}]
+	issues     []step[engine.IssueList]
+	screens    []step[engine.ScreenResult]
 	forge      *fakeForge // when set, answers a look once observes is empty
 	releaseErr error
 	removeErr  error                                   // RemoveProject's
@@ -391,6 +396,8 @@ type spyStore struct {
 	runWrites  []store.Run
 	usageTies  []string // per append with usage rows, the type of its last event, which the rows are tied to
 	imageOpens int
+	receives   int
+	receiveErr func(n int) error                       // fails the nth image received when it returns an error
 	afterDeps  func(ctx context.Context, taskID int64) // runs after each read of a task's dependencies that succeeded
 }
 
@@ -2634,4 +2641,42 @@ func TestHomeIsRemovedWhenTheTaskIsOver(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, snap.Facts.Home)
 	})
+}
+
+func (r *fakeRunner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.IssueList, error) {
+	if err := r.begin(ctx, call{method: "issues", query: q}); err != nil {
+		return engine.IssueList{}, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return pop(&r.issues, engine.IssueList{})
+}
+
+// Screen passes the issue once its queue is empty.
+func (r *fakeRunner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.ScreenResult, error) {
+	if err := r.begin(ctx, call{method: "screen", screen: c}); err != nil {
+		return engine.ScreenResult{}, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return pop(&r.screens, engine.ScreenResult{Outcome: engine.ScreenPass})
+}
+
+func (s *spyStore) ReceiveImage(ctx context.Context, img store.Image, r io.Reader, most int64) (*store.Upload, error) {
+	s.mu.Lock()
+	s.receives++
+	n, fail := s.receives, s.receiveErr
+	s.mu.Unlock()
+
+	if fail != nil {
+		if err := fail(n); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.Store.ReceiveImage(ctx, img, r, most)
 }

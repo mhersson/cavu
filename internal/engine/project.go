@@ -52,7 +52,24 @@ func EditProject(ctx context.Context, s Store, p store.Project) error {
 		p.Baseline = nil
 	}
 
-	return s.UpdateProject(ctx, p)
+	if err := s.UpdateProject(ctx, p); err != nil {
+		return err
+	}
+
+	// A look's fault and how far the looks read belong to the window they looked in.
+	if !sameWindow(store.WindowOf(old), store.WindowOf(p)) {
+		return s.ResetImportLook(ctx, p.ID)
+	}
+
+	return nil
+}
+
+// sameWindow reports whether two import windows are the same: one repository,
+// and import off in both or on in both since one time.
+func sameWindow(a, b store.ImportWindow) bool {
+	since := a.Since == nil && b.Since == nil || a.Since != nil && b.Since != nil && a.Since.Equal(*b.Since)
+
+	return a.RepoURL == b.RepoURL && since
 }
 
 // withoutEmptyCaps copies caps without the empty ones: a stored empty cap
@@ -105,7 +122,7 @@ func checkProject(ctx context.Context, s Store, p store.Project) error {
 
 	for k := range p.Switches {
 		if known[k] == nil {
-			return refuse("switches %q: want continuations, verify_fix, web_tools, readiness, review or publish", k)
+			return refuse("switches %q: want continuations, verify_fix, web_tools, readiness, review, publish or screen", k)
 		}
 	}
 

@@ -27,7 +27,8 @@ const (
 	projectAddUsage = "cavu project add NAME --repo URL [--base BRANCH, default main] [--setup CMD] [--verify CMD | --no-verify] [--forge-credential NAME] [--data-dir DIR]"
 	projectSetUsage = "cavu project set NAME [--base BRANCH] [--setup CMD] [--verify CMD | --no-verify] [--egress HOST]... [--env K=V]...\n" +
 		"         [--secret VAR]... [--tool NAME=VERSION]... [--switch NAME=on|off]... [--cap KEY=VALUE]...\n" +
-		"         [--no-ci on|off] [--ignore-check NAME]... [--review-bot LOGIN]... [--forge-credential NAME] [--data-dir DIR]"
+		"         [--no-ci on|off] [--ignore-check NAME]... [--review-bot LOGIN]... [--forge-credential NAME]\n" +
+		"         [--import-issues on|off] [--issue-images on|off] [--data-dir DIR]"
 	projectListUsage   = "cavu project list [--data-dir DIR]"
 	projectShowUsage   = "cavu project show NAME [--data-dir DIR]"
 	projectCheckUsage  = "cavu project check NAME [--data-dir DIR]"
@@ -63,6 +64,7 @@ type projectFlags struct {
 	verbFlags
 
 	base, setup, verify, noCI, forgeCredential  string
+	importIssues, issueImages                   string
 	noVerify                                    bool
 	egress, env, secrets, tools, switches, caps listFlag
 	ignoredChecks, reviewBots                   listFlag
@@ -82,10 +84,12 @@ func newProjectFlags(usage string, stderr io.Writer, lists bool) *projectFlags {
 		f.Var(&f.env, "env", "a variable K=V for the setup command, the agent's sessions and the verify command; repeat for more, '' alone for none")
 		f.Var(&f.secrets, "secret", "a variable for the setup command from the secret project.NAME.VAR; repeat for more, '' alone for none")
 		f.Var(&f.tools, "tool", "a tool version NAME=VERSION over the repository's; repeat for more, '' alone for none")
-		f.Var(&f.switches, "switch", "continuations, verify_fix, web_tools, readiness, review or publish, =on or =off; repeat for more")
+		f.Var(&f.switches, "switch", "continuations, verify_fix, web_tools, readiness, review, publish or screen, =on or =off; repeat for more")
 		f.Var(&f.caps, "cap", "a cap KEY=VALUE over the setting for this project's tasks, task_max_turns, task_timeout_minutes or task_budget_usd; KEY= removes it; repeat for more")
 		f.StringVar(&f.noCI, "no-ci", "", "on when the repository has no CI, off when it has")
 		f.Var(&f.ignoredChecks, "ignore-check", "a check to ignore, by its name as GitHub shows it; repeat for more, '' alone for none")
+		f.StringVar(&f.importIssues, "import-issues", "", "on to take in the issues filed on the repository from now on as drafts held for their screen, off to stop")
+		f.StringVar(&f.issueImages, "issue-images", "", "on to fetch, screen and attach an imported issue's images, off to leave them out")
 		f.Var(&f.reviewBots, "review-bot", "a login as GitHub shows it: a GitHub App's bot is written name[bot], and a name without [bot] is a user's account; "+
 			"repeat for more, '' alone for none")
 	}
@@ -135,8 +139,10 @@ func (f *projectFlags) apply(p *store.Project) error {
 		return err
 	}
 
-	if given["no-ci"] && f.noCI != "on" && f.noCI != "off" {
-		return fmt.Errorf("--no-ci %q: want on or off", f.noCI)
+	for name, v := range map[string]string{"no-ci": f.noCI, "import-issues": f.importIssues, "issue-images": f.issueImages} {
+		if given[name] && v != "on" && v != "off" {
+			return fmt.Errorf("--%s %q: want on or off", name, v)
+		}
 	}
 
 	switches := map[string]bool{}
@@ -193,6 +199,14 @@ func (f *projectFlags) apply(p *store.Project) error {
 
 	if given["review-bot"] {
 		p.Forge.ReviewBots = f.reviewBots
+	}
+
+	if given["import-issues"] {
+		engine.SetIssueImport(p, f.importIssues == "on", time.Now())
+	}
+
+	if given["issue-images"] {
+		p.Issues.Images = f.issueImages == "on"
 	}
 
 	if len(switches) > 0 && p.Switches == nil {
@@ -382,6 +396,18 @@ func projectShow(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		onOff[p.Forge.NoCI], list(p.Forge.IgnoredChecks), list(p.Forge.ReviewBots), baseline)
 
 	fmt.Fprintf(stdout, "forge:    %s\n", cmp.Or(p.ForgeCredential, "default"))
+
+	issues := "off"
+	if at := p.Issues.Since; at != nil {
+		issues = "on, for issues created after " + at.Local().Format(time.DateTime)
+	}
+
+	fmt.Fprintf(stdout, "issues:   %s\nimages:   %s\n", issues, onOff[p.Issues.Images])
+
+	if p.ImportFault != "" && p.ImportFaultAt != nil {
+		fmt.Fprintf(stdout, "looks:    failing since %s: %s\n", p.ImportFaultAt.Local().Format(time.DateTime), p.ImportFault)
+	}
+
 	fmt.Fprintf(stdout, "detected: %s\nsuggests: %s\n", list(p.CheckResult.Tools), cmp.Or(p.CheckResult.VerifySuggestion, "none"))
 
 	return nil

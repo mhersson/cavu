@@ -312,7 +312,13 @@ func requiredSecret(ctx context.Context, vault *auth.Vault, name string) (string
 // names every required setting not set, else the first value that does not
 // parse.
 func ReadSettings(values map[string]string) (RunConfig, error) {
-	required := []string{"instance_id", "endpoint_mode", keyModelWork, "commit_name", "commit_email"}
+	return readSettings(values, "commit_name", "commit_email")
+}
+
+// readSettings is ReadSettings that requires, beside the instance id, the
+// endpoint and the work model, only the keys in more.
+func readSettings(values map[string]string, more ...string) (RunConfig, error) {
+	required := append([]string{"instance_id", "endpoint_mode", keyModelWork}, more...)
 	if values["endpoint_mode"] == "key" {
 		// The proxy routes model calls to the URL and refuses an empty header.
 		required = append(required, "endpoint_url", "endpoint_auth_header")
@@ -427,7 +433,7 @@ func ListenAddress(values map[string]string) (string, error) {
 func switchFields(sw *Switches) map[string]*bool {
 	return map[string]*bool{
 		"continuations": &sw.Continuations, "verify_fix": &sw.VerifyFix, "web_tools": &sw.WebTools, "readiness": &sw.Readiness,
-		"review": &sw.Review, "publish": &sw.Publish,
+		"review": &sw.Review, "publish": &sw.Publish, "screen": &sw.Screen,
 	}
 }
 
@@ -446,7 +452,7 @@ func ProjectSwitches(p store.Project) map[string]bool {
 // resolveSwitches applies a project's switches over the defaults, then a task's
 // overrides. The snapshot and the run config both resolve through it.
 func resolveSwitches(p store.Project, overrides map[string]string) (Switches, error) {
-	sw := Switches{Continuations: true, VerifyFix: true, Readiness: true, Review: true, Publish: true}
+	sw := Switches{Continuations: true, VerifyFix: true, Readiness: true, Review: true, Publish: true, Screen: true}
 	fields := switchFields(&sw)
 
 	for k, on := range p.Switches {
@@ -626,4 +632,18 @@ func (s *settingsReader) minutes(key string, def, lo, hi float64) time.Duration 
 	}
 
 	return time.Duration(min(max(n, lo), hi) * float64(time.Minute))
+}
+
+// forgeAccess is the project's access to its forge and nothing more: the
+// forge_app_id setting and the secrets of its credential, none of the
+// project's own, which only its setup command reads.
+func (l *Loop) forgeAccess(ctx context.Context, p store.Project, values map[string]string) (ForgeAccess, error) {
+	set := settingsReader{values: values}
+
+	appID := int64(set.wholeNumber("forge_app_id", 0, 1))
+	if set.err != nil {
+		return ForgeAccess{}, set.err
+	}
+
+	return ForgeAccessOf(ctx, l.Store, l.Vault, appID, p)
 }

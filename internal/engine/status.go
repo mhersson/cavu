@@ -49,8 +49,9 @@ const (
 )
 
 // NeedsYou reports whether a task waits for a person: a stop that only a person
-// clears or a fault past its retries, a ready pull request, or a change no
-// publish carried out. It reads facts and caps and chooses nothing.
+// clears or a fault past its retries, a ready pull request, a change no
+// publish carried out, or an imported issue that the screen flagged or that
+// its screens could not judge. It reads facts and caps and chooses nothing.
 func NeedsYou(s Snapshot) bool {
 	way, _ := Needs(s)
 
@@ -58,14 +59,24 @@ func NeedsYou(s Snapshot) bool {
 }
 
 // Needs says in what way a task waits for a person and since when, as NeedsYou
-// reads it: the stop's action (ClearAnswer or ClearRetry), NeedsReview or
-// NeedsTake, else "" and the zero time. A ready pull request waits since the
-// later of its newest look and the end of the newest run, which may only have
-// replied to reviewers and so made it ready with no new look.
+// reads it: the stop's action (ClearAnswer or ClearRetry), NeedsReview,
+// NeedsTake, NeedsFlagged or NeedsScreen, else "" and the zero time. A ready
+// pull request waits since the later of its newest look and the end of the
+// newest run, which may only have replied to reviewers and so made it ready
+// with no new look.
 func Needs(s Snapshot) (string, time.Time) {
 	f := s.Facts
 
 	switch StatusOf(f) {
+	case StatusDraft:
+		if im := f.Import; im != nil {
+			switch {
+			case im.State == ImportFlagged:
+				return NeedsFlagged, im.FlaggedAt
+			case im.waitsForPerson():
+				return NeedsScreen, im.FailedAt
+			}
+		}
 	case StatusBlocked:
 		// Decide retries no fault of a verified task of a batch once a later task
 		// is verified: that task's text covers its own.

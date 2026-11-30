@@ -181,6 +181,17 @@ type Runner interface {
 	// 0 and never reusing a baseline, then releases it with its volumes. It
 	// also returns the verify command the repository suggests, or "".
 	CheckEnvironment(ctx context.Context, c RunConfig) (res PrepareResult, verifySuggestion string, err error)
+	// NewIssues reads q's repository's issues, open or closed, and pull
+	// requests updated since q.Since, in the order they were created, from page
+	// q.Page, at most a bound of them, and gives the issues created after
+	// q.Since, with the page the next look starts at. It starts no
+	// container, and returns a *RateLimited while the forge limits it.
+	NewIssues(ctx context.Context, q IssueQuery) (IssueList, error)
+	// Screen judges one imported issue in a sandbox of its own, under run, task
+	// and project id 0, which it removes before it returns: a session that has
+	// no tool reads the issue, and with c.Images its images, which a container
+	// fetches first. A screen with neither verdict is a result, not an error.
+	Screen(ctx context.Context, c ScreenConfig) (ScreenResult, error)
 }
 
 // PrepareResult is what preparing a run found. A failed step is a result, not an error.
@@ -291,4 +302,77 @@ type ChangedFile struct {
 	Path  string
 	Added bool
 	Size  int64 // of the file as the change leaves it, 0 for a deleted one
+}
+
+// IssueQuery asks for the new issues of a project's repository: those
+// created after Since, among its issues and pull requests updated since then,
+// in the order they were created, from Page.
+type IssueQuery struct {
+	RepoURL string
+	Access  ForgeAccess
+	Since   time.Time
+	Page    int
+}
+
+// IssueList is one look's part of a repository's new issues, and the page
+// the next look starts at. Its fields are forge.IssueList's, in the same
+// order, but its issues the engine's.
+type IssueList struct {
+	Issues []Issue
+	Next   int
+}
+
+// Issue is an open issue of a project's repository. Its fields are
+// forge.Issue's, in the same order, so the runner converts it.
+type Issue struct {
+	Repo      string // the repository's identity: its host and the forge's id for it
+	ID        int64  // the forge's id for the issue
+	Number    int
+	URL       string
+	Title     string
+	Body      string
+	CreatedAt time.Time
+}
+
+// ScreenConfig is everything a runner needs to screen one imported issue, and
+// nothing a session could use beyond its verdict: no project's command,
+// variable or secret. Serialisable.
+type ScreenConfig struct {
+	InstanceID, Image string
+	// Repo is where the issue's images come from, read only with Images.
+	Repo struct {
+		URL    string
+		Access ForgeAccess
+	}
+	Issue struct {
+		Number      int
+		Title, Body string // the task's, which the agent would read
+		// The issue as its import recorded it, which images come from alone:
+		// the repository's identity and the forge's id for the issue.
+		Repo string
+		ID   int64
+	}
+	Images   bool
+	Endpoint struct{ Mode, URL, AuthHeader, Credential string }
+	Agent    struct {
+		Model, Effort string
+		Timeout       time.Duration
+	}
+	Budget struct {
+		Capped   bool
+		MicroUSD int64
+		Prices   map[string]Price
+	}
+}
+
+// ScreenResult is how a screen ended: a verdict, ScreenPass or ScreenFlag with
+// the flag's Trigger, or ScreenIncomplete with why in Detail. Images are the
+// images it screened, in the issue's order, which the task gets.
+type ScreenResult struct {
+	Outcome, Trigger, Detail string
+	Images                   []TaskImage
+	LeftOut                  int // the issue's images left out, as larger than a task's image may be or no image a task may have
+	Turns                    int
+	CostEstimateUSD          float64
+	Usage                    []store.Usage
 }

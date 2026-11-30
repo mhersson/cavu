@@ -40,6 +40,7 @@ const base: Task = {
   budget: { turns: 12, max_turns: 100, minutes: 4, max_minutes: 300 },
   images: [],
   batch: null,
+  issue: null,
 }
 
 const pull = {
@@ -721,7 +722,7 @@ function batchOf(marks: BatchMark[], more: Partial<Batch> = {}, ids = [5, 7, 9])
     tasks: ids.map((id, i) => ({
       id, project: 'web', title: `Task ${id}`, status: statusOf(marks[i]), needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
       waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: { ...place, position: i + 1, size: ids.length }, excerpt: '',
-      image_count: 0, depends_on: [], mark: marks[i], duration_ms: 0,
+      image_count: 0, depends_on: [], issue: null, mark: marks[i], duration_ms: 0,
     })),
     complete: false, pull_request: null, branch: 'cavu/image-attachments', can: none, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, ...more,
   }
@@ -1183,4 +1184,27 @@ test('the chooser opened from the keyboard keeps Tab inside it, so the page behi
   await user.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(document.activeElement).toBe(button('Add to batch'))
+})
+
+test("an imported issue links to GitHub, and its draft offers Start only once the issue passed its screen or was approved", async () => {
+  const issue = (screen: NonNullable<Task['issue']>['screen']): Task['issue'] => ({
+    number: 212, url: 'https://github.com/acme/web/issues/212', screen, screening: false, trigger: 'A raw IP address.', failures: 0, failure: '',
+  })
+  const imported: Task = { ...draft, dependencies: [], requester: 'github' }
+
+  for (const [state, buttons] of [
+    ['screening', ['Cancel task']],
+    ['flagged', ['Cancel task']],
+    ['passed', ['Edit', 'Add to batch', 'Start', 'Cancel task']],
+    ['approved', ['Edit', 'Add to batch', 'Start', 'Cancel task']],
+  ] as const) {
+    serve({ ...imported, issue: issue(state) })
+    await show()
+    expect(screen.getByRole('link', { name: /Issue 212/ })).toHaveAttribute('href', 'https://github.com/acme/web/issues/212')
+    expect(screen.getByRole('img', { name: 'GitHub issue' })).toBeInTheDocument()
+    expect(headButtons(), state).toEqual(buttons)
+    // The images the screen reads take no other while the issue is held.
+    expect(screen.queryByRole('button', { name: /Attach an image/ }) === null, state).toBe(state === 'screening' || state === 'flagged')
+    cleanup()
+  }
 })

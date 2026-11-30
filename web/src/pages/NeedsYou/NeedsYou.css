@@ -148,3 +148,10 @@
     font-size: 13px;
   }
 }
+
+.needs-you .t1 .ic.gh {
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}

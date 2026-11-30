@@ -6,6 +6,7 @@ import ImageViewer from './ImageViewer.tsx'
 import { AttachIcon, CameraIcon, XIcon } from './icons.tsx'
 import { useNarrow } from './useNarrow.ts'
 import './Images.css'
+import { held } from './batch.ts'
 
 // Where a section is: what a drop goes on, and what stops an upload.
 const target = { task: 'the task', dialog: 'the form', page: 'the form' }
@@ -156,10 +157,11 @@ type Props = { task: Task; up: Uploads; onTask: (t: Task) => void }
 
 // A task's images, each opening to fill the window. A draft's take more and lose one asked first, which stays, faded,
 // until the server answers; any other task's are read only, and show only when there are some or an upload has news.
+// A draft whose imported issue is held for its screen keeps the images the screen reads, so they are read only too.
 export default function Images({ task, up, onTask }: Props) {
   const [opened, setOpened] = useState<Image>()
   const [asking, setAsking] = useState<Image>()
-  const draft = task.status === 'draft'
+  const draft = task.status === 'draft' && !held(task.issue)
 
   if (!draft && task.images.length + up.going.length === 0 && !up.refused) return null
   return (

@@ -41,6 +41,9 @@ const minTokenLen = 8
 
 var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
+// imageTypes are the media types an image block of a prompt may have.
+var imageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
+
 // uuidPattern guards --session-id and --resume: the pinned release reads a
 // --resume value that is no UUID as a session name or a picker search term.
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -79,6 +82,8 @@ func validate(s driver.Spec) error {
 		return errors.New("claudecode: no model")
 	case s.Prompt == "":
 		return errors.New("claudecode: no prompt")
+	case slices.ContainsFunc(s.Images, func(img driver.Image) bool { return len(img.Data) == 0 || !slices.Contains(imageTypes, img.Type) }):
+		return errors.New("claudecode: an image is empty or not a PNG, JPEG, GIF or WebP")
 	case s.MaxTurns < 1:
 		return fmt.Errorf("claudecode: max turns %d is below 1", s.MaxTurns)
 	case (s.SessionID == "") == (s.Resume == ""):
@@ -158,6 +163,12 @@ func (c claudeCode) newInvocation(s driver.Spec) (invocation, error) {
 		disallowed = append(disallowed, "Edit", "Write", "NotebookEdit")
 	}
 
+	// An empty list is the pinned release's way to load no built-in tool; with
+	// --strict-mcp-config and no MCP config, the session has none at all.
+	if s.NoTools {
+		argv = append(argv, "--tools", "")
+	}
+
 	if len(disallowed) > 0 {
 		argv = append(append(argv, "--disallowedTools"), disallowed...)
 	}
@@ -184,7 +195,7 @@ func (c claudeCode) newInvocation(s driver.Spec) (invocation, error) {
 		argv = append(argv, "--effort", s.Effort)
 	}
 
-	return invocation{argv: argv, env: environment(s), files: files, prompt: userMessage(s.Prompt)}, nil
+	return invocation{argv: argv, env: environment(s), files: files, prompt: userMessage(s.Prompt, s.Images...)}, nil
 }
 
 func randomID() string {
@@ -254,11 +265,19 @@ var (
 	loopbackHosts = "127.0.0.1,localhost,::1"
 )
 
-// userMessage renders one stream-json user line, newline-terminated.
-func userMessage(text string) []byte {
+// userMessage renders one stream-json user line, newline-terminated: the
+// images as base64 blocks, then the text.
+func userMessage(text string, images ...driver.Image) []byte {
+	type source struct {
+		Type      string `json:"type"`
+		MediaType string `json:"media_type"`
+		Data      []byte `json:"data"` // base64, as encoding/json writes a byte slice
+	}
+
 	type block struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type   string  `json:"type"`
+		Text   string  `json:"text,omitempty"`
+		Source *source `json:"source,omitempty"`
 	}
 
 	type body struct {
@@ -266,10 +285,17 @@ func userMessage(text string) []byte {
 		Content []block `json:"content"`
 	}
 
-	b, _ := json.Marshal(struct { //nolint:errchkjson // strings always marshal
+	content := make([]block, 0, len(images)+1)
+	for _, img := range images {
+		content = append(content, block{Type: "image", Source: &source{Type: "base64", MediaType: img.Type, Data: img.Data}})
+	}
+
+	content = append(content, block{Type: "text", Text: text})
+
+	b, _ := json.Marshal(struct { //nolint:errchkjson // strings and bytes always marshal
 		Type    string `json:"type"`
 		Message body   `json:"message"`
-	}{Type: "user", Message: body{Role: "user", Content: []block{{Type: "text", Text: text}}}})
+	}{Type: "user", Message: body{Role: "user", Content: content}})
 
 	return append(b, '\n')
 }

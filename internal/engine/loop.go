@@ -61,6 +61,13 @@ type Store interface {
 	Batch(ctx context.Context, id int64) (store.Batch, error)
 	Batches(ctx context.Context, f store.BatchFilter) ([]store.Batch, error)
 	TaskBatch(ctx context.Context, taskID int64) (store.BatchPlace, error)
+	ImportIssue(ctx context.Context, im store.Import, t store.Task, first store.Event, w store.ImportWindow) (store.Import, bool, error)
+	AppendKeeping(ctx context.Context, taskID, expectLast int64, uploads []*store.Upload, events []store.Event, usage []store.Usage) ([]store.Image, error)
+	Imports(ctx context.Context) ([]store.Import, error)
+	ImportOf(ctx context.Context, taskID int64) (store.Import, error)
+	SetImportFault(ctx context.Context, id int64, fault string, at time.Time, w store.ImportWindow) error
+	SetImportPage(ctx context.Context, id int64, page int, w store.ImportWindow) error
+	ResetImportLook(ctx context.Context, id int64) error
 }
 
 // Loop carries out the actions Decide chooses, through a Runner.

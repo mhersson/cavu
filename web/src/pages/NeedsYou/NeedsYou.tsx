@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { api, listBatches } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { BatchRow, Needs, Row, Status, Task } from '../../api/types.ts'
-import { ListIcon } from '../../components/icons.tsx'
+import { GitHubIcon, ListIcon } from '../../components/icons.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
@@ -23,6 +23,8 @@ const kinds: Record<Needs, string> = {
   retry: 'Stopped',
   review: 'Ready for review',
   take: 'Change to take',
+  flagged: 'Issue flagged',
+  screen: 'Screen failed',
 }
 
 // A row that needs a person has the time it began to.
@@ -139,8 +141,8 @@ export default function NeedsYou() {
         <>
           <div className="empty">
             <b>Nothing needs you.</b>
-            {nobody} This page fills when a task needs you to answer it, retry it, review its pull request or take
-            its change.
+            {nobody} This page fills when a task needs you to answer it, retry it, review its pull request, take
+            its change or decide on an imported issue.
           </div>
           {others > 0 && (
             <>
@@ -201,7 +203,10 @@ export default function NeedsYou() {
               >
                 <i className="mk" />
                 <span>
-                  <span className="t1">{r.batch && whole(r) ? r.batch.name : r.title}</span>
+                  <span className="t1">
+                    {r.issue && <GitHubIcon label={`From GitHub issue ${r.issue.number}`} />}
+                    {r.batch && whole(r) ? r.batch.name : r.title}
+                  </span>
                   <span className="t2">{kind(r)}</span>
                   {r.batch && (
                     <span className="t3">

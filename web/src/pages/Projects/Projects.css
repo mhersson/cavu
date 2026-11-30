@@ -253,3 +253,12 @@
     font-size: 13px;
   }
 }
+
+/* A failing look for a project's new issues, under the row that says it imports them. */
+.projects-page .look-fault {
+  display: block;
+  margin-top: 4px;
+  color: var(--red);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}

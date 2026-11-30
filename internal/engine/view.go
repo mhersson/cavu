@@ -42,6 +42,33 @@ type View struct {
 	CostMissingSessions int          `json:"cost_missing_sessions"`
 	Usage               []UsageRow   `json:"usage"`
 	Budget              Budget       `json:"budget"`
+	Issue               *IssueView   `json:"issue"`
+}
+
+// IssueView is the issue a task was imported from, and its screen, as a person
+// sees it. Screen is one of the Import states; Trigger is a flag's; Failures
+// counts the newest screens in a row that gave no verdict, and Failure says why
+// the newest of them gave none.
+type IssueView struct {
+	Number    int    `json:"number"`
+	URL       string `json:"url"`
+	Screen    string `json:"screen"`
+	Screening bool   `json:"screening"`
+	Trigger   string `json:"trigger"`
+	Failures  int    `json:"failures"`
+	Failure   string `json:"failure"`
+}
+
+// issueOf is the view of the task's issue, nil for a task not imported from one.
+func issueOf(f Facts) *IssueView {
+	im := f.Import
+	if im == nil {
+		return nil
+	}
+
+	return &IssueView{
+		Number: im.Number, URL: im.URL, Screen: im.State, Screening: im.Screening, Trigger: im.Trigger, Failures: im.Failures, Failure: im.Failure,
+	}
 }
 
 // Place is a task's place in its batch as a person sees it.
@@ -137,6 +164,7 @@ type Row struct {
 	Excerpt          string     `json:"excerpt"`     // the body's first line that is not blank, cut to excerptRunes
 	ImageCount       int        `json:"image_count"` // of the task's images
 	DependsOn        []int64    `json:"depends_on"`  // the tasks it depends on, in id order
+	Issue            *IssueView `json:"issue"`       // the issue it was imported from, nil for none
 }
 
 // excerptRunes is the most a row's excerpt holds.
@@ -172,7 +200,7 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 		ID: t.ID, Project: p.Name, Title: t.Title, Body: t.Body, Images: make([]Image, len(images)), Requester: t.Requester,
 		CreatedAt: t.CreatedAt.UTC(), Status: StatusOf(f), Batch: placeOf(s.Batch), Dependencies: s.Deps, Questions: []Question{},
 		Turns: turns, DurationMS: d.Milliseconds(), CostMissingSessions: f.CostMissing,
-		Usage: make([]UsageRow, len(usage)), Budget: budgetOf(s),
+		Usage: make([]UsageRow, len(usage)), Budget: budgetOf(s), Issue: issueOf(f),
 	}
 	v.Needs, v.NeedsYouSince = needsOf(s)
 	v.NeedsYou = v.Needs != ""
@@ -367,6 +395,7 @@ func (l *Loop) rowOf(ctx context.Context, s Snapshot, project string, waiting fu
 	r := Row{
 		ID: s.Task.ID, Project: project, Title: s.Task.Title, Status: StatusOf(s.Facts), CreatedAt: s.Task.CreatedAt.UTC(),
 		Batch: placeOf(s.Batch), Excerpt: excerptOf(s.Task.Body), ImageCount: len(images), DependsOn: make([]int64, 0, len(s.Deps)),
+		Issue: issueOf(s.Facts),
 	}
 
 	for _, d := range s.Deps {
@@ -472,6 +501,10 @@ func waitingOf(s Snapshot, waiting func(int64) string) (string, *time.Time) {
 		why   string
 		until *time.Time
 	)
+
+	if why, until, ok := screenWait(s); ok {
+		return why, until
+	}
 
 	if b := s.Batch; b != nil && b.StartedAt != nil && b.EndedAt == nil && !s.Facts.Started && b.State.Current >= 0 && b.State.Current < b.Position-1 {
 		return fmt.Sprintf("Waits for task %d.", b.State.Current+1), nil

@@ -29,6 +29,11 @@ function project(id: number, name: string, more: Partial<Project> = {}): Project
     ignored_checks: [],
     review_bots: [],
     forge_credential: '',
+    import_issues: false,
+    import_since: null,
+    issue_images: false,
+    import_fault: '',
+    import_fault_at: null,
     runnable: true,
     baseline: { commit: 'c0ffee1', passed: true, at: '2030-01-02T03:04:05Z', output: '' },
     check: {
@@ -632,6 +637,29 @@ describe('editing', () => {
     expect(field('Verify').value).toBe('npm test')
     await press('Save')
     expect(patches(calls)).toEqual([['/api/projects/1', { verify_waived: true, no_ci: true }]])
+  })
+
+  test('the import ticks send import_issues and issue_images, and the project says the window it imports from', async () => {
+    const on = project(1, 'web', { import_issues: true, import_since: '2030-01-02T03:00:00Z', issue_images: true })
+    const calls = serveEdit({ projects: [project(1, 'web')] }, () => json(on))
+    await show()
+    expect(screen.getByText('not imported')).toBeInTheDocument()
+    await press('Edit')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Import the issues filed from now on, each screened before it can start' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: "Fetch, screen and attach an imported issue's images" }))
+    await press('Save')
+    expect(patches(calls)).toEqual([['/api/projects/1', { import_issues: true, issue_images: true }]])
+    expect(screen.queryByText('not imported')).toBeNull()
+  })
+
+  test('a failing look for new issues is shown under the import, and none while the looks answer', async () => {
+    const failing = { import_issues: true, import_since: '2030-01-02T03:00:00Z', import_fault: 'forge: 403 Resource not accessible by integration', import_fault_at: '2030-01-02T03:01:00Z' }
+    serve({ projects: [project(1, 'web', failing), project(2, 'api', { import_issues: true, import_since: '2030-01-02T03:00:00Z' })] })
+    await show()
+    expect(screen.getByRole('alert')).toHaveTextContent('403 Resource not accessible by integration')
+    fireEvent.click(rows()[1])
+    await settle()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('Cancel drops what was typed', async () => {

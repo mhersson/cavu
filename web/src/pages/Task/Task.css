@@ -270,3 +270,8 @@
   max-width: 74ch;
   margin: -4px 0 18px;
 }
+
+.task-meta .issue-mark .ic {
+  margin-right: 5px;
+  vertical-align: -3px;
+}

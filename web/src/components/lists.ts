@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, listBatches } from '../api/client.ts'
+import { held } from './batch.ts'
 import type { BatchRow, Row, Status } from '../api/types.ts'
 
 export const open: Status[] = ['draft', 'queued', 'running', 'blocked', 'in_review']
@@ -28,14 +29,15 @@ export function count(status: Status, tasks: number, batches = 0): number | stri
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-// A project's drafts that are in no batch, the tasks a batch is made of: null until read.
+// A project's drafts that are in no batch, the tasks a batch is made of, but those whose imported issue is held for its
+// screen, which join none: null until read.
 export function useFreeDrafts(project: string): { drafts: Row[] | null; error: string } {
   const [read, setRead] = useState<{ project: string; drafts: Row[] | null; error: string }>({ project: '', drafts: null, error: '' })
   useEffect(() => {
     if (!project) return
     let current = true
     api<{ tasks: Row[] }>('GET', `/tasks?status=draft&batch=none&project=${encodeURIComponent(project)}`).then(
-      (r) => current && setRead({ project, drafts: r.tasks, error: '' }),
+      (r) => current && setRead({ project, drafts: r.tasks.filter((t) => !held(t.issue)), error: '' }),
       (e: unknown) => current && setRead({ project, drafts: null, error: message(e) }),
     )
     return () => {

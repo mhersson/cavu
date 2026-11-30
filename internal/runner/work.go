@@ -325,7 +325,13 @@ func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driv
 // agentProxy is the agent phase's proxy request and, in key mode, the
 // stand-in its model route takes in place of the credential.
 func agentProxy(c engine.RunConfig, ecosystems []string, d driver.Driver) (sidecar.ProxyRequest, string) {
-	req := sidecar.ProxyRequest{AllowHosts: allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts, d.Hosts(c.Endpoint.Mode))}
+	return modelProxy(c, allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts, d.Hosts(c.Endpoint.Mode)))
+}
+
+// modelProxy is a proxy request that allows hosts and, in key mode, routes
+// model calls under c's budget, with the stand-in its route takes.
+func modelProxy(c engine.RunConfig, hosts []string) (sidecar.ProxyRequest, string) {
+	req := sidecar.ProxyRequest{AllowHosts: hosts}
 	if c.Endpoint.Mode != modeKey {
 		return req, ""
 	}

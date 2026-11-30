@@ -143,6 +143,20 @@ func EventText(e store.Event) string {
 		return fmt.Sprintf("the task left the batch %q", decode[BatchLeftPayload](e.Payload).Name)
 	case BatchFinished:
 		return fmt.Sprintf("a person finished the batch %q at this task", decode[BatchFinishedPayload](e.Payload).Name)
+	case IssueImported:
+		p := decode[IssueImportedPayload](e.Payload)
+
+		return fmt.Sprintf("imported from GitHub issue %d, %s, to wait for its screen", p.Number, p.URL)
+	case ScreenStarted:
+		return decode[ScreenStartedPayload](e.Payload).Why
+	case ScreenEnded:
+		return screenText(decode[ScreenEndedPayload](e.Payload))
+	case ScreenRetried:
+		return "a person asked for another screen of the issue"
+	case IssueApproved:
+		return "a person approved the flagged issue, which makes the task an ordinary draft"
+	case IssueDismissed:
+		return "a person dismissed the flagged issue"
 	}
 
 	return string(e.Payload)
@@ -203,4 +217,25 @@ func counted(n int, noun string) string {
 	}
 
 	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// screenText says how a screen of an imported issue ended.
+func screenText(p ScreenEndedPayload) string {
+	images := ""
+	if p.Images > 0 {
+		images = fmt.Sprintf(", with %s it screened", counted(p.Images, "image"))
+	}
+
+	if p.LeftOut > 0 {
+		images += fmt.Sprintf(", leaving out %s too large or of no type a task's image has", counted(p.LeftOut, "image"))
+	}
+
+	switch p.Outcome {
+	case ScreenPass:
+		return "the issue passed its screen" + images + ", and the task is an ordinary draft"
+	case ScreenFlag:
+		return "the screen flagged the issue" + images + ": " + p.Trigger
+	}
+
+	return "the screen gave no verdict: " + p.Detail
 }

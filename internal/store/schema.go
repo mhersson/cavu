@@ -249,4 +249,38 @@ CREATE TABLE batch_tasks (
 	PRIMARY KEY (batch_id, position)
 );
 `},
+	{Version: 12, SQL: `
+ALTER TABLE projects ADD COLUMN issues TEXT NOT NULL DEFAULT '{}';
+
+-- One row per issue of a repository, whatever its project: the repository's
+-- identity and the forge's id of the issue are what a redelivery repeats.
+CREATE TABLE issue_imports (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id INTEGER NOT NULL REFERENCES projects(id),
+	repo       TEXT NOT NULL,
+	issue_id   INTEGER NOT NULL,
+	number     INTEGER NOT NULL,
+	url        TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	task_id    INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+	UNIQUE (repo, issue_id)
+);
+`},
+	{Version: 13, SQL: `
+-- Only SetImportFault writes these, so a write of the whole project keeps them.
+ALTER TABLE projects ADD COLUMN import_fault TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN import_fault_at INTEGER;
+`},
+	{Version: 14, SQL: `
+-- The newest update the looks for new issues read; migration 16 drops it.
+ALTER TABLE projects ADD COLUMN import_cursor INTEGER;
+`},
+	{Version: 15, SQL: `
+-- The page the next look for new issues starts at; written as import_fault is.
+ALTER TABLE projects ADD COLUMN import_page INTEGER NOT NULL DEFAULT 0;
+`},
+	{Version: 16, SQL: `
+-- A look lists by creation, which no update changes: its page alone says where the next starts.
+ALTER TABLE projects DROP COLUMN import_cursor;
+`},
 }

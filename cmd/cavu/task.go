@@ -20,23 +20,25 @@ import (
 
 func init() {
 	commands["task"] = command{
-		summary: "task add | edit | list | show | diff | run | answer | retry | cancel | done | mark: add a task, read one, run one, or act on one",
+		summary: "task add | edit | list | show | diff | run | answer | retry | cancel | done | approve | dismiss | mark: add a task, read one, run one, or act on one",
 		run:     runTask,
 	}
 }
 
 const (
-	taskAddUsage    = "cavu task add PROJECT --title TITLE [--depends-on ID[,ID]...] [--start] [--body-file FILE, else the body is read from a pipe] [--data-dir DIR]"
-	taskEditUsage   = "cavu task edit ID [--title TITLE] [--body-file FILE] [--depends-on ID[,ID]...] [--data-dir DIR]"
-	taskListUsage   = "cavu task list [--needs-you] [--data-dir DIR]"
-	taskShowUsage   = "cavu task show ID [--events] [--data-dir DIR]"
-	taskDiffUsage   = "cavu task diff ID [--data-dir DIR]"
-	taskRunUsage    = "cavu task run ID [--data-dir DIR]"
-	taskAnswerUsage = "cavu task answer ID [--data-dir DIR] < FILE"
-	taskRetryUsage  = "cavu task retry ID [--data-dir DIR]"
-	taskCancelUsage = "cavu task cancel ID [--data-dir DIR]"
-	taskDoneUsage   = "cavu task done ID [--data-dir DIR]"
-	taskMarkUsage   = "cavu task mark ID [--unmark] [--data-dir DIR]"
+	taskAddUsage     = "cavu task add PROJECT --title TITLE [--depends-on ID[,ID]...] [--start] [--body-file FILE, else the body is read from a pipe] [--data-dir DIR]"
+	taskEditUsage    = "cavu task edit ID [--title TITLE] [--body-file FILE] [--depends-on ID[,ID]...] [--data-dir DIR]"
+	taskListUsage    = "cavu task list [--needs-you] [--data-dir DIR]"
+	taskShowUsage    = "cavu task show ID [--events] [--data-dir DIR]"
+	taskDiffUsage    = "cavu task diff ID [--data-dir DIR]"
+	taskRunUsage     = "cavu task run ID [--data-dir DIR]"
+	taskAnswerUsage  = "cavu task answer ID [--data-dir DIR] < FILE"
+	taskRetryUsage   = "cavu task retry ID [--data-dir DIR]"
+	taskCancelUsage  = "cavu task cancel ID [--data-dir DIR]"
+	taskDoneUsage    = "cavu task done ID [--data-dir DIR]"
+	taskApproveUsage = "cavu task approve ID [--data-dir DIR]"
+	taskDismissUsage = "cavu task dismiss ID [--data-dir DIR]"
+	taskMarkUsage    = "cavu task mark ID [--unmark] [--data-dir DIR]"
 )
 
 func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -64,6 +66,10 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return taskAct(ctx, taskCancelUsage, rest, stderr, (*engine.Loop).Cancel)
 		case "done":
 			return taskAct(ctx, taskDoneUsage, rest, stderr, (*engine.Loop).Done)
+		case "approve":
+			return taskAct(ctx, taskApproveUsage, rest, stderr, (*engine.Loop).Approve)
+		case "dismiss":
+			return taskAct(ctx, taskDismissUsage, rest, stderr, (*engine.Loop).Dismiss)
 		case "mark":
 			return taskMark(ctx, rest, stderr)
 		}
@@ -71,7 +77,7 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	usage := strings.Join([]string{
 		taskAddUsage, taskEditUsage, taskListUsage, taskShowUsage, taskDiffUsage, taskRunUsage, taskAnswerUsage, taskRetryUsage, taskCancelUsage,
-		taskDoneUsage, taskMarkUsage,
+		taskDoneUsage, taskApproveUsage, taskDismissUsage, taskMarkUsage,
 	}, "\n       ")
 
 	return newVerbFlags(usage, stderr).helpOr(args)
@@ -305,16 +311,20 @@ func taskShow(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 }
 
 // printView prints what a person reads about the task: its status, whether it
-// needs you, its open stop with every question the agent asked and the answer
-// it suggested, its pull request, the review's findings left open, its minor
-// ones and why its newest review gave no verdict, the change it shows with
-// git's summary of it and its flagged paths, its dependencies and wait, and
-// what it has used.
+// needs you, the issue it was imported from and its screen, its open stop with
+// every question the agent asked and the answer it suggested, its pull
+// request, the review's findings left open, its minor ones and why its newest
+// review gave no verdict, the change it shows with git's summary of it and its
+// flagged paths, its dependencies and wait, and what it has used.
 func printView(w io.Writer, v engine.View) {
 	fmt.Fprintf(w, "task:    %d\nproject: %s\ntitle:   %s\nstatus:  %s\n", v.ID, v.Project, v.Title, v.Status)
 
 	if v.Needs != "" {
 		fmt.Fprintf(w, "needs:   you: %s (since %s)\n", v.Needs, v.NeedsYouSince.Local().Format(time.DateTime))
+	}
+
+	if is := v.Issue; is != nil {
+		printIssue(w, v.ID, is)
 	}
 
 	printStop(w, v)
@@ -714,4 +724,19 @@ func taskMark(ctx context.Context, args []string, stderr io.Writer) error {
 	return onTask(ctx, f, args, func(a *app, id int64) error {
 		return replay.Mark(ctx, a.store, id, !*unmark)
 	})
+}
+
+// printIssue prints the issue a task was imported from and where its screen
+// stands: a flag's trigger and the actions a flag takes, or why the newest
+// screens gave no verdict.
+func printIssue(w io.Writer, id int64, is *engine.IssueView) {
+	fmt.Fprintf(w, "issue:   %d, %s\nscreen:  %s\n", is.Number, is.URL, is.Screen)
+
+	switch {
+	case is.Screen == engine.ImportFlagged:
+		fmt.Fprintf(w, "trigger: %s\n", is.Trigger)
+		fmt.Fprintf(w, "         cavu task approve %d makes it an ordinary draft; cavu task dismiss %d closes it\n", id, id)
+	case is.Failures > 0:
+		fmt.Fprintf(w, "failed:  %d in a row: %s\n", is.Failures, is.Failure)
+	}
 }
