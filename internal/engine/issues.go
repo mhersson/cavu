@@ -215,16 +215,13 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 	return n, errors.Join(err, noted)
 }
 
-// importNew is ImportIssues' look at the project's repository, at the place
+// importNew is ImportIssues' look at the project's repository, from the page
 // the window's last look left for it, which the project keeps over a restart.
 // Every write holds only while the project has the window the look read.
 func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int, error) {
 	since, w := *p.Issues.Since, store.WindowOf(p)
 
-	from := IssuePlace{Since: since, Page: 1}
-	if c := p.ImportCursor; c != nil && !c.Before(since) {
-		from = IssuePlace{Since: *c, Page: max(p.ImportPage, 1)}
-	}
+	page := max(p.ImportPage, 1)
 
 	values, err := l.Store.Settings(ctx)
 	if err != nil {
@@ -236,7 +233,7 @@ func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int,
 		return 0, fmt.Errorf("project %d: %w", p.ID, err)
 	}
 
-	list, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: access, Since: since, From: from})
+	list, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: access, Since: since, Page: page})
 	if err != nil {
 		return 0, fmt.Errorf("project %d: issues: %w", p.ID, err)
 	}
@@ -259,15 +256,8 @@ func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int,
 		}
 	}
 
-	next := list.Next
-	if next.Since.Before(since) {
-		next.Since = since
-	}
-
-	next.Page = max(next.Page, 1)
-
-	if !next.Since.Equal(from.Since) || next.Page != from.Page || p.ImportCursor == nil {
-		if err := l.Store.SetImportCursor(ctx, p.ID, next.Since, next.Page, w); err != nil {
+	if next := max(list.Next, 1); next != p.ImportPage {
+		if err := l.Store.SetImportPage(ctx, p.ID, next, w); err != nil {
 			return n, fmt.Errorf("project %d: %w", p.ID, err)
 		}
 	}

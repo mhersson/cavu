@@ -272,11 +272,15 @@ ALTER TABLE projects ADD COLUMN import_fault TEXT NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN import_fault_at INTEGER;
 `},
 	{Version: 14, SQL: `
--- Only SetImportCursor and ResetImportLook write it, as import_fault.
+-- The newest update the looks for new issues read; migration 16 drops it.
 ALTER TABLE projects ADD COLUMN import_cursor INTEGER;
 `},
 	{Version: 15, SQL: `
--- The page of the listing from import_cursor the next look starts at; written as import_cursor is.
+-- The page the next look for new issues starts at; written as import_fault is.
 ALTER TABLE projects ADD COLUMN import_page INTEGER NOT NULL DEFAULT 0;
+`},
+	{Version: 16, SQL: `
+-- A look lists by creation, which no update changes: its page alone says where the next starts.
+ALTER TABLE projects DROP COLUMN import_cursor;
 `},
 }

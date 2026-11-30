@@ -831,7 +831,7 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 	}
 
 	t.Run("import turned off while a look is out", func(t *testing.T) {
-		release, end := h.lookHeld(t, engine.IssueList{Issues: []engine.Issue{filed}, Next: engine.IssuePlace{Since: h.clock.Now(), Page: 1}}, nil)
+		release, end := h.lookHeld(t, engine.IssueList{Issues: []engine.Issue{filed}, Next: 2}, nil)
 
 		p := project()
 		engine.SetIssueImport(&p, false, h.clock.Now())
@@ -843,7 +843,7 @@ func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
 		ims, err := h.store.Imports(t.Context())
 		require.NoError(t, err)
 		assert.Empty(t, ims, "the answer that came after the owner turned import off creates nothing")
-		assert.Nil(t, project().ImportCursor)
+		assert.Zero(t, project().ImportPage, "nor any page")
 	})
 
 	t.Run("import turned off and on again while a look is out", func(t *testing.T) {
@@ -881,16 +881,11 @@ func TestTheLooksFinishABacklogFromWhereTheLastLeftOff(t *testing.T) {
 	p := h.importOn(false)
 	since := *p.Issues.Since
 
-	// A second of more updates than a look reads: the looks go on through its pages.
-	tied := since.Add(10 * time.Minute)
-	inTie := engine.IssuePlace{Since: tied.Add(-time.Second), Page: 10}
-	after := engine.IssuePlace{Since: tied.Add(time.Minute - time.Second), Page: 1}
-
 	h.runner.mu.Lock()
 	h.runner.issues = []step[engine.IssueList]{
-		{res: engine.IssueList{Next: engine.IssuePlace{Since: tied.Add(-time.Second), Page: 1}}},
-		{res: engine.IssueList{Next: inTie}},
-		{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, since.Add(time.Minute))}, Next: after}},
+		{res: engine.IssueList{Next: 10}}, // a look that stopped at its bound, on page ten
+		{res: engine.IssueList{Next: 19}},
+		{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, since.Add(time.Minute))}, Next: 20}},
 	}
 	h.runner.mu.Unlock()
 
@@ -909,21 +904,25 @@ func TestTheLooksFinishABacklogFromWhereTheLastLeftOff(t *testing.T) {
 
 	looks := h.runner.callsOf("issues")
 	require.Len(t, looks, 3)
-	assert.True(t, samePlace(engine.IssuePlace{Since: since, Page: 1}, looks[0].query.From), "the first look starts at the window")
-	assert.True(t, samePlace(engine.IssuePlace{Since: tied.Add(-time.Second), Page: 1}, looks[1].query.From))
-	assert.True(t, samePlace(inTie, looks[2].query.From), "on through the second's pages, after a restart too: %+v", looks[2].query.From)
 
-	for _, l := range looks {
-		assert.True(t, l.query.Since.Equal(since), "the cutoff stays the window's")
+	for i, page := range []int{1, 10, 19} {
+		assert.Equal(t, page, looks[i].query.Page, "look %d starts on the page the last left", i+1)
+		assert.True(t, looks[i].query.Since.Equal(since), "the cutoff stays the window's")
 	}
 
 	stored, err := h.store.Project(t.Context(), h.task.ProjectID)
 	require.NoError(t, err)
-	require.NotNil(t, stored.ImportCursor)
-	assert.True(t, samePlace(after, engine.IssuePlace{Since: *stored.ImportCursor, Page: stored.ImportPage}), "the next look starts past the second")
-}
+	assert.Equal(t, 20, stored.ImportPage)
 
-func samePlace(a, b engine.IssuePlace) bool { return a.Since.Equal(b.Since) && a.Page == b.Page }
+	// A change of the window starts its looks at the first page again.
+	engine.SetIssueImport(&stored, false, h.clock.Now())
+	require.NoError(t, engine.EditProject(t.Context(), h.store, stored))
+	h.importOn(false)
+
+	_, err = h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, h.runner.callsOf("issues")[3].query.Page)
+}
 
 func TestAStartedTaskGetsTheSlotBeforeScreens(t *testing.T) {
 	h := newHarness(t) // its task is started

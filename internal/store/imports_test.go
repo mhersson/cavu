@@ -228,13 +228,11 @@ func TestALooksWritesHoldOnlyForTheWindowItRead(t *testing.T) {
 	read := WindowOf(p)
 	at := since.Add(time.Hour)
 
-	require.NoError(t, s.SetImportCursor(ctx, p.ID, at, 10, read))
+	require.NoError(t, s.SetImportPage(ctx, p.ID, 10, read))
 
 	got, err := s.Project(ctx, p.ID)
 	require.NoError(t, err)
-	require.NotNil(t, got.ImportCursor)
-	assert.True(t, at.Equal(*got.ImportCursor))
-	assert.Equal(t, 10, got.ImportPage, "the page the next look starts at, beside the cursor")
+	assert.Equal(t, 10, got.ImportPage, "the page the next look starts at")
 
 	// The project moves to another repository, then import is turned off and on.
 	moves := []func(p *Project){
@@ -253,7 +251,7 @@ func TestALooksWritesHoldOnlyForTheWindowItRead(t *testing.T) {
 		_, _, err = s.ImportIssue(ctx, im, task, first, read)
 		require.ErrorIs(t, err, ErrWindowMoved)
 		require.ErrorIs(t, s.SetImportFault(ctx, p.ID, "forge: 403", at, read), ErrWindowMoved)
-		require.ErrorIs(t, s.SetImportCursor(ctx, p.ID, at.Add(time.Hour), 1, read), ErrWindowMoved)
+		require.ErrorIs(t, s.SetImportPage(ctx, p.ID, 11, read), ErrWindowMoved)
 	}
 
 	all, err := s.Imports(ctx)
@@ -267,13 +265,12 @@ func TestALooksWritesHoldOnlyForTheWindowItRead(t *testing.T) {
 	got, err = s.Project(ctx, p.ID)
 	require.NoError(t, err)
 	assert.Empty(t, got.ImportFault)
-	assert.True(t, at.Equal(*got.ImportCursor))
+	assert.Equal(t, 10, got.ImportPage)
 
 	require.NoError(t, s.ResetImportLook(ctx, p.ID))
 
 	got, err = s.Project(ctx, p.ID)
 	require.NoError(t, err)
-	assert.Nil(t, got.ImportCursor)
 	assert.Nil(t, got.ImportFaultAt)
 	assert.Zero(t, got.ImportPage)
 }

@@ -439,8 +439,8 @@ func verdictFields(text string) (map[string]string, bool) {
 	return fields, true
 }
 
-// NewIssues reads the issues of q's repository at the place q.From and
-// gives those created after q.Since, with where the next look starts.
+// NewIssues reads the issues of q's repository from page q.Page and gives
+// those created after q.Since, with the page the next look starts at.
 func (r *Runner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.IssueList, error) {
 	var rc engine.RunConfig
 
@@ -449,7 +449,7 @@ func (r *Runner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.Iss
 	var list forge.IssueList
 
 	err := forgeCall(rc, func(repo forge.Repo, a forge.Access) (err error) {
-		list, err = r.forge.NewIssues(ctx, repo, a, q.Since, forge.IssuePlace(q.From))
+		list, err = r.forge.NewIssues(ctx, repo, a, q.Since, q.Page)
 
 		return err
 	})
@@ -457,7 +457,7 @@ func (r *Runner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.Iss
 		return engine.IssueList{}, err
 	}
 
-	out := engine.IssueList{Issues: make([]engine.Issue, len(list.Issues)), Next: engine.IssuePlace(list.Next)}
+	out := engine.IssueList{Issues: make([]engine.Issue, len(list.Issues)), Next: list.Next}
 	for i, is := range list.Issues {
 		out.Issues[i] = engine.Issue(is)
 	}

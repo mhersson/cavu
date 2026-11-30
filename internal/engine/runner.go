@@ -182,8 +182,9 @@ type Runner interface {
 	// also returns the verify command the repository suggests, or "".
 	CheckEnvironment(ctx context.Context, c RunConfig) (res PrepareResult, verifySuggestion string, err error)
 	// NewIssues reads q's repository's issues, open or closed, and pull
-	// requests at the place q.From, at most a bound of them, and gives the issues
-	// created after q.Since, with where the next look starts. It starts no
+	// requests updated since q.Since, in the order they were created, from page
+	// q.Page, at most a bound of them, and gives the issues created after
+	// q.Since, with the page the next look starts at. It starts no
 	// container, and returns a *RateLimited while the forge limits it.
 	NewIssues(ctx context.Context, q IssueQuery) (IssueList, error)
 	// Screen judges one imported issue in a sandbox of its own, under run, task
@@ -304,28 +305,21 @@ type ChangedFile struct {
 }
 
 // IssueQuery asks for the new issues of a project's repository: those
-// created after Since among its issues and pull requests at the place From.
+// created after Since, among its issues and pull requests updated since then,
+// in the order they were created, from Page.
 type IssueQuery struct {
 	RepoURL string
 	Access  ForgeAccess
 	Since   time.Time
-	From    IssuePlace
+	Page    int
 }
 
-// IssuePlace is where a look starts: at Page, from 1, of the listing of a
-// repository's issues and pull requests updated at or after Since, the least
-// recently updated first. Its fields are forge.IssuePlace's, in the same order.
-type IssuePlace struct {
-	Since time.Time
-	Page  int
-}
-
-// IssueList is one look's part of a repository's new issues, and where the
-// next look starts. Its fields are forge.IssueList's, in the same order, but
-// its issues the engine's.
+// IssueList is one look's part of a repository's new issues, and the page
+// the next look starts at. Its fields are forge.IssueList's, in the same
+// order, but its issues the engine's.
 type IssueList struct {
 	Issues []Issue
-	Next   IssuePlace
+	Next   int
 }
 
 // Issue is an open issue of a project's repository. Its fields are
