@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, editBatch, listBatches } from '../api/client.ts'
 import { useStream } from '../api/stream.ts'
 import type { Batch, BatchRow, Task } from '../api/types.ts'
@@ -8,6 +8,9 @@ import './Drafts.css'
 import './AddToBatch.css'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+// A rename or a reorder of a batch records no task event, so the chooser also reads again on its own this often.
+export const refreshMs = 5000
 
 const blocked = (t: Task) => whyNot(t, t.dependencies.length)
 
@@ -22,8 +25,9 @@ function lost(now: BatchRow | undefined, task: number) {
 
 type Seen = { task: Task | null; batches: BatchRow[] | null; error: string; free: boolean }
 
-// The task and the project's draft batches are read again on every burst of events, so the choice is made from the
-// newest; the write sends the version read, so an edit made meanwhile by another hand is refused, never overwritten.
+// The task and the project's draft batches are read again on every burst of events and every refreshMs while the tab
+// shows, so the choice is made from the newest; the write sends the version read, so an edit made meanwhile by another
+// hand is refused, never overwritten.
 export default function AddToBatch({ task: id, project, onClose, onAdded, onNewBatch }: {
   task: number
   project: string
@@ -38,23 +42,51 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
   const sequence = useRef(0)
+  const shown = useRef(0)
+  const out = useRef(0)
   const sending = useRef(false)
 
-  // Only the newest read is shown.
+  // Reads are numbered as sent: one is shown unless a later one was shown first, so a busy stream still shows each.
   const read = () => {
     const n = ++sequence.current
-    return Promise.all([api<Task>('GET', `/tasks/${id}`), listBatches(['draft'], project)]).then(
-      ([task, batches]) => {
-        if (n === sequence.current) setSeen((s) => ({ task, batches, error: '', free: s.free || blocked(task) === '' }))
-        return { task, batches }
-      },
-      (e: unknown) => {
-        if (n === sequence.current) setSeen((s) => ({ ...s, error: message(e) }))
-        return null
-      },
-    )
+    out.current++
+    return Promise.all([api<Task>('GET', `/tasks/${id}`), listBatches(['draft'], project)])
+      .then(
+        ([task, batches]) => {
+          if (n > shown.current) {
+            shown.current = n
+            setSeen((s) => ({ task, batches, error: '', free: s.free || blocked(task) === '' }))
+          }
+          return { task, batches }
+        },
+        (e: unknown) => {
+          if (n > shown.current) setSeen((s) => ({ ...s, error: message(e) }))
+          return null
+        },
+      )
+      .finally(() => out.current--)
   }
   useStream(() => void read())
+
+  // A timer's read waits for those out to come back, so a slow server is asked once at a time.
+  const latest = useRef(read)
+  useEffect(() => {
+    latest.current = read
+  })
+  useEffect(() => {
+    const visible = () => document.visibilityState === 'visible'
+    const timer = setInterval(() => {
+      if (out.current === 0 && visible()) void latest.current()
+    }, refreshMs)
+    const back = () => {
+      if (visible()) void latest.current()
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', back)
+    }
+  }, [])
 
   const { task, batches } = seen
   const why = task ? blocked(task) : ''
@@ -88,7 +120,8 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
 
   let drift = ''
   if (chosen && batches && !why && !picked) drift = `${chosen.name} changed meanwhile and can no longer take it: ${lost(batches.find((b) => b.id === chosen.id), id)}.`
-  else if (chosen && picked && picked.version !== chosen.version) drift = `${picked.name} changed meanwhile. It is shown as it is now, and the task joins after the tasks it holds now.`
+  else if (chosen && picked && picked.version !== chosen.version)
+    drift = `${chosen.name} changed meanwhile${picked.name === chosen.name ? '' : `, and is now named ${picked.name}`}. It is shown as it is now, and the task joins after the tasks it holds now.`
   const list = task && !why && batches && open.length > 0
 
   return (

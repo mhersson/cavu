@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
 import type { Batch, BatchMark, Status, Task, TaskEvent } from '../../api/types.ts'
+import { refreshMs } from '../../components/AddToBatch.tsx'
 import { clock } from '../../components/time.ts'
 import { FakeEventSource, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 
@@ -1080,4 +1081,49 @@ test.each([
   expect(chooser().queryByRole('alert') !== null).toBe(alert)
   expect(chooser().queryByText(/changed meanwhile and cannot join a batch now/) !== null).toBe(changed)
   expect(bar()).toBeNull()
+})
+
+test('a read that comes back while a later one is out is shown, and one older than what is shown is not', async () => {
+  const lists: ((drafts: Batch[]) => void)[] = []
+  serve(free, (c) =>
+    c.method === 'GET' && c.path === draftsPath ? new Promise<Response>((resolve) => lists.push((drafts) => resolve(json({ batches: drafts })))) : undefined,
+  )
+  await show()
+  await openChooser()
+  // Events of other tasks keep reads going, each sent before the one before it comes back.
+  await event(1, 99)
+  expect(lists).toHaveLength(2)
+  await act(async () => lists[0]([shelved(3, 'Image attachments', [5, 9])]))
+  await settle()
+  expect(radio('Image attachments')).toBeInTheDocument()
+
+  await event(2, 99)
+  expect(lists).toHaveLength(3)
+  await act(async () => lists[2]([shelved(3, 'Photo attachments', [5, 9], 5)]))
+  await settle()
+  expect(radio('Photo attachments')).toBeInTheDocument()
+  await act(async () => lists[1]([shelved(3, 'Old attachments', [5], 3)]))
+  await settle()
+  expect(radio('Photo attachments')).toBeInTheDocument()
+  expect(chooser().queryByText('Old attachments')).toBeNull()
+})
+
+test.each([
+  ['renamed', () => shelved(3, 'Photo attachments', [5, 9], 5), /^Image attachments changed meanwhile, and is now named Photo attachments\./],
+  ['reordered', () => shelved(3, 'Image attachments', [9, 5], 5), /^Image attachments changed meanwhile\./],
+])('a picked batch %s elsewhere, with no task event, is read again and said, and Add sends from its new version', async (_, next, said) => {
+  const world: Shelf = { task: free, drafts: [shelved(3, 'Image attachments', [5, 9])] }
+  const calls = serveShelf(world)
+  await show()
+  await openChooser()
+  fireEvent.click(radio('Image attachments'))
+  world.drafts = [next()]
+  await act(() => vi.advanceTimersByTimeAsync(refreshMs))
+  await settle()
+  expect(chooser().getByRole('status')).toHaveTextContent(said)
+  expect(chooser().getByRole('radio', { checked: true })).toHaveAccessibleName(new RegExp(next().name))
+
+  fireEvent.click(add()!)
+  await settle()
+  expect(patches(calls).map((c) => c.body)).toEqual([{ version: 5, tasks: [...next().task_ids, 7] }])
 })
