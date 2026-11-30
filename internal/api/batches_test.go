@@ -110,7 +110,7 @@ func TestBatchesRoundTrip(t *testing.T) {
 		return fmt.Sprintf(`{"id": %d, "project": "site", "title": %q, "status": "draft", "needs_you": false, "needs": "",
 			"needs_you_since": null, "stop_reason": "", "waiting": "", "waiting_until": null, "pull_request_ready": false,
 			"created_at": %q, "batch": {"id": 1, "name": "Header and footer", "position": %d, "size": 2},
-			"excerpt": %q, "image_count": 0`, id, title, rfc3339(task.CreatedAt), position, excerpt)
+			"excerpt": %q, "image_count": 0, "depends_on": []`, id, title, rfc3339(task.CreatedAt), position, excerpt)
 	}
 	batchRow := fmt.Sprintf(`"id": 1, "project": "site", "name": "Header and footer", "status": "draft", "version": 1,
 		"size": 2, "verified": 0, "marks": ["draft", "draft"], "needs_you": false, "needs": "", "needs_you_since": null,

@@ -172,7 +172,7 @@ func TestTasksRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	assert.JSONEq(t, `{"tasks": [{"id": 1, "project": "site", "title": "Add a footer", "status": "draft", "needs_you": false,
 		"needs": "", "needs_you_since": null, "stop_reason": "", "waiting": "", "waiting_until": null, "pull_request_ready": false, "created_at": "`+at+`",
-		"batch": null, "excerpt": "Below the fold.", "image_count": 0}]}`, body)
+		"batch": null, "excerpt": "Below the fold.", "image_count": 0, "depends_on": []}]}`, body)
 
 	t.Run("a PATCH changes only the fields it names", func(t *testing.T) {
 		second := f.task(t, `{"project": "site", "title": "Add a header", "body": "On top.", "depends_on": [1]}`)
@@ -195,6 +195,28 @@ func TestTasksRoundTrip(t *testing.T) {
 		}
 
 		assert.Equal(t, want, f.view(t, second))
+	})
+
+	t.Run("a row names the tasks it depends on", func(t *testing.T) {
+		later := f.task(t, `{"project": "site", "title": "Add a sidebar", "depends_on": [1]}`)
+		dependsOn := func() any {
+			status, body := f.call(t, "GET /api/tasks?project=site", "")
+			require.Equal(t, http.StatusOK, status, body)
+
+			for _, row := range object(t, body)["tasks"].([]any) {
+				if r := row.(map[string]any); r["id"] == float64(later) {
+					return r["depends_on"]
+				}
+			}
+
+			return nil
+		}
+
+		assert.Equal(t, []any{1.0}, dependsOn())
+
+		status, body := f.call(t, fmt.Sprintf("PATCH /api/tasks/%d", later), `{"depends_on": []}`)
+		require.Equal(t, http.StatusOK, status, body)
+		assert.Equal(t, []any{}, dependsOn())
 	})
 }
 
@@ -841,7 +863,7 @@ func TestListFilters(t *testing.T) {
 		assert.Equal(t, []any{map[string]any{
 			"id": 4.0, "project": "api", "title": "A question", "status": "blocked", "needs_you": true, "needs": engine.ClearAnswer,
 			"needs_you_since": "2030-01-02T03:04:05Z", "stop_reason": "question", "waiting": "", "waiting_until": nil, "pull_request_ready": false, "created_at": rfc3339(stored.CreatedAt),
-			"batch": nil, "excerpt": "", "image_count": 0.0,
+			"batch": nil, "excerpt": "", "image_count": 0.0, "depends_on": []any{},
 		}}, list(t, "?status=blocked"))
 	})
 
