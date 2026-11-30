@@ -35,7 +35,7 @@ You describe a task in plain words, on a web page or on the command line. CAVU h
 ### What you need
 
 - A computer with Linux or macOS. Linux with Docker and with Podman is tested; on macOS only the unit tests run, in CI, and nothing has run there with a container runtime.
-- A container runtime, Docker or Podman: the program that runs containers. CAVU starts every sandbox with it, and uses the one its `runtime` setting names, else Docker, else Podman.
+- A container runtime, Docker or Podman: the program that runs containers. CAVU starts every sandbox with it, and uses the one its `runtime` setting names, else Docker, else Podman. Rootless Podman on Ubuntu 26.04 can fail to remove CAVU's containers until AppArmor lets pasta receive Podman's SIGTERM: [Rootless Podman on Ubuntu 26.04 cannot remove a container](docs/running.md#rootless-podman-on-ubuntu-2604-cannot-remove-a-container) says how to check a host and fix it.
 - `cavu`, a single binary. On Linux it comes built, from the [releases page](https://github.com/mhersson/cavu/releases). On macOS, or to build it yourself, you need what builds it: Go (`go.mod` names the version, 1.27.4), Node (the version in `.nvmrc`, 26) with npm, `make`, and a copy of this repository.
 - A Claude subscription, with Claude Code on your own machine to make the token CAVU uses (step 6), or an API key for a model endpoint together with that endpoint's address.
 - A repository on GitHub, on github.com or GitHub Enterprise, for CAVU to work on, and a way for CAVU to act on it there: a personal access token, a secret that lets CAVU act on GitHub with the access the token was given, or a GitHub App installed on the repository. [GitHub access](docs/github-access.md) lists the permissions each needs.
@@ -165,7 +165,7 @@ Every step above can be done with commands instead, for those who prefer a termi
 ## Documentation
 
 - [GitHub access](docs/github-access.md): what CAVU needs of a GitHub App or a personal access token, and how to set each up.
-- [Running the server](docs/running.md): `cavu serve`, the service, a phone, a proxy or a tunnel, notifications and upgrading.
+- [Running the server](docs/running.md): `cavu serve`, the service, a phone, a proxy or a tunnel, notifications, upgrading, and rootless Podman on Ubuntu 26.04.
 - [Tasks](docs/tasks.md): adding, running and answering tasks, the pull request and its stops, and budgets.
 - [Batches](docs/batches.md): a project's draft tasks run one after another into one pull request, and what to do when one stops.
 - [Configuration](docs/configuration.md): building from source, settings and secrets, projects, the doctor, skills, Go and Python projects and replaying.
