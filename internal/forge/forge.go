@@ -41,6 +41,7 @@ type Client struct {
 	mu       sync.Mutex
 	tokens   map[tokenKey]*appToken
 	noChecks map[credential]bool // GitHub refused these the Checks API
+	repoIDs  map[Repo]string     // each repository's identity, as identity reads it
 }
 
 // New returns a client; it is an error for a CA bundle that holds no
@@ -81,6 +82,7 @@ func New(o Options) (*Client, error) {
 		userAgent: "cavu/" + o.Version,
 		tokens:    map[tokenKey]*appToken{},
 		noChecks:  map[credential]bool{},
+		repoIDs:   map[Repo]string{},
 	}, nil
 }
 

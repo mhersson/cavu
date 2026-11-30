@@ -124,6 +124,7 @@ func TestAppTokenIsScopedToTheRepository(t *testing.T) {
 		{"push", ForPush, map[string]any{"contents": "write"}},
 		{"workflow push", ForWorkflowPush, map[string]any{"contents": "write", "workflows": "write"}},
 		{"api", ForAPI, apiPerms},
+		{"issues", ForIssues, map[string]any{"issues": "read", "metadata": "read"}},
 	}
 
 	for _, tc := range tests {
