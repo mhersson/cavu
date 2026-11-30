@@ -27,6 +27,7 @@ function row(id: number, status: Status, more: Partial<Row> = {}): Row {
     batch: null,
     excerpt: '',
     image_count: 0,
+    depends_on: [],
     ...more,
   }
 }
@@ -576,17 +577,15 @@ test("only a draft's row offers Add to batch, which appends the task to a draft 
   expect(addButton(7)).toBeNull()
 })
 
-test('a draft that depends on another task cannot be added: the chooser says why, offers no batch and sends nothing', async () => {
-  const calls = serve(shelf({ dependencies: [{ id: 8, status: 'running' }] }))
+test('a draft whose row depends on another task offers no Add to batch, as its page offers none, while a free draft does', async () => {
+  const world = shelf({ dependencies: [{ id: 8, status: 'running' }] })
+  world.tasks = [row(7, 'draft', { depends_on: [8] }), row(8, 'running'), row(9, 'draft')]
+  const calls = serve(world)
   await show()
-  fireEvent.click(addButton(7)!)
-  await act(() => vi.advanceTimersByTimeAsync(0))
-  expect(chooser().getByText(/cannot join a batch/)).toHaveTextContent(/depends on/)
-  expect(chooser().queryAllByRole('radio')).toHaveLength(0)
-  expect(chooser().queryByRole('button', { name: 'Add' })).toBeNull()
-  fireEvent.click(chooser().getByRole('button', { name: 'Cancel' }))
-  expect(writes(calls)).toHaveLength(0)
-  expect(addButton(7)).not.toBeNull()
+  expect(within(group('draft')).getByRole('link', { name: /Task 7/ })).toHaveAttribute('href', '/tasks/7')
+  expect(addButton(7)).toBeNull()
+  expect(addButton(9)).not.toBeNull()
+  expect(calls.filter((c) => c.path.startsWith('/api/batches?status=draft&'))).toHaveLength(0)
 })
 
 test("dismissing the board's chooser sends nothing and leaves the draft's row", async () => {

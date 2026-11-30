@@ -16,7 +16,7 @@ type Can = Partial<Batch['can']>
 function row(id: number, more: Partial<Row> = {}): Row {
   return {
     id, project: 'web', title: `Task ${id}`, status: 'draft', needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
-    waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: null, excerpt: '', image_count: 0, ...more,
+    waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: null, excerpt: '', image_count: 0, depends_on: [], ...more,
   }
 }
 

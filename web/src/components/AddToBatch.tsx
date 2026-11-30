@@ -9,6 +9,8 @@ import './AddToBatch.css'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const blocked = (t: Task) => whyNot(t, t.dependencies.length)
+
 const fits = (b: BatchRow, task: number) => b.status === 'draft' && b.size < batchMax && !b.task_ids.includes(task)
 
 // Why a batch picked earlier can no longer take the task, as the newest read shows it.
@@ -43,7 +45,7 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
     const n = ++sequence.current
     return Promise.all([api<Task>('GET', `/tasks/${id}`), listBatches(['draft'], project)]).then(
       ([task, batches]) => {
-        if (n === sequence.current) setSeen((s) => ({ task, batches, error: '', free: s.free || whyNot(task) === '' }))
+        if (n === sequence.current) setSeen((s) => ({ task, batches, error: '', free: s.free || blocked(task) === '' }))
         return { task, batches }
       },
       (e: unknown) => {
@@ -55,7 +57,7 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
   useStream(() => void read())
 
   const { task, batches } = seen
-  const why = task ? whyNot(task) : ''
+  const why = task ? blocked(task) : ''
   const open = batches?.filter((b) => fits(b, id)) ?? []
   const picked = chosen ? open.find((b) => b.id === chosen.id) : undefined
   const close = () => {
@@ -75,7 +77,7 @@ export default function AddToBatch({ task: id, project, onClose, onAdded, onNewB
       const fresh = await read()
       setChosen(fresh?.batches.find((x) => x.id === b.id) ?? b)
       // A task that can no longer join says so in its own line.
-      if (fresh && whyNot(fresh.task)) return
+      if (fresh && blocked(fresh.task)) return
       if (e instanceof ApiError && e.status === 409) setNote(`${b.name} changed meanwhile, so task ${id} was not added. The batches are shown as they are now.`)
       else setRefused(message(e))
     } finally {

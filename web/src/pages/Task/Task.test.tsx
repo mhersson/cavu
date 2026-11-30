@@ -719,7 +719,7 @@ function batchOf(marks: BatchMark[], more: Partial<Batch> = {}, ids = [5, 7, 9])
     tasks: ids.map((id, i) => ({
       id, project: 'web', title: `Task ${id}`, status: statusOf(marks[i]), needs_you: false, needs: '', needs_you_since: null, stop_reason: '', waiting: '',
       waiting_until: null, pull_request_ready: false, created_at: '2030-01-02T03:00:00Z', batch: { ...place, position: i + 1, size: ids.length }, excerpt: '',
-      image_count: 0, mark: marks[i], duration_ms: 0,
+      image_count: 0, depends_on: [], mark: marks[i], duration_ms: 0,
     })),
     complete: false, pull_request: null, branch: 'cavu/image-attachments', can: none, duration_ms: 0, cost_estimate_usd: 0, cost_missing_sessions: 0, ...more,
   }

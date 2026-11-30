@@ -350,7 +350,7 @@ function Page({ id }: { id: number }) {
       {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
     </>
   )
-  const addButton = whyNot(task) === '' && (
+  const addButton = whyNot(task, task.dependencies.length) === '' && (
     <button className="btn" disabled={sending} onClick={() => setAdding('pick')}>
       Add to batch
     </button>

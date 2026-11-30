@@ -1,4 +1,4 @@
-import type { Batch, PullRequest, Task } from '../api/types.ts'
+import type { Batch, BatchPlace, PullRequest, Status } from '../api/types.ts'
 import { duration } from './time.ts'
 
 export const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
@@ -23,11 +23,12 @@ export function taskFact(t: Batch['tasks'][number]): string {
 // The server's cap on a batch's tasks.
 export const batchMax = 50
 
-// Why the task cannot join a batch, '' when it can: as the server checks, a draft in no batch that depends on no task.
-export function whyNot(t: Task): string {
+// Why the task, a task's view or its row, cannot join a batch, '' when it can: as the server checks, a draft in no batch
+// that depends on no task.
+export function whyNot(t: { status: Status; batch: BatchPlace | null }, dependencies: number): string {
   if (t.status !== 'draft') return `it is ${t.status.replace('_', ' ')}, and only a draft joins a batch`
   if (t.batch) return `it is in ${t.batch.name} already`
-  if (t.dependencies.length > 0) return "it depends on other tasks, and a task of a batch runs in the batch's order instead. Empty its Depends on with Edit on its page first"
+  if (dependencies > 0) return "it depends on other tasks, and a task of a batch runs in the batch's order instead. Empty its Depends on with Edit on its page first"
   return ''
 }
 

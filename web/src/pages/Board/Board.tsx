@@ -4,7 +4,7 @@ import { api, ApiError, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchRow, Needs, Project, Row, Status, StopReason } from '../../api/types.ts'
 import AddToBatch from '../../components/AddToBatch.tsx'
-import { joinedLine, taskFact } from '../../components/batch.ts'
+import { joinedLine, taskFact, whyNot } from '../../components/batch.ts'
 import { count, finishedLimit, readLists } from '../../components/lists.ts'
 import { NewBatchDialog } from '../../components/NewBatchDialog.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
@@ -261,7 +261,7 @@ function Groups({ project, finished, search, clearFilters, newBatch }: {
                 <BatchItem key={b.id} batch={b} showProject={!project} open={opened.includes(b.id)} view={views[b.id]} toggle={() => toggle(b.id)} />
               ))}
               {group.map((r) => (
-                <TaskRow key={r.id} row={r} showProject={!project} onAdd={r.status === 'draft' ? () => setAdding(r) : undefined} />
+                <TaskRow key={r.id} row={r} showProject={!project} onAdd={whyNot(r, r.depends_on.length) ? undefined : () => setAdding(r)} />
               ))}
             </TaskGroup>
           )

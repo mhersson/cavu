@@ -27,6 +27,7 @@ function row(id: number, more: Partial<Row> = {}): Row {
     batch: null,
     excerpt: '',
     image_count: 0,
+    depends_on: [],
     ...more,
   }
 }
