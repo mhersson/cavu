@@ -63,24 +63,28 @@ A service that starts before its image is built stops with a line in its log nam
 
 CAVU's sidecar, which holds the credential, and its clone and push containers run on a bridge network. Rootless Podman, with pasta as its network program, the default since Podman 5, serves its bridge networks with one pasta process, and stops it with a SIGTERM when the last container on them is removed. On Ubuntu 26.04, AppArmor's profile for pasta and the abstractions it includes hold no signal rule, so the kernel refuses Podman's SIGTERM and the removal fails: `podman rm` exits 125, and its error holds `rootless netns: kill network process: permission denied`. A task or an environment check then stops, or the forge line of `cavu doctor` fails, with an error that holds `remove containers: exit 125` and that text.
 
-To check whether a host has it, stop `cavu serve` (`systemctl --user stop cavu` for the service) and run these as the user that runs `cavu`, without `sudo`, while `podman ps` lists no other container: while another container stays on a bridge network, Podman leaves pasta running and the removal succeeds whatever the profile allows. `VERSION` is the tag of the sandbox image, which the last line of `cavu image build` printed and `podman images cavu-sandbox` lists.
+To check whether a host has it, stop `cavu serve` (`systemctl --user stop cavu` for the service) and run these as the user that runs `cavu`, without `sudo`, while `podman ps` lists no other container: while another container stays on a bridge network, Podman leaves pasta running and the removal succeeds whatever the profile allows. `VERSION` is the tag of the sandbox image, which the last line of `cavu image build` printed and `podman images cavu-sandbox` lists. The check makes one container, under a name Podman picks, and removes it by the ID `podman run` printed and nothing else, so it is safe to run again.
 
 ```
-podman run --detach --replace --pull=never --name cavu-netns-check --network=bridge cavu-sandbox:VERSION sleep 60
+start=$(date '+%Y-%m-%d %H:%M:%S')
+id=$(podman run --detach --pull=never --network=bridge cavu-sandbox:VERSION sleep 60) && echo "probe $id"
 ps -eo label,args | grep '[p]asta'
-podman rm --force --time 0 cavu-netns-check; echo "podman rm exited $?"
-sudo dmesg | grep -F 'apparmor="DENIED"' | grep -F 'operation="signal"' | tail -n 5
-grep -nE '^[[:space:]]*signal' /etc/apparmor.d/usr.bin.pasta /etc/apparmor.d/abstractions/pasta /etc/apparmor.d/abstractions/passt
+[ -n "$id" ] && { podman rm --force --time 0 "$id"; echo "podman rm exited $?"; }
+sudo journalctl -k --since "$start" --no-pager | grep -F 'apparmor="DENIED"' | grep -F 'operation="signal"' | grep -F 'profile="pasta"' |
+  grep -F 'requested_mask="receive"' | grep -F 'signal=term' | grep -F 'peer="podman"'
 ```
+
+When `podman run` prints no ID, it made no container and the rest removes nothing: its error says why, such as a tag the image does not have.
 
 The host has this problem when all of these hold:
 
 - `ps` shows a pasta process whose label is `pasta (enforce)`: pasta is Podman's network process and AppArmor confines it.
 - `podman rm` exits 125 with `rootless netns: kill network process: permission denied`.
-- The newest denial, at the end of the `dmesg` lines, names `pasta` as the profile, `term` as the signal and `podman` as the peer. With `auditd` installed, the denials are in `/var/log/audit/audit.log` instead.
-- The last `grep` prints no line: neither the pasta profile nor its abstractions allow a signal.
+- The last command prints a line: a denial logged since the check began, in which the `pasta` profile refused to receive `term` from `podman`. With `auditd` installed, the kernel hands its denials to `auditd` and not to the journal: in that command put `sudo ausearch -m AVC -ts recent`, which reads the last 10 minutes, in place of `sudo journalctl -k --since "$start" --no-pager`.
 
-When `podman rm` exits 0, the host does not have this problem. When it fails otherwise, or the denial names another profile, signal or peer, the rule below is not the fix.
+When `podman rm` exits 0, the host does not have this problem. When it fails otherwise, or the last command prints no line, the rule below is not the fix: a refusal of another signal or from another peer is a problem of its own.
+
+The pasta profile's own files can be read too: `grep -nE '^[[:space:]]*signal' /etc/apparmor.d/usr.bin.pasta /etc/apparmor.d/abstractions/pasta /etc/apparmor.d/abstractions/passt` prints the signal rules they hold. It decides nothing: it reads only these three files and not every file they include, and a rule it prints may allow another signal or peer while Podman's SIGTERM is still refused. The denial above decides.
 
 To fix it, add one rule to the abstraction the pasta profile includes and reload that profile. The rule lets pasta receive a SIGTERM from a process with Podman's label and nothing more, so pasta stays confined otherwise; disabling the profile, or setting it to complain mode, would lift all of its confinement. The Podman job of `.github/workflows/integration.yaml` runs the same two commands before its tests.
 
@@ -91,7 +95,7 @@ sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta
 
 Run the first once: `grep -nF 'peer=podman' /etc/apparmor.d/abstractions/pasta` shows whether the rule is there already. The rule stays in the file, so the profile loads with it after a reboot too. The file belongs to a package, which `dpkg -S /etc/apparmor.d/abstractions/pasta` names, and an upgrade of that package can replace your edited copy: run the check again after one.
 
-To verify the fix, run the check again: `podman rm` prints `cavu-netns-check`, then `podman rm exited 0`, and `dmesg` shows no new signal denial for pasta. `cavu doctor`, while the server is still stopped, makes the same removal in its forge line, which clones each project that has a GitHub credential in a container on the bridge network and removes it: the line no longer fails with this error. Start CAVU again, and retry what stopped: **Retry** on a task's page, or **Check again** on a project's.
+To verify the fix, run the check again: `podman rm` prints the probe's ID, then `podman rm exited 0`, and the last command prints no line. `cavu doctor`, while the server is still stopped, makes the same removal in its forge line, which clones each project that has a GitHub credential in a container on the bridge network and removes it: the line no longer fails with this error. Start CAVU again, and retry what stopped: **Retry** on a task's page, or **Check again** on a project's.
 
 To undo it, delete the rule's line and reload the profile without it:
 
