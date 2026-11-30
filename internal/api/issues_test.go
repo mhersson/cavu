@@ -52,7 +52,9 @@ func TestProjectIssueImportSettings(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Equal(t, rfc3339(f.clock.Now()), object(t, body)["import_since"], "turned on again, a new window opens")
 
-	require.NoError(t, f.store.SetImportFault(t.Context(), 1, "forge: 403 Resource not accessible by integration", f.clock.Now()))
+	stored, err := f.store.Project(t.Context(), 1)
+	require.NoError(t, err)
+	require.NoError(t, f.store.SetImportFault(t.Context(), 1, "forge: 403 Resource not accessible by integration", f.clock.Now(), store.WindowOf(stored)))
 
 	p = object(t, f.get(t, "/api/projects/1"))
 	assert.Equal(t, "forge: 403 Resource not accessible by integration", p["import_fault"], "a failed look is the project's to show")
@@ -71,7 +73,7 @@ func (f *fixture) heldIssue(t *testing.T, projectID int64, number int) int64 {
 	im, _, err := f.store.ImportIssue(t.Context(),
 		store.Import{ProjectID: projectID, Repo: "github.com/1", IssueID: int64(number), Number: number, URL: url, CreatedAt: f.clock.Now()},
 		store.Task{ProjectID: projectID, Title: "Issue", Body: "Body\n\nGitHub issue: " + url, Requester: engine.ImportRequester},
-		store.Event{Type: engine.IssueImported, Actor: "engine", Payload: payload})
+		store.Event{Type: engine.IssueImported, Actor: "engine", Payload: payload}, store.WindowOf(f.projectRow(t, projectID)))
 	require.NoError(t, err)
 
 	return im.TaskID
@@ -238,4 +240,14 @@ func TestAnAPITokenCannotDecideOnAFlaggedIssue(t *testing.T) {
 	// A token keeps every other action.
 	status, body = f.call(t, fmt.Sprintf("POST /api/tasks/%d/actions", id), `{"action": "start"}`)
 	assert.Equal(t, http.StatusOK, status, body)
+}
+
+// projectRow reads the project as stored.
+func (f *fixture) projectRow(t *testing.T, id int64) store.Project {
+	t.Helper()
+
+	p, err := f.store.Project(t.Context(), id)
+	require.NoError(t, err)
+
+	return p
 }

@@ -37,6 +37,7 @@ type Project struct {
 	Issues                      IssuePolicy
 	ImportFault                 string     // the error of the newest look for the project's new issues, "" once a look answers; SetImportFault alone writes it
 	ImportFaultAt               *time.Time // when the look first met that error
+	ImportCursor                *time.Time // the newest update the looks for new issues have read up to, where the next goes on; SetImportCursor alone writes it
 	RemovedAt                   *time.Time // set by RemoveProject only, never by a write of the project
 }
 
@@ -63,7 +64,7 @@ type CheckResult struct {
 const projectColumns = `id, name, repo_url, base_branch, setup_command, verify_command,
 	verify_waived, tool_overrides, egress_hosts, env, secret_vars, switches,
 	baseline_commit, baseline_passed, baseline_at, baseline_output,
-	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues, import_fault, import_fault_at`
+	check_requested_at, check_result, caps, forge, removed_at, forge_credential, issues, import_fault, import_fault_at, import_cursor`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -77,11 +78,12 @@ func scanProject(sc scanner) (Project, error) {
 		bCommit, bOutput, credential       sql.NullString
 		bPassed                            sql.NullBool
 		bAt, checkAt, removedAt, faultAt   sql.NullInt64
+		cursor                             sql.NullInt64
 	)
 
 	if err := sc.Scan(&p.ID, &p.Name, &p.RepoURL, &p.BaseBranch, &p.SetupCommand, &p.VerifyCommand,
 		&p.VerifyWaived, &tools, &egress, &env, &secretVars, &sw,
-		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues, &p.ImportFault, &faultAt); err != nil {
+		&bCommit, &bPassed, &bAt, &bOutput, &checkAt, &checkResult, &caps, &forge, &removedAt, &credential, &issues, &p.ImportFault, &faultAt, &cursor); err != nil {
 		return Project{}, err
 	}
 
@@ -128,6 +130,11 @@ func scanProject(sc scanner) (Project, error) {
 	if faultAt.Valid {
 		at := time.UnixMilli(faultAt.Int64)
 		p.ImportFaultAt = &at
+	}
+
+	if cursor.Valid {
+		at := time.UnixMilli(cursor.Int64)
+		p.ImportCursor = &at
 	}
 
 	return p, nil
@@ -319,19 +326,117 @@ func (s *Store) RemoveProject(ctx context.Context, id int64, at time.Time, secre
 	return nil
 }
 
+// ImportWindow is a project's import of issues as a look read it: its
+// repository's address, and when import was turned on, nil while it is off.
+type ImportWindow struct {
+	RepoURL string
+	Since   *time.Time
+}
+
+// WindowOf is the project's import window.
+func WindowOf(p Project) ImportWindow {
+	return ImportWindow{RepoURL: p.RepoURL, Since: p.Issues.Since}
+}
+
+// ErrWindowMoved is the refusal of a look's write once the project's
+// repository or its import window is no longer the one the look read.
+var ErrWindowMoved = fmt.Errorf("%w: the project's repository or its import window changed", ErrConflict)
+
+// windowHolds checks in tx that the live project id has the window w still:
+// ErrWindowMoved when it has another, ErrNotFound when it is removed or unknown.
+func windowHolds(ctx context.Context, tx *sql.Tx, id int64, w ImportWindow) error {
+	var (
+		repo, issues string
+		removed      sql.NullInt64
+	)
+
+	err := tx.QueryRowContext(ctx, `SELECT repo_url, issues, removed_at FROM projects WHERE id = ?`, id).Scan(&repo, &issues, &removed)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && removed.Valid {
+		return fmt.Errorf("project %d: %w", id, ErrNotFound)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	var p IssuePolicy
+	if err := json.Unmarshal([]byte(issues), &p); err != nil {
+		return fmt.Errorf("decode project %d: %w", id, err)
+	}
+
+	sameSince := p.Since == nil && w.Since == nil || p.Since != nil && w.Since != nil && p.Since.Equal(*w.Since)
+	if repo != w.RepoURL || !sameSince {
+		return ErrWindowMoved
+	}
+
+	return nil
+}
+
+// whileWindowHolds runs write in a transaction that commits only while the
+// project has the window w.
+func (s *Store) whileWindowHolds(ctx context.Context, id int64, w ImportWindow, write func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := windowHolds(ctx, tx, id, w); err != nil {
+		return err
+	}
+
+	if err := write(tx); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
 // SetImportFault records fault, the error of the newest look for the
-// project's new issues, as first met at at, or clears it when fault is "". It
-// writes no other column, so an edit of the project at the same time loses
-// nothing to it. An unknown id is ErrNotFound.
-func (s *Store) SetImportFault(ctx context.Context, id int64, fault string, at time.Time) error {
+// project's new issues, as first met at at, or clears it when fault is "",
+// while the project has the window w the look read. It writes no other
+// column, so an edit of the project at the same time loses nothing to it.
+// Another window is ErrWindowMoved, and nothing is written.
+func (s *Store) SetImportFault(ctx context.Context, id int64, fault string, at time.Time, w ImportWindow) error {
 	var atArg any
 	if fault != "" {
 		atArg = at.UnixMilli()
 	}
 
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET import_fault = ?, import_fault_at = ? WHERE id = ?`, fault, atArg, id)
+	err := s.whileWindowHolds(ctx, id, w, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE projects SET import_fault = ?, import_fault_at = ? WHERE id = ?`, fault, atArg, id)
+
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("set import fault: %w", err)
+	}
+
+	return nil
+}
+
+// SetImportCursor records at, the newest update the looks for the project's
+// new issues have read up to, while the project has the window w, as
+// SetImportFault writes the fault.
+func (s *Store) SetImportCursor(ctx context.Context, id int64, at time.Time, w ImportWindow) error {
+	err := s.whileWindowHolds(ctx, id, w, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE projects SET import_cursor = ? WHERE id = ?`, at.UnixMilli(), id)
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("set import cursor: %w", err)
+	}
+
+	return nil
+}
+
+// ResetImportLook forgets the looks of a window the project no longer has:
+// their fault and how far they read. An unknown id is ErrNotFound.
+func (s *Store) ResetImportLook(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET import_fault = '', import_fault_at = NULL, import_cursor = NULL WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("reset import look: %w", err)
 	}
 
 	return rowsAffectedOrNotFound(res)

@@ -109,7 +109,7 @@ type fakeRunner struct {
 	readies    []step[struct{}]
 	replies    []step[struct{}]
 	describes  []step[struct{}]
-	issues     []step[[]engine.Issue]
+	issues     []step[engine.IssueList]
 	screens    []step[engine.ScreenResult]
 	forge      *fakeForge // when set, answers a look once observes is empty
 	releaseErr error
@@ -2643,15 +2643,15 @@ func TestHomeIsRemovedWhenTheTaskIsOver(t *testing.T) {
 	})
 }
 
-func (r *fakeRunner) NewIssues(ctx context.Context, q engine.IssueQuery) ([]engine.Issue, error) {
+func (r *fakeRunner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.IssueList, error) {
 	if err := r.begin(ctx, call{method: "issues", query: q}); err != nil {
-		return nil, err
+		return engine.IssueList{}, err
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return pop(&r.issues, nil)
+	return pop(&r.issues, engine.IssueList{})
 }
 
 // Screen passes the issue once its queue is empty.

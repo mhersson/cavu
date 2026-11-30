@@ -125,7 +125,7 @@ A list is `[]` and a map `{}` when empty, never null. These fields are set by a 
 | `ignored_checks` | The checks the project ignores, each by its name as GitHub shows it. |
 | `review_bots` | The project's review bots, each by its login as GitHub shows it: a GitHub App's bot is written `name[bot]`, and a name without `[bot]` is a user's account. |
 | `forge_credential` | The named GitHub credential the project's runs and calls use; `""` for the default (`forge_token`, or `forge_app_id` with `forge_app_key`). A name no credential has is refused. |
-| `import_issues` | `true` to take in the issues filed on the repository from now on, each as a draft held for its screen ([Issues](tasks.md#issues)); `false`, the default, to stop. Turned on while off, it starts a new window: only issues GitHub created after that moment come in. Turned on while on, it keeps its window. |
+| `import_issues` | `true` to take in the issues filed on the repository from now on, each as a draft held for its screen ([Issues](tasks.md#issues)); `false`, the default, to stop. A look whose answer comes after import was turned off or on again, or after `repo_url` changed, takes in nothing. Turned on while off, it starts a new window: only issues GitHub created after that moment come in. Turned on while on, it keeps its window. |
 | `issue_images` | `true` to fetch, screen and attach the images an imported issue shows; `false`, the default, to leave them out. |
 | `secrets` | Variable to value, for the setup command. Each value is sealed as the secret `project.<name>.<VAR>` and the variable added to `secret_vars`; an empty value removes both. It is never given back. |
 
@@ -137,7 +137,7 @@ The others are the server's:
 | `secret_vars` | The variables whose values are sealed. |
 | `switches` | Every switch and its state, the defaults included. |
 | `import_since` | When `import_issues` was last turned on, as a UTC time: issues GitHub created after it are imported. Null while import is off. |
-| `import_fault`, `import_fault_at` | The error the newest look for the project's new issues met, such as GitHub refusing the credential Issues read, and when the looks first met it, as a UTC time; `""` and null once a look answers, and cleared as import is turned off or on. |
+| `import_fault`, `import_fault_at` | The error the newest look for the project's new issues met, such as GitHub refusing the credential Issues read, and when the looks first met it, as a UTC time; `""` and null once a look answers, and cleared as import is turned off or on or the project is pointed at another repository. |
 | `runnable` | Whether the project's tasks may start: the baseline passed, or verify is waived. |
 | `baseline` | The verify command's result on the base commit at the newest check that ran it, or null. |
 | `check` | The newest check that ended: the tools it found and ignored, the step that failed, the verify command the repository suggests, the error it met (`fault`), the base commit and the output. `requested_at` is the time of a check asked for and not yet answered, or null. `started_at` is the time the server started the check of the project that runs now, or null: a check asked for and not yet started waits for a free slot and for any other project's check to end, since one check runs at a time. |

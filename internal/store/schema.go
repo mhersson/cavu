@@ -271,4 +271,8 @@ CREATE TABLE issue_imports (
 ALTER TABLE projects ADD COLUMN import_fault TEXT NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN import_fault_at INTEGER;
 `},
+	{Version: 14, SQL: `
+-- Only SetImportCursor and ResetImportLook write it, as import_fault.
+ALTER TABLE projects ADD COLUMN import_cursor INTEGER;
+`},
 }

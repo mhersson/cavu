@@ -56,17 +56,20 @@ func EditProject(ctx context.Context, s Store, p store.Project) error {
 		return err
 	}
 
-	// A fault of a look belongs to the window it looked in.
-	if old.ImportFault != "" && !sameWindow(old.Issues.Since, p.Issues.Since) {
-		return s.SetImportFault(ctx, p.ID, "", time.Time{})
+	// A look's fault and how far the looks read belong to the window they looked in.
+	if !sameWindow(store.WindowOf(old), store.WindowOf(p)) {
+		return s.ResetImportLook(ctx, p.ID)
 	}
 
 	return nil
 }
 
-// sameWindow reports whether two import windows are the same: both off, or both on since one time.
-func sameWindow(a, b *time.Time) bool {
-	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+// sameWindow reports whether two import windows are the same: one repository,
+// and import off in both or on in both since one time.
+func sameWindow(a, b store.ImportWindow) bool {
+	since := a.Since == nil && b.Since == nil || a.Since != nil && b.Since != nil && a.Since.Equal(*b.Since)
+
+	return a.RepoURL == b.RepoURL && since
 }
 
 // withoutEmptyCaps copies caps without the empty ones: a stored empty cap

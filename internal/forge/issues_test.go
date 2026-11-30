@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -14,21 +15,61 @@ import (
 
 var issueSince = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-// issueItem is an issue as the list answers it; pr makes it a pull request.
-func issueItem(id int64, number int, created time.Time, pr bool) map[string]any {
+// listed is a repository's issues and pull requests as GitHub lists them by
+// update, oldest first: it keeps those updated at or after the query's since,
+// pages them a hundred at a time, and links the next page.
+type listed struct {
+	t     *testing.T
+	items []map[string]any // by update, oldest first
+	reads atomic.Int32
+}
+
+func (l *listed) add(id int64, created, updated time.Time, state string, pr bool) {
 	it := map[string]any{
-		"id": id, "number": number, "html_url": "https://github.com/o/n/issues/" + strconv.Itoa(number),
-		"title": "Issue", "body": "Body", "created_at": created.Format(time.RFC3339),
+		"id": id, "number": int(id), "html_url": "https://github.com/o/n/issues/" + strconv.FormatInt(id, 10), "state": state,
+		"title": "Issue", "body": "Body", "created_at": created.Format(time.RFC3339), "updated_at": updated.Format(time.RFC3339),
 	}
 	if pr {
 		it["pull_request"] = map[string]any{"url": "https://api.github.com/repos/o/n/pulls/1"}
 	}
 
-	return it
+	l.items = append(l.items, it)
 }
 
-func TestNewIssuesKeepsOnlyIssuesCreatedAfterSince(t *testing.T) {
-	var repoReads, listReads atomic.Int32
+func (l *listed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.reads.Add(1)
+
+	q := r.URL.Query()
+	assert.Equal(l.t, "all", q.Get("state"), "closed issues count as open ones do")
+	assert.Equal(l.t, "updated", q.Get("sort"))
+	assert.Equal(l.t, "asc", q.Get("direction"))
+
+	since, err := time.Parse(time.RFC3339, q.Get("since"))
+	require.NoError(l.t, err)
+
+	var kept []map[string]any
+
+	for _, it := range l.items {
+		if at, _ := time.Parse(time.RFC3339, it["updated_at"].(string)); !at.Before(since) { //nolint:forcetypeassert // set by add
+			kept = append(kept, it)
+		}
+	}
+
+	page, _ := strconv.Atoi(cmp.Or(q.Get("page"), "1"))
+	from, to := min((page-1)*100, len(kept)), min(page*100, len(kept))
+
+	if to < len(kept) {
+		q.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", `<https://api.github.com/repos/o/n/issues?`+q.Encode()+`>; rel="next"`)
+	}
+
+	_ = json.NewEncoder(w).Encode(kept[from:to])
+}
+
+func newIssueClient(t *testing.T, l *listed) (*Client, *atomic.Int32) {
+	t.Helper()
+
+	var repoReads atomic.Int32
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/o/n", func(w http.ResponseWriter, _ *http.Request) {
@@ -36,51 +77,72 @@ func TestNewIssuesKeepsOnlyIssuesCreatedAfterSince(t *testing.T) {
 
 		_, _ = w.Write([]byte(`{"id": 4242}`))
 	})
-	mux.HandleFunc("GET /repos/o/n/issues", func(w http.ResponseWriter, r *http.Request) {
-		listReads.Add(1)
+	mux.Handle("GET /repos/o/n/issues", l)
 
-		q := r.URL.Query()
-		assert.Equal(t, "open", q.Get("state"))
-		assert.Equal(t, "created", q.Get("sort"))
-		assert.Equal(t, "desc", q.Get("direction"))
-		assert.Equal(t, issueSince.Format(time.RFC3339), q.Get("since"))
+	return newTestClient(t, nil, "api.github.com", mux, nil), &repoReads
+}
 
-		if q.Get("page") == "" {
-			q.Set("page", "2")
-			w.Header().Set("Link", `<https://api.github.com/repos/o/n/issues?`+q.Encode()+`>; rel="next"`)
-			_ = json.NewEncoder(w).Encode([]any{
-				issueItem(3, 3, issueSince.Add(3*time.Hour), false),
-				issueItem(2, 2, issueSince.Add(2*time.Hour), true), // a pull request
-			})
+func ids(issues []Issue) []int64 {
+	out := make([]int64, len(issues))
+	for i, is := range issues {
+		out[i] = is.ID
+	}
 
-			return
-		}
+	return out
+}
 
-		_ = json.NewEncoder(w).Encode([]any{
-			issueItem(1, 1, issueSince.Add(time.Hour), false),
-			// An older issue a recent edit or reopen lists: it ends the listing.
-			issueItem(9, 9, issueSince.Add(-time.Hour), false),
-			issueItem(8, 8, issueSince, false),
-		})
-	})
+func TestNewIssuesKeepsOnlyIssuesCreatedAfterTheCutoff(t *testing.T) {
+	l := &listed{t: t}
+	at := func(min int) time.Time { return issueSince.Add(time.Duration(min) * time.Minute) }
 
-	c := newTestClient(t, nil, "api.github.com", mux, nil)
+	l.add(9, at(-60), at(-30), "open", false) // older and not updated since: not listed
+	l.add(1, at(-60), at(1), "open", false)   // older, edited or reopened since
+	l.add(2, at(2), at(2), "open", false)
+	l.add(3, at(3), at(3), "open", true) // a pull request
+	l.add(4, at(4), at(5), "closed", false)
+	l.add(5, issueSince, at(6), "open", false) // created at the cutoff itself
 
-	issues, err := c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince)
+	c, repoReads := newIssueClient(t, l)
+
+	list, err := c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince, issueSince)
 	require.NoError(t, err)
 
-	require.Len(t, issues, 2)
-	assert.Equal(t, int64(1), issues[0].ID, "oldest first")
-	assert.Equal(t, int64(3), issues[1].ID)
-	assert.Equal(t, "github.com/4242", issues[0].Repo)
-	assert.Equal(t, 1, issues[0].Number)
-	assert.Equal(t, "Issue", issues[0].Title)
-	assert.Equal(t, "Body", issues[0].Body)
-	assert.True(t, issues[0].CreatedAt.Equal(issueSince.Add(time.Hour)))
+	assert.Equal(t, []int64{2, 4}, ids(list.Issues), "new issues, the one closed before the look too, least recently updated first")
+	assert.Equal(t, "github.com/4242", list.Issues[0].Repo)
+	assert.Equal(t, 2, list.Issues[0].Number)
+	assert.True(t, list.Issues[0].CreatedAt.Equal(at(2)))
+	assert.True(t, list.Next.Equal(at(6)), "the next look goes on from the newest update read")
+	assert.False(t, list.More)
 
-	_, err = c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince)
+	_, err = c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince, list.Next)
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), repoReads.Load(), "the repository's identity is read once")
+}
+
+func TestNewIssuesFinishesABacklogOverLooks(t *testing.T) {
+	l := &listed{t: t}
+
+	// A thousand entries updated since the cutoff, older issues and pull
+	// requests alike, then on the eleventh page an issue filed after it.
+	for i := range int64(1000) {
+		updated := issueSince.Add(time.Duration(i+1) * time.Second)
+		l.add(i+100, issueSince.Add(-time.Hour), updated, "open", i%3 == 0)
+	}
+
+	l.add(7, issueSince.Add(time.Hour), issueSince.Add(2*time.Hour), "open", false)
+
+	c, _ := newIssueClient(t, l)
+
+	first, err := c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince, issueSince)
+	require.NoError(t, err)
+	assert.Empty(t, first.Issues)
+	assert.True(t, first.More, "the look stopped at its bound")
+	assert.Equal(t, int32(10), l.reads.Load(), "ten pages at most")
+
+	second, err := c.NewIssues(t.Context(), testRepo, Access{Token: testToken}, issueSince, first.Next)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{7}, ids(second.Issues), "the next look reaches the issue on page eleven")
+	assert.False(t, second.More)
 }
 
 func TestIssueImagesAreTheIssuesAttachments(t *testing.T) {

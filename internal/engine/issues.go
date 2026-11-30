@@ -199,16 +199,33 @@ func (l *Loop) ImportIssues(ctx context.Context, projectID int64) (int, error) {
 	}
 
 	n, err := l.importNew(ctx, pass, p)
-	if ctx.Err() != nil {
+
+	switch {
+	case ctx.Err() != nil:
 		return n, err // a look the server's stop cut short says nothing of the project
+	case errors.Is(err, store.ErrWindowMoved):
+		return n, nil // the project changed under the look, which says nothing of the new window
 	}
 
-	return n, errors.Join(err, l.noteImportFault(ctx, pass, p, err))
+	moved, noted := l.noteImportFault(ctx, pass, p, err)
+	if moved {
+		return n, nil // the error belongs to a window the project no longer has
+	}
+
+	return n, errors.Join(err, noted)
 }
 
-// importNew is ImportIssues' look at the project's repository.
+// importNew is ImportIssues' look at the project's repository: from where
+// the window's last look stopped, a second early, since a look that stopped
+// at its bound may have left some of that second's updates unread. Every
+// write holds only while the project has the window the look read.
 func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int, error) {
-	since := *p.Issues.Since
+	since, w := *p.Issues.Since, store.WindowOf(p)
+
+	from := since
+	if c := p.ImportCursor; c != nil && c.Add(-time.Second).After(since) {
+		from = c.Add(-time.Second)
+	}
 
 	values, err := l.Store.Settings(ctx)
 	if err != nil {
@@ -220,20 +237,20 @@ func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int,
 		return 0, fmt.Errorf("project %d: %w", p.ID, err)
 	}
 
-	issues, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: access, Since: since})
+	list, err := l.Runner.NewIssues(ctx, IssueQuery{RepoURL: p.RepoURL, Access: access, Since: since, From: from})
 	if err != nil {
 		return 0, fmt.Errorf("project %d: issues: %w", p.ID, err)
 	}
 
 	n := 0
 
-	for _, is := range issues {
+	for _, is := range list.Issues {
 		// The forge's creation time decides, whatever the list held.
 		if !is.CreatedAt.After(since) {
 			continue
 		}
 
-		created, err := l.importIssue(ctx, pass, p, is)
+		created, err := l.importIssue(ctx, pass, p, is, w)
 		if err != nil {
 			return n, fmt.Errorf("project %d: issue %d: %w", p.ID, is.Number, err)
 		}
@@ -243,32 +260,58 @@ func (l *Loop) importNew(ctx context.Context, pass *pass, p store.Project) (int,
 		}
 	}
 
+	next := list.Next
+	if list.More && !next.After(from) {
+		// A bound's worth of updates in one second would hold every look there.
+		next = from.Add(2 * time.Second)
+	}
+
+	if !next.IsZero() && (p.ImportCursor == nil || next.After(*p.ImportCursor)) {
+		if err := l.Store.SetImportCursor(ctx, p.ID, next, w); err != nil {
+			return n, fmt.Errorf("project %d: %w", p.ID, err)
+		}
+	}
+
 	return n, nil
 }
 
 // noteImportFault records on the project how its newest look for new issues
 // ended, as the project read before the look holds it: the error it met, from
-// when it was first met, or none once a look answers. It writes only a change.
-func (l *Loop) noteImportFault(ctx context.Context, pass *pass, p store.Project, cause error) error {
+// when it was first met, or none once a look answers. It writes only a change,
+// and only while the project has the window the look read; moved reports that
+// it has another.
+func (l *Loop) noteImportFault(ctx context.Context, pass *pass, p store.Project, cause error) (moved bool, err error) {
 	var fault string
 	if cause != nil {
 		fault = pass.mask(cause.Error())
 	}
 
-	if fault == p.ImportFault {
-		return nil
+	if fault == p.ImportFault && cause == nil {
+		return false, nil
 	}
 
-	if err := l.Store.SetImportFault(ctx, p.ID, fault, l.Now()); err != nil {
-		return fmt.Errorf("project %d: %w", p.ID, err)
+	// Written again when unchanged too, to learn whether the window still holds; the first time stays.
+	at := l.Now()
+	if fault == p.ImportFault && p.ImportFaultAt != nil {
+		at = *p.ImportFaultAt
 	}
 
-	return nil
+	err = l.Store.SetImportFault(ctx, p.ID, fault, at, store.WindowOf(p))
+
+	switch {
+	case errors.Is(err, store.ErrWindowMoved):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("project %d: %w", p.ID, err)
+	}
+
+	return false, nil
 }
 
 // importIssue stores the issue as a new draft of the project unless an import
-// of it exists, and reports whether it stored one.
-func (l *Loop) importIssue(ctx context.Context, pass *pass, p store.Project, is Issue) (bool, error) {
+// of it exists, while the project has the window w, and reports whether it
+// stored one.
+func (l *Loop) importIssue(ctx context.Context, pass *pass, p store.Project, is Issue, w store.ImportWindow) (bool, error) {
 	if is.Repo == "" || is.ID <= 0 || is.Number <= 0 || !strings.HasPrefix(is.URL, "https://") {
 		return false, errors.New("the forge gave no repository, id, number or https address for it")
 	}
@@ -282,7 +325,7 @@ func (l *Loop) importIssue(ctx context.Context, pass *pass, p store.Project, is 
 	t := store.Task{ProjectID: p.ID, Title: IssueTitle(is), Body: IssueBody(is), Requester: ImportRequester, CreatedAt: now}
 	im := store.Import{ProjectID: p.ID, Repo: is.Repo, IssueID: is.ID, Number: is.Number, URL: is.URL, CreatedAt: is.CreatedAt}
 
-	_, created, err := l.Store.ImportIssue(ctx, im, t, store.Event{At: now, Type: IssueImported, Actor: actorEngine, Payload: payload})
+	_, created, err := l.Store.ImportIssue(ctx, im, t, store.Event{At: now, Type: IssueImported, Actor: actorEngine, Payload: payload}, w)
 
 	return created, err
 }

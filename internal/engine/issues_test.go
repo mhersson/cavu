@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"image"
@@ -52,7 +53,7 @@ func (h *harness) deliver(issues ...engine.Issue) int {
 	h.t.Helper()
 
 	h.runner.mu.Lock()
-	h.runner.issues = append(h.runner.issues, step[[]engine.Issue]{res: issues})
+	h.runner.issues = append(h.runner.issues, step[engine.IssueList]{res: engine.IssueList{Issues: issues}})
 	h.runner.mu.Unlock()
 
 	n, err := h.loop.ImportIssues(h.t.Context(), h.task.ProjectID)
@@ -180,7 +181,7 @@ func TestImportIsOncePerIssue(t *testing.T) {
 
 	h.runner.mu.Lock()
 	for range 6 {
-		h.runner.issues = append(h.runner.issues, step[[]engine.Issue]{res: []engine.Issue{is}})
+		h.runner.issues = append(h.runner.issues, step[engine.IssueList]{res: engine.IssueList{Issues: []engine.Issue{is}}})
 	}
 	h.runner.mu.Unlock()
 
@@ -466,7 +467,7 @@ func TestSchedulerImportsAndScreensAndStartsNothing(t *testing.T) {
 	h.importOn(false)
 	h.clock.Advance(time.Minute)
 
-	h.runner.issues = []step[[]engine.Issue]{{res: []engine.Issue{issueAt(7, 7, h.clock.Now())}}}
+	h.runner.issues = []step[engine.IssueList]{{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, h.clock.Now())}}}}
 	h.runner.screens = []step[engine.ScreenResult]{{res: flagged("A raw IP address.")}}
 
 	r := h.schedule(func(s *engine.Scheduler) { s.Issues = true })
@@ -523,7 +524,7 @@ func TestAFailedLookIsRecordedOnTheProject(t *testing.T) {
 
 	look := func(err error) {
 		h.runner.mu.Lock()
-		h.runner.issues = append(h.runner.issues, step[[]engine.Issue]{err: err})
+		h.runner.issues = append(h.runner.issues, step[engine.IssueList]{err: err})
 		h.runner.mu.Unlock()
 
 		_, got := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
@@ -761,4 +762,130 @@ func TestAScreenWaitsForTheDaysCapAndSaysSo(t *testing.T) {
 	assert.NotEmpty(t, v.Waiting)
 	require.NotNil(t, v.WaitingUntil, "it waits until local midnight")
 	assert.Equal(t, 0, v.Issue.Failures, "a wait is no failed screen")
+}
+
+// lookHeld starts a look for the project's new issues that waits, once the
+// forge was asked, until the returned release is called, and gives what it
+// ended with on the channel.
+func (h *harness) lookHeld(list engine.IssueList, err error) (release func(), done <-chan error) {
+	h.t.Helper()
+
+	asked, free := make(chan struct{}), make(chan struct{})
+
+	h.runner.mu.Lock()
+	h.runner.issues = append(h.runner.issues, step[engine.IssueList]{res: list, err: err})
+	h.runner.gate = func(_ context.Context, c call) error {
+		if c.method == "issues" {
+			close(asked)
+			<-free
+		}
+
+		return nil
+	}
+	h.runner.mu.Unlock()
+
+	ended := make(chan error, 1)
+
+	go func() {
+		_, err := h.loop.ImportIssues(context.Background(), h.task.ProjectID)
+		ended <- err
+	}()
+
+	<-asked
+
+	return func() { close(free) }, ended
+}
+
+func TestALookInFlightWritesNothingOnceTheWindowMoves(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+
+	filed := issueAt(7, 7, h.clock.Now())
+	project := func() store.Project {
+		p, err := h.store.Project(t.Context(), h.task.ProjectID)
+		require.NoError(t, err)
+
+		return p
+	}
+
+	t.Run("import turned off while a look is out", func(t *testing.T) {
+		release, done := h.lookHeld(engine.IssueList{Issues: []engine.Issue{filed}, Next: h.clock.Now()}, nil)
+
+		p := project()
+		engine.SetIssueImport(&p, false, h.clock.Now())
+		require.NoError(t, engine.EditProject(t.Context(), h.store, p))
+
+		release()
+		require.NoError(t, <-done)
+
+		ims, err := h.store.Imports(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, ims, "the answer that came after the owner turned import off creates nothing")
+		assert.Nil(t, project().ImportCursor)
+	})
+
+	t.Run("import turned off and on again while a look is out", func(t *testing.T) {
+		h.importOn(false)
+
+		refused := errors.New("forge: 403 Resource not accessible by integration")
+		release, done := h.lookHeld(engine.IssueList{}, refused)
+
+		h.clock.Advance(time.Hour)
+
+		p := project()
+		engine.SetIssueImport(&p, false, h.clock.Now())
+		require.NoError(t, engine.EditProject(t.Context(), h.store, p))
+		h.importOn(false)
+
+		release()
+		require.NoError(t, <-done)
+		assert.Empty(t, project().ImportFault, "the old window's failed look says nothing of the new one")
+
+		// A look in the new window: the issue filed in the old one stays out.
+		h.runner.mu.Lock()
+		h.runner.gate = nil
+		h.runner.mu.Unlock()
+
+		assert.Zero(t, h.deliver(filed))
+
+		ims, err := h.store.Imports(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, ims)
+	})
+}
+
+func TestTheLooksFinishABacklogFromWhereTheLastStopped(t *testing.T) {
+	h := newHarness(t)
+	p := h.importOn(false)
+	since := *p.Issues.Since
+
+	read := since.Add(10 * time.Minute)
+
+	h.runner.mu.Lock()
+	h.runner.issues = []step[engine.IssueList]{
+		{res: engine.IssueList{Next: read, More: true}}, // a look that stopped at its bound
+		{res: engine.IssueList{Issues: []engine.Issue{issueAt(7, 7, since.Add(time.Minute))}, Next: read.Add(time.Minute)}},
+	}
+	h.runner.mu.Unlock()
+
+	n, err := h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+
+	n, err = h.loop.ImportIssues(t.Context(), h.task.ProjectID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the next look takes in what the first did not reach")
+
+	looks := h.runner.callsOf("issues")
+	require.Len(t, looks, 2)
+	assert.True(t, looks[0].query.From.Equal(since), "the first look starts at the window")
+	assert.True(t, looks[0].query.Since.Equal(since))
+	assert.True(t, looks[1].query.From.Equal(read.Add(-time.Second)), "the next goes on where the last stopped, a second early")
+	assert.True(t, looks[1].query.Since.Equal(since), "the cutoff stays the window's")
+
+	stored, err := h.store.Project(t.Context(), h.task.ProjectID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.ImportCursor)
+	assert.True(t, read.Add(time.Minute).Equal(*stored.ImportCursor), "a restart goes on from there too")
 }

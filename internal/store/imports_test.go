@@ -29,7 +29,7 @@ func TestImportIssueStoresTaskEventAndImport(t *testing.T) {
 
 	im, task, first := importOf(p.ID, 900)
 
-	got, created, err := s.ImportIssue(ctx, im, task, first)
+	got, created, err := s.ImportIssue(ctx, im, task, first, ImportWindow{})
 	require.NoError(t, err)
 	require.True(t, created)
 	require.NotZero(t, got.ID)
@@ -85,7 +85,7 @@ func TestImportIssueIsOncePerRepositoryAndIssue(t *testing.T) {
 				in.ProjectID, tk.ProjectID = other.ID, other.ID
 			}
 
-			got, made, err := s.ImportIssue(ctx, in, tk, first)
+			got, made, err := s.ImportIssue(ctx, in, tk, first, ImportWindow{})
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -113,18 +113,18 @@ func TestImportIssueIsOncePerRepositoryAndIssue(t *testing.T) {
 	assert.Len(t, tasks, 1, "no task beside the import's")
 
 	// A later delivery, as after a restart, finds it too; another issue is another import.
-	again, made, err := s.ImportIssue(ctx, im, task, first)
+	again, made, err := s.ImportIssue(ctx, im, task, first, ImportWindow{})
 	require.NoError(t, err)
 	assert.False(t, made)
 	assert.True(t, taskIDs[again.TaskID])
 
-	_, made, err = s.ImportIssue(ctx, importIssueID(im, 901), task, first)
+	_, made, err = s.ImportIssue(ctx, importIssueID(im, 901), task, first, ImportWindow{})
 	require.NoError(t, err)
 	assert.True(t, made)
 
 	moved := im
 	moved.Repo = "github.com/43"
-	_, made, err = s.ImportIssue(ctx, moved, task, first)
+	_, made, err = s.ImportIssue(ctx, moved, task, first, ImportWindow{})
 	require.NoError(t, err)
 	assert.True(t, made, "the same id on another repository is another issue")
 }
@@ -147,7 +147,7 @@ func TestImportIssueOfARemovedProjectIsNotFound(t *testing.T) {
 
 	im, task, first := importOf(p.ID, 900)
 
-	_, _, err = s.ImportIssue(ctx, im, task, first)
+	_, _, err = s.ImportIssue(ctx, im, task, first, ImportWindow{})
 	require.ErrorIs(t, err, ErrNotFound)
 
 	all, err := s.Imports(ctx)
@@ -191,7 +191,7 @@ func TestImportFaultIsWrittenAloneAndKeptByAProjectWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	at := time.UnixMilli(1_800_000_000_000)
-	require.NoError(t, s.SetImportFault(ctx, p.ID, "forge: 403 Resource not accessible by integration", at))
+	require.NoError(t, s.SetImportFault(ctx, p.ID, "forge: 403 Resource not accessible by integration", at, WindowOf(p)))
 
 	// A write of the whole project read before the fault keeps the fault.
 	p.SetupCommand = "make deps"
@@ -204,12 +204,74 @@ func TestImportFaultIsWrittenAloneAndKeptByAProjectWrite(t *testing.T) {
 	require.NotNil(t, got.ImportFaultAt)
 	assert.True(t, at.Equal(*got.ImportFaultAt))
 
-	require.NoError(t, s.SetImportFault(ctx, p.ID, "", at))
+	require.NoError(t, s.SetImportFault(ctx, p.ID, "", at, WindowOf(p)))
 
 	got, err = s.Project(ctx, p.ID)
 	require.NoError(t, err)
 	assert.Empty(t, got.ImportFault)
 	assert.Nil(t, got.ImportFaultAt)
 
-	require.ErrorIs(t, s.SetImportFault(ctx, p.ID+1, "x", at), ErrNotFound)
+	require.ErrorIs(t, s.SetImportFault(ctx, p.ID+1, "x", at, WindowOf(p)), ErrNotFound)
+}
+
+func TestALooksWritesHoldOnlyForTheWindowItRead(t *testing.T) {
+	t.Parallel()
+
+	s := openTest(t)
+	ctx := t.Context()
+
+	since := time.UnixMilli(1_800_000_000_000)
+
+	p, err := s.CreateProject(ctx, Project{Name: "p", RepoURL: "https://github.com/o/r.git", Issues: IssuePolicy{Since: &since}})
+	require.NoError(t, err)
+
+	read := WindowOf(p)
+	at := since.Add(time.Hour)
+
+	require.NoError(t, s.SetImportCursor(ctx, p.ID, at, read))
+
+	got, err := s.Project(ctx, p.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.ImportCursor)
+	assert.True(t, at.Equal(*got.ImportCursor))
+
+	// The project moves to another repository, then import is turned off and on.
+	moves := []func(p *Project){
+		func(p *Project) { p.RepoURL = "https://github.com/o/other.git" },
+		func(p *Project) { p.Issues.Since = nil },
+		func(p *Project) { p.Issues.Since = new(since.Add(time.Minute)) },
+	}
+
+	for _, move := range moves {
+		now := got
+		move(&now)
+		require.NoError(t, s.UpdateProject(ctx, now))
+
+		im, task, first := importOf(p.ID, 900)
+
+		_, _, err = s.ImportIssue(ctx, im, task, first, read)
+		require.ErrorIs(t, err, ErrWindowMoved)
+		require.ErrorIs(t, s.SetImportFault(ctx, p.ID, "forge: 403", at, read), ErrWindowMoved)
+		require.ErrorIs(t, s.SetImportCursor(ctx, p.ID, at.Add(time.Hour), read), ErrWindowMoved)
+	}
+
+	all, err := s.Imports(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, all, "a look of the old window imports nothing")
+
+	tasks, err := s.Tasks(ctx, false)
+	require.NoError(t, err)
+	assert.Empty(t, tasks)
+
+	got, err = s.Project(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.ImportFault)
+	assert.True(t, at.Equal(*got.ImportCursor))
+
+	require.NoError(t, s.ResetImportLook(ctx, p.ID))
+
+	got, err = s.Project(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.ImportCursor)
+	assert.Nil(t, got.ImportFaultAt)
 }

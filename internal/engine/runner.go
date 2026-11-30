@@ -181,10 +181,11 @@ type Runner interface {
 	// 0 and never reusing a baseline, then releases it with its volumes. It
 	// also returns the verify command the repository suggests, or "".
 	CheckEnvironment(ctx context.Context, c RunConfig) (res PrepareResult, verifySuggestion string, err error)
-	// NewIssues lists the open issues of q's repository created after q.Since,
-	// oldest first, without the pull requests the forge lists with them. It
+	// NewIssues reads q's repository's issues, open or closed, and pull
+	// requests updated at or after q.From, the least recently updated first and
+	// at most a bound of them, and gives the issues created after q.Since. It
 	// starts no container, and returns a *RateLimited while the forge limits it.
-	NewIssues(ctx context.Context, q IssueQuery) ([]Issue, error)
+	NewIssues(ctx context.Context, q IssueQuery) (IssueList, error)
 	// Screen judges one imported issue in a sandbox of its own, under run, task
 	// and project id 0, which it removes before it returns: a session that has
 	// no tool reads the issue, and with c.Images its images, which a container
@@ -302,11 +303,20 @@ type ChangedFile struct {
 	Size  int64 // of the file as the change leaves it, 0 for a deleted one
 }
 
-// IssueQuery asks for the new issues of a project's repository.
+// IssueQuery asks for the new issues of a project's repository: those
+// created after Since among its issues and pull requests updated at or after From.
 type IssueQuery struct {
-	RepoURL string
-	Access  ForgeAccess
-	Since   time.Time // the issues created after it
+	RepoURL     string
+	Access      ForgeAccess
+	Since, From time.Time
+}
+
+// IssueList is one look's part of a repository's new issues. Its fields are
+// forge.IssueList's, in the same order, but its issues the engine's.
+type IssueList struct {
+	Issues []Issue
+	Next   time.Time // the newest update the look read, where the next goes on; zero when it read none
+	More   bool      // updates beyond the look's bound remain
 }
 
 // Issue is an open issue of a project's repository. Its fields are

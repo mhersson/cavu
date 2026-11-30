@@ -400,26 +400,27 @@ func parseVerdict(text string) (verdict, trigger string, ok bool) {
 	return "", "", false
 }
 
-// NewIssues lists the open issues of q's repository created after q.Since.
-func (r *Runner) NewIssues(ctx context.Context, q engine.IssueQuery) ([]engine.Issue, error) {
+// NewIssues reads the issues of q's repository updated at or after q.From
+// and gives those created after q.Since, with where the next look goes on.
+func (r *Runner) NewIssues(ctx context.Context, q engine.IssueQuery) (engine.IssueList, error) {
 	var rc engine.RunConfig
 
 	rc.Repo.URL, rc.Repo.Access = q.RepoURL, q.Access
 
-	var issues []forge.Issue
+	var list forge.IssueList
 
 	err := forgeCall(rc, func(repo forge.Repo, a forge.Access) (err error) {
-		issues, err = r.forge.NewIssues(ctx, repo, a, q.Since)
+		list, err = r.forge.NewIssues(ctx, repo, a, q.Since, q.From)
 
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return engine.IssueList{}, err
 	}
 
-	out := make([]engine.Issue, len(issues))
-	for i, is := range issues {
-		out[i] = engine.Issue(is)
+	out := engine.IssueList{Issues: make([]engine.Issue, len(list.Issues)), Next: list.Next, More: list.More}
+	for i, is := range list.Issues {
+		out.Issues[i] = engine.Issue(is)
 	}
 
 	return out, nil

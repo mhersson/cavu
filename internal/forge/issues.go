@@ -14,13 +14,14 @@ import (
 )
 
 const (
-	// maxIssuePages bounds one listing of new issues at 1000.
+	// maxIssuePages bounds one look for new issues at 1000 of the repository's
+	// issues and pull requests; the next look goes on where it stopped.
 	maxIssuePages = 10
 	// MaxIssueImages is the most images of one issue CAVU fetches.
 	MaxIssueImages = 10
 )
 
-// Issue is an open issue of a repository, as CAVU takes it in.
+// Issue is an issue of a repository, open or closed, as CAVU takes it in.
 type Issue struct {
 	Repo      string // the repository's identity: its host and the forge's id for it
 	ID        int64  // the forge's id for the issue, which an edit or a reopen keeps
@@ -31,6 +32,14 @@ type Issue struct {
 	CreatedAt time.Time
 }
 
+// IssueList is one look's part of a repository's issues: those created after
+// the cutoff among the entries it read, and where the next look goes on.
+type IssueList struct {
+	Issues []Issue
+	Next   time.Time // the newest update of the entries read; zero when it read none
+	More   bool      // entries updated later remain beyond the look's bound
+}
+
 type issueJSON struct {
 	ID          int64           `json:"id"`
 	Number      int             `json:"number"`
@@ -39,57 +48,56 @@ type issueJSON struct {
 	Body        string          `json:"body"`
 	BodyHTML    string          `json:"body_html"`
 	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 	PullRequest *map[string]any `json:"pull_request"`
 }
 
-// NewIssues lists the open issues of r that were created after since, oldest
-// first, at most 1000. The API lists a pull request as an issue too; those are
-// left out. An issue created before since is left out whatever happened to it
-// after, so an edit or a reopen never brings an older issue in.
-func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, since time.Time) ([]Issue, error) {
+// NewIssues reads r's issues and pull requests, open or closed, updated at or
+// after from, the least recently updated first, at most 1000 of them, and
+// gives the issues among them created after cutoff, in that order. An issue
+// created after cutoff has been updated after it too, so a look from cutoff,
+// and each next one from where the last stopped, misses none however many
+// there are. An issue created before cutoff is left out whatever happened to
+// it after, so an edit or a reopen never brings an older issue in, and so is
+// every pull request, which the API lists as an issue.
+func (c *Client) NewIssues(ctx context.Context, r Repo, a Access, cutoff, from time.Time) (IssueList, error) {
 	token, err := c.Token(ctx, r, a, ForIssues)
 	if err != nil {
-		return nil, err
+		return IssueList{}, err
 	}
 
 	repo, err := c.identity(ctx, r, token)
 	if err != nil {
-		return nil, err
+		return IssueList{}, err
 	}
 
-	// The API's since is on the newest update, which an issue created after
-	// since has had too; created newest first, the listing stops at the first older one.
 	q := url.Values{
-		"state": {"open"}, "sort": {"created"}, "direction": {"desc"}, "per_page": {"100"},
-		"since": {since.UTC().Format(time.RFC3339)},
+		"state": {"all"}, "sort": {"updated"}, "direction": {"asc"}, "per_page": {"100"},
+		"since": {from.UTC().Format(time.RFC3339)},
 	}
 	addr := r.restURL() + r.path() + "/issues?" + q.Encode()
 
-	var out []Issue
+	var out IssueList
 
 	for page := 0; page < maxIssuePages && addr != ""; page++ {
 		var items []issueJSON
 
 		if addr, err = c.page(ctx, token, addr, &items); err != nil {
-			return nil, err
+			return IssueList{}, err
 		}
 
 		for _, it := range items {
-			if !it.CreatedAt.After(since) {
-				addr = ""
+			out.Next = it.UpdatedAt
 
-				break
-			}
-
-			if it.PullRequest == nil {
-				out = append(out, Issue{
+			if it.PullRequest == nil && it.CreatedAt.After(cutoff) {
+				out.Issues = append(out.Issues, Issue{
 					Repo: repo, ID: it.ID, Number: it.Number, URL: it.HTMLURL, Title: it.Title, Body: it.Body, CreatedAt: it.CreatedAt,
 				})
 			}
 		}
 	}
 
-	slices.Reverse(out)
+	out.More = addr != ""
 
 	return out, nil
 }

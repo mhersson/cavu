@@ -36,17 +36,23 @@ func scanImport(sc scanner) (Import, error) {
 }
 
 // ImportIssue stores the issue im as the new task t, with first as the task's
-// first event, all in one transaction, and returns im with its ids and true.
+// first event, all in one transaction, and returns im with its ids and true,
+// while the project has the import window w the look that found the issue
+// read; another window is ErrWindowMoved, and nothing is written.
 // When an import of the same repository and issue is stored already it writes
 // nothing and returns that one and false, so a retry, a second delivery at the
 // same time and a delivery after a restart all find the first. A removed or
 // unknown project is ErrNotFound.
-func (s *Store) ImportIssue(ctx context.Context, im Import, t Task, first Event) (Import, bool, error) {
+func (s *Store) ImportIssue(ctx context.Context, im Import, t Task, first Event, w ImportWindow) (Import, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Import{}, false, fmt.Errorf("import issue: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := windowHolds(ctx, tx, im.ProjectID, w); err != nil {
+		return Import{}, false, fmt.Errorf("import issue: %w", err)
+	}
 
 	// The transaction holds the write lock from its start, so a second import
 	// of the issue waits here and then finds this one.

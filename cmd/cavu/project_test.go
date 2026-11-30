@@ -744,7 +744,9 @@ func TestProjectSetIssueImport(t *testing.T) {
 
 		defer a.close()
 
-		require.NoError(t, a.store.SetImportFault(t.Context(), p.ID, "forge: 403 Resource not accessible by integration", time.Now()))
+		stored, err := a.store.Project(t.Context(), p.ID)
+		require.NoError(t, err)
+		require.NoError(t, a.store.SetImportFault(t.Context(), p.ID, "forge: 403 Resource not accessible by integration", time.Now(), store.WindowOf(stored)))
 	}()
 
 	looks := labelled(cavuIn(t, dir, "project", "show", "web"), "looks:")
