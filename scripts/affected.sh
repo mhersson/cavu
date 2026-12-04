@@ -11,8 +11,15 @@ head=${2:?usage: affected.sh base head}
 
 classify() {
 	case $1 in
-	*.go | go.mod | go.sum | .golangci.yaml | cmd/* | internal/* | web/dist/*) go=true ;;
-	web/* | .nvmrc) web=true ;;
+	*.go | go.mod | */go.mod | go.sum | */go.sum | go.work | */go.work | go.work.sum | */go.work.sum | \
+		.golangci.yaml | cmd/* | internal/* | web/dist/*)
+		go=true
+		;;
+	web/src/* | web/public/* | .nvmrc) web=true ;;
+	# web/ is itself a Go package, so only the app's own files there skip Go.
+	web/*/*) go=true web=true ;;
+	web/*.html | web/*.js | web/*.json | web/*.ts) web=true ;;
+	web/*) go=true web=true ;;
 	docs/* | LICENSE) ;;
 	# Any other nested path, under scripts/, .github/ or a new directory.
 	*/*) go=true web=true ;;
@@ -24,6 +31,7 @@ classify() {
 # Prove the table on a path of each kind before a skip is trusted.
 for c in 'docs/a.md false false' 'README.md false false' 'internal/prompts/a.md true false' \
 	'web/handler.go true false' 'web/dist/placeholder.html true false' 'web/src/a.tsx false true' \
+	'web/go.mod true false' 'web/a.s true true' 'web/package.json false true' \
 	'Makefile true true' 'scripts/affected.sh true true' '.github/workflows/ci.yaml true true'; do
 	set -- $c
 	go=false web=false
