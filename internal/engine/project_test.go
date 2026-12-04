@@ -228,7 +228,8 @@ func TestCheckProjectStoresTheBaseline(t *testing.T) {
 		none   bool // the check stores no baseline
 	}{
 		{name: "passed", res: engine.PrepareResult{
-			BaseCommit: "base123", Tools: []string{"go@1.27"}, IgnoredTools: []string{"node lts"}, Baseline: engine.ResultPassed,
+			BaseCommit: "base123", Tools: []string{"go@1.27", "node@lts"}, IgnoredTools: []string{"node lts"},
+			NodeManifests: []string{"apps/my site/package.json"}, Baseline: engine.ResultPassed,
 		}, passed: true},
 		{name: "a failed step", res: engine.PrepareResult{BaseCommit: "base123", FailedStep: "setup", Output: "no rule"}},
 		{name: "a failed baseline", res: engine.PrepareResult{
@@ -257,8 +258,8 @@ func TestCheckProjectStoresTheBaseline(t *testing.T) {
 			assert.Equal(t, "make test", suggestion)
 			assert.NotNil(t, h.project().CheckRequestedAt, "a check a person runs answers no request")
 			assert.Equal(t, store.CheckResult{
-				Tools: tc.res.Tools, IgnoredTools: tc.res.IgnoredTools, BaseCommit: tc.res.BaseCommit, FailedStep: tc.res.FailedStep,
-				Output: tc.res.Output, VerifySuggestion: "make test",
+				Tools: tc.res.Tools, IgnoredTools: tc.res.IgnoredTools, NodeManifests: tc.res.NodeManifests, BaseCommit: tc.res.BaseCommit,
+				FailedStep: tc.res.FailedStep, Output: tc.res.Output, VerifySuggestion: "make test",
 			}, h.project().CheckResult)
 
 			checks := h.runner.callsOf("check")

@@ -152,11 +152,12 @@ type (
 	}
 
 	PreparedPayload struct {
-		BaseCommit   string   `json:"base_commit"`
-		Tools        []string `json:"tools"`
-		IgnoredTools []string `json:"ignored_tools,omitempty"` // repository entries detection declined to install
-		Ecosystems   []string `json:"ecosystems,omitempty"`
-		Baseline     string   `json:"baseline"` // result of the verify on the base commit
+		BaseCommit    string   `json:"base_commit"`
+		Tools         []string `json:"tools"`
+		IgnoredTools  []string `json:"ignored_tools,omitempty"` // repository entries detection declined to install
+		Ecosystems    []string `json:"ecosystems,omitempty"`
+		NodeManifests []string `json:"node_manifests,omitempty"` // the package.json files that selected node
+		Baseline      string   `json:"baseline"`                 // result of the verify on the base commit
 	}
 
 	PrepareFailedPayload struct {

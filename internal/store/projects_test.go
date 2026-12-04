@@ -97,7 +97,7 @@ func TestProjectCheckFields(t *testing.T) {
 	p := fullProject()
 	p.CheckRequestedAt = &at
 	p.CheckResult = CheckResult{
-		Tools: []string{"go"}, IgnoredTools: []string{"zig"}, BaseCommit: "base123",
+		Tools: []string{"go"}, IgnoredTools: []string{"zig"}, NodeManifests: []string{"apps/my site/package.json"}, BaseCommit: "base123",
 		FailedStep: "setup", Output: "no rule", VerifySuggestion: "make check", Fault: "boom",
 	}
 

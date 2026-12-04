@@ -1010,8 +1010,9 @@ func TestLoopRecordsIgnoredTools(t *testing.T) {
 	h := newHarness(t)
 
 	res := engine.PrepareResult{
-		BaseCommit: "base123", Tools: []string{"go@1.25.0"}, Baseline: engine.ResultPassed,
-		IgnoredTools: []string{".tool-versions: ubi:owner/tool 1.0"},
+		BaseCommit: "base123", Tools: []string{"go@1.25.0", "node@lts"}, Baseline: engine.ResultPassed,
+		IgnoredTools:  []string{".tool-versions: ubi:owner/tool 1.0"},
+		NodeManifests: []string{"apps/my site/package.json"},
 	}
 	h.runner.prepares = []step[engine.PrepareResult]{{res: res}}
 
@@ -1022,6 +1023,7 @@ func TestLoopRecordsIgnoredTools(t *testing.T) {
 	require.Len(t, prepared, 1)
 	assert.Equal(t, engine.PreparedPayload{
 		BaseCommit: res.BaseCommit, Tools: res.Tools, Baseline: res.Baseline, IgnoredTools: res.IgnoredTools,
+		NodeManifests: res.NodeManifests,
 	}, payloadOf[engine.PreparedPayload](t, prepared[0]))
 }
 

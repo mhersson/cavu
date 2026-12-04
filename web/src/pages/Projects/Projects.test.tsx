@@ -41,6 +41,7 @@ function project(id: number, name: string, more: Partial<Project> = {}): Project
       started_at: null,
       tools: [],
       ignored_tools: [],
+      node_manifests: [],
       failed_step: '',
       verify_suggestion: '',
       fault: '',

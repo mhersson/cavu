@@ -80,6 +80,14 @@ A task's first build starts from the build cache of the project's newest passed 
 
 A `.golangci.yml`, `.golangci.yaml`, `.golangci.toml` or `.golangci.json` at the repository's root installs golangci-lint, at the newest release of the major version its `version` field names, or of 1 when it has none. A newer release can report what an older one does not, so a repository whose CI pins golangci-lint pins the same version in the project: `cavu project set NAME --tool golangci-lint=VERSION`, or a line under **Versions set here** on the project's page. `--tool` sets the whole list, so repeat it for every version the project already sets.
 
+## Node projects
+
+A `package.json` that git tracks as a file, not a link, installs Node, at the repository's root or in a folder at any depth whatever its name, such as `apps/site/package.json` in a Go repository; the tools the root's files name are installed beside it, and the setup and the agent reach npm's registry. One inside a `node_modules`, `bower_components`, `jspm_packages` or `vendor` directory is a dependency's and installs nothing. Of a `package.json` below the root, detection reads only its path in the base commit, and it runs no package's scripts.
+
+Node's version is the project's (`cavu project set NAME --tool node=VERSION`), else the first that the root's `.tool-versions`, `mise.toml`, `.nvmrc` or `package.json` (`engines.node`) names, else the newest LTS release. A `package.json` below the root sets no version and installs no package manager: a project whose packages use pnpm or yarn and have no `packageManager` in a root `package.json` sets it with `--tool pnpm=VERSION` or `--tool yarn=VERSION`.
+
+A check names the `package.json` files that installed Node, at most five and the shallowest first: on its `node packages:` line in `cavu project check`, and on the project's page.
+
 ## Python projects
 
 A `uv.lock` at the repository's root installs uv. Use `uv sync --frozen` as the setup command and `uv run` in the verify command (`uv run pytest -q`): every run then has its own `.venv`, which uv keeps out of git. uv runs on the Python that mise installs and never downloads its own.

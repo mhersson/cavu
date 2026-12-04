@@ -94,6 +94,7 @@ type fakeSandbox struct {
 	lines    func(sidecar.Line)
 	phase    sandbox.Phase // of the last Up, "" after Down
 	files    map[string]string
+	nested   []string // the paths of the package.json files at any depth that the read lists
 	cloneErr error
 	onClone  func(sidecar.CloneRequest) error                               // runs as the clone starts; an error it makes from the request fails the clone
 	onPush   func(sidecar.PushRequest) (branch, rejected string, err error) // else the push takes the branch asked for
@@ -417,7 +418,7 @@ func (c fakeContainer) Start(_ context.Context, cmd proc.Command) (proc.Process,
 
 	c.f.mu.Lock()
 	c.f.reads = append(c.f.reads, cmd.Argv[4])
-	files, code, hook := maps.Clone(c.f.files), c.f.readCode, c.f.onRead
+	files, nested, code, hook := maps.Clone(c.f.files), slices.Clone(c.f.nested), c.f.readCode, c.f.onRead
 	c.f.mu.Unlock()
 
 	if hook != nil {
@@ -425,7 +426,7 @@ func (c fakeContainer) Start(_ context.Context, cmd proc.Command) (proc.Process,
 	}
 
 	if cmd.Stdout != nil {
-		_, _ = cmd.Stdout.Write(frame(files))
+		_, _ = cmd.Stdout.Write(frame(files, nested...))
 	}
 
 	return fakeProcess{code: code}, nil
@@ -494,12 +495,18 @@ func (c fakeContainer) CopyOut(_ context.Context, p string, w io.Writer) error {
 	return err
 }
 
-// frame encodes files the way the read command prints them.
-func frame(files map[string]string) []byte {
+// frame encodes files and the manifests' paths the way the read command prints them.
+func frame(files map[string]string, manifests ...string) []byte {
 	var b strings.Builder
 
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		b.WriteString(strconv.Itoa(len(files[name])) + " " + name + "\n" + files[name])
+	}
+
+	b.WriteString("-\n")
+
+	for _, m := range manifests {
+		b.WriteString(m + "\x00")
 	}
 
 	return []byte(b.String())

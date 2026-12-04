@@ -29,7 +29,7 @@ func TestProjectsRoundTrip(t *testing.T) {
 		"setup_command": "", "verify_command": "make test", "verify_waived": false,
 		"tool_overrides": {}, "egress_hosts": [], "env": {}, "secret_vars": [], "switches": %s, "caps": {},
 		"no_ci": false, "ignored_checks": [], "review_bots": [], "forge_credential": "", "import_issues": false, "import_since": null, "issue_images": false, "import_fault": "", "import_fault_at": null, "runnable": false, "baseline": null,
-		"check": {"requested_at": null, "started_at": null, "tools": [], "ignored_tools": [], "failed_step": "", "verify_suggestion": "",
+		"check": {"requested_at": null, "started_at": null, "tools": [], "ignored_tools": [], "node_manifests": [], "failed_step": "", "verify_suggestion": "",
 			"fault": "", "commit": "", "output": ""}}`, switches), created)
 
 	status, body := f.call(t, "GET /api/projects", "")
@@ -44,12 +44,14 @@ func TestProjectsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 
 	p.Baseline = &store.Baseline{Commit: "abc123", Passed: true, At: f.clock.Now()}
+	p.CheckResult = store.CheckResult{Tools: []string{"go@1.27.4", "node@lts"}, NodeManifests: []string{"apps/my site/package.json"}, BaseCommit: "abc123"}
 	require.NoError(t, f.store.UpdateProject(t.Context(), p))
 
 	_, body = f.call(t, "GET /api/projects/1", "")
 	before := object(t, body)
 	assert.Equal(t, map[string]any{"commit": "abc123", "passed": true, "at": "2030-01-02T03:04:05Z", "output": ""}, before["baseline"])
 	assert.Equal(t, true, before["runnable"])
+	assert.Equal(t, []any{"apps/my site/package.json"}, before["check"].(map[string]any)["node_manifests"])
 
 	t.Run("a PATCH of one field leaves the others", func(t *testing.T) {
 		status, body := f.call(t, "PATCH /api/projects/1", `{"egress_hosts": ["registry.npmjs.org"]}`)

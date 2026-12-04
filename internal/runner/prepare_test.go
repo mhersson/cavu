@@ -458,6 +458,89 @@ func TestPrepareReportsIgnoredTools(t *testing.T) {
 	assert.Equal(t, []string{"go@1.25.0"}, res.Tools)
 }
 
+// A package.json below the root adds Node to the root's Go module, in a task's
+// setup and in a project's check alike: its tool, setup hosts and environment.
+// The result names it by its path. A dependency's adds nothing, many add Node
+// once, and the project's override sets Node's version.
+func TestPrepareFindsNodePackagesBelowTheRoot(t *testing.T) {
+	goAndNode := []string{"go", "node"}
+
+	tests := []struct {
+		name                         string
+		nested                       []string
+		overrides                    map[string]string
+		tools, ecosystems, manifests []string
+	}{
+		{
+			name: "one package", nested: []string{"apps/my site/package.json"},
+			tools: []string{"go@1.25.0", "node@lts"}, ecosystems: goAndNode, manifests: []string{"apps/my site/package.json"},
+		},
+		{
+			name: "the package's folder renamed", nested: []string{"apps/www/package.json"},
+			tools: []string{"go@1.25.0", "node@lts"}, ecosystems: goAndNode, manifests: []string{"apps/www/package.json"},
+		},
+		{
+			name:   "many packages",
+			nested: []string{"packages/ui/package.json", "apps/site/package.json", "packages/api/client/package.json"},
+			tools:  []string{"go@1.25.0", "node@lts"}, ecosystems: goAndNode,
+			manifests: []string{"apps/site/package.json", "packages/ui/package.json", "packages/api/client/package.json"},
+		},
+		{
+			name: "an override", nested: []string{"apps/my site/package.json"}, overrides: map[string]string{"node": "22.11.0"},
+			tools: []string{"go@1.25.0", "node@22.11.0"}, ecosystems: goAndNode, manifests: []string{"apps/my site/package.json"},
+		},
+		{
+			name: "a dependency's package alone", nested: []string{"node_modules/left-pad/package.json"},
+			tools: []string{"go@1.25.0"}, ecosystems: []string{"go"},
+		},
+		{name: "no package", tools: []string{"go@1.25.0"}, ecosystems: []string{"go"}},
+	}
+
+	for _, tt := range tests {
+		for _, check := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, check %t", tt.name, check), func(t *testing.T) {
+				f := newFake()
+				f.nested = tt.nested
+				c := testConfig()
+				c.Setup.ToolOverrides = tt.overrides
+
+				var (
+					res engine.PrepareResult
+					err error
+				)
+
+				if check {
+					res, _, err = f.runner().CheckEnvironment(t.Context(), c)
+				} else {
+					res, err = f.runner().Prepare(t.Context(), c)
+				}
+
+				require.NoError(t, err)
+				require.Empty(t, res.FailedStep, res.Output)
+				assert.Equal(t, engine.ResultPassed, res.Baseline)
+				assert.Equal(t, tt.tools, res.Tools)
+				assert.Equal(t, tt.ecosystems, res.Ecosystems)
+				assert.Equal(t, tt.manifests, res.NodeManifests)
+
+				var tools []env.Tool
+
+				for _, tool := range tt.tools {
+					name, version, _ := strings.Cut(tool, "@")
+					tools = append(tools, env.Tool{Name: name, Version: version})
+				}
+
+				assert.Equal(t, env.MiseConfig(tools), f.copied[env.MiseConfigFile])
+
+				setup := f.requests(sandbox.PhaseSetup)
+				require.Len(t, setup, 2)
+				assert.Equal(t, sorted(append(env.SetupHosts(tt.ecosystems), "registry.example")), setup[1].AllowHosts)
+				assert.Subset(t, f.run(t, "make setup").cmd.Env, env.SetupEnv(tt.ecosystems))
+				assert.Subset(t, f.run(t, "make test").cmd.Env, env.AgentEnv(tt.ecosystems, home))
+			})
+		}
+	}
+}
+
 func TestPrepareTreeCheckIgnoresRuntimeWarning(t *testing.T) {
 	f := newFake()
 	f.results[treeName] = sandbox.Result{Output: "WARN cgroupv2 manager is set to systemd\n"}

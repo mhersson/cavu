@@ -57,6 +57,7 @@ type IssuePolicy struct {
 // CheckResult is what the newest environment check that ended found.
 type CheckResult struct {
 	Tools, IgnoredTools            []string
+	NodeManifests                  []string // the package.json files that selected node
 	BaseCommit, FailedStep, Output string
 	VerifySuggestion, Fault        string // Fault: a runner error's text
 }

@@ -41,6 +41,7 @@ const BASE: Project = {
     started_at: null,
     tools: ['node', 'go'],
     ignored_tools: [],
+    node_manifests: [],
     failed_step: '',
     verify_suggestion: '',
     fault: '',
@@ -264,6 +265,16 @@ describe('EnvCheck', () => {
   it('tools left out show beside the tools found', () => {
     render(<EnvCheck project={project({}, { ignored_tools: ['ruby'] })} onProject={() => {}} />)
     expect(screen.getByText(/ruby/)).toHaveTextContent('node, go')
+  })
+
+  it('the Node packages a check found show by their paths', () => {
+    const { rerender } = render(
+      <EnvCheck project={project({}, { node_manifests: ['apps/my site/package.json', 'tools/package.json'] })} onProject={() => {}} />,
+    )
+    expect(screen.getByText('apps/my site/package.json').tagName).toBe('CODE')
+    expect(screen.getByText('tools/package.json').tagName).toBe('CODE')
+    rerender(<EnvCheck project={BASE} onProject={() => {}} />)
+    expect(screen.queryByText(/package\.json/)).toBeNull()
   })
 
   it('a refused check shows the server\'s line', async () => {

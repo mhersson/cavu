@@ -53,6 +53,7 @@ type checkJSON struct {
 	StartedAt        *time.Time `json:"started_at"`
 	Tools            []string   `json:"tools"`
 	IgnoredTools     []string   `json:"ignored_tools"`
+	NodeManifests    []string   `json:"node_manifests"`
 	FailedStep       string     `json:"failed_step"`
 	VerifySuggestion string     `json:"verify_suggestion"`
 	Fault            string     `json:"fault"`
@@ -72,7 +73,7 @@ func (s *server) projectView(p store.Project) projectJSON {
 		ForgeCredential: p.ForgeCredential, ImportIssues: p.Issues.Since != nil, IssueImages: p.Issues.Images, ImportFault: p.ImportFault,
 		Runnable: engine.Runnable(p),
 		Check: checkJSON{
-			Tools: append([]string{}, c.Tools...), IgnoredTools: append([]string{}, c.IgnoredTools...),
+			Tools: append([]string{}, c.Tools...), IgnoredTools: append([]string{}, c.IgnoredTools...), NodeManifests: append([]string{}, c.NodeManifests...),
 			FailedStep: c.FailedStep, VerifySuggestion: c.VerifySuggestion, Fault: c.Fault, Commit: c.BaseCommit, Output: c.Output,
 		},
 	}
