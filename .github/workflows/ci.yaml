@@ -16,13 +16,45 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# On a pull request, a job its files cannot affect is skipped, which a required
+# check counts as passed. changes passes and answers true for both when git
+# cannot list the files; the classifier's test or table check failing fails it.
+# A job skips only on an explicit false from a changes job that succeeded, so a
+# push, a run by hand or a failed changes job runs it; !cancelled() keeps a
+# failed or skipped changes job from skipping it as well.
 jobs:
-  go-checks:
+  changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.affected.outputs.go }}
+      web: ${{ steps.affected.outputs.web }}
+    steps:
+      # The full history, so the diff reaches the pull request's merge base.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: test the classifier on real diffs
+        run: sh scripts/affected-test.sh
+
+      # The checkout is the merge commit, whose parents are the base and the
+      # pull request's head.
+      - id: affected
+        run: sh scripts/affected.sh HEAD^1 HEAD^2 >> "$GITHUB_OUTPUT"
+
+  # Runs on every change for the content scan; the Go gates follow changes.
+  go-checks:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      GO_AFFECTED: ${{ needs.changes.result != 'success' || needs.changes.outputs.go != 'false' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
+        if: env.GO_AFFECTED == 'true'
         with:
           go-version-file: go.mod
           cache: true
@@ -30,15 +62,24 @@ jobs:
       # Runs before make: the action puts golangci-lint on PATH, and fmt-check
       # needs the binary.
       - name: golangci-lint
+        if: env.GO_AFFECTED == 'true'
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
 
       - name: make gates
-        run: make build-go build-darwin fmt-check vet test-race tidy-check scan size
+        if: env.GO_AFFECTED == 'true'
+        run: make build-go build-darwin fmt-check vet test-race tidy-check
+
+      # Also after a failed gate, so one run reports both.
+      - name: make scan size
+        if: ${{ !cancelled() }}
+        run: make scan size
 
   # Native macOS catches what a Linux build and a cross-compile cannot.
   macos:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -52,6 +93,8 @@ jobs:
         run: make build-go vet test
 
   govulncheck:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -65,6 +108,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   web:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
