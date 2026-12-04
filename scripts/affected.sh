@@ -1,8 +1,8 @@
 #!/bin/sh
 # Prints go=true|false and web=true|false: whether a file changed in base...head
 # can affect CI's Go jobs and its web job. Usage: affected.sh base head. A rename
-# counts as both its paths, and a path the table does not name affects both. It
-# prints nothing and exits non-zero when it cannot list the files.
+# counts as both its paths, and a path the table does not name affects both.
+# When git cannot list the files, it says why and answers true for both.
 set -u
 export LC_ALL=C
 
@@ -39,11 +39,17 @@ for c in 'docs/a.md false false' 'README.md false false' 'internal/prompts/a.md 
 	[ "$go $web" = "$2 $3" ] || { echo "affected: the table reads $1 as go=$go web=$web, not go=$2 web=$3" >&2; exit 1; }
 done
 
+everything() {
+	echo "affected: $1; every job runs" >&2
+	printf 'go=true\nweb=true\n'
+	exit 0
+}
+
 for r in "$base" "$head"; do
-	git rev-parse --verify --quiet "$r^{commit}" >/dev/null || { echo "affected: no commit $r" >&2; exit 1; }
+	git rev-parse --verify --quiet "$r^{commit}" >/dev/null || everything "no commit $r"
 done
 
-files=$(git diff --name-only --no-renames "$base...$head") || exit 1
+files=$(git diff --name-only --no-renames "$base...$head") || everything "git cannot list the files of $base...$head"
 
 go=false web=false
 while IFS= read -r f; do

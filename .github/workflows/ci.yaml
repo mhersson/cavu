@@ -17,9 +17,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # On a pull request, a job its files cannot affect is skipped, which a required
-# check counts as passed. A job skips only on an explicit false from a changes
-# job that succeeded, so a push, a run by hand or a failed changes job runs it;
-# !cancelled() keeps a failed or skipped changes job from skipping it as well.
+# check counts as passed. changes passes and answers true for both when git
+# cannot list the files; the classifier's test or table check failing fails it.
+# A job skips only on an explicit false from a changes job that succeeded, so a
+# push, a run by hand or a failed changes job runs it; !cancelled() keeps a
+# failed or skipped changes job from skipping it as well.
 jobs:
   changes:
     if: github.event_name == 'pull_request'
@@ -32,6 +34,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: test the classifier on real diffs
+        run: sh scripts/affected-test.sh
 
       # The checkout is the merge commit, whose parents are the base and the
       # pull request's head.
