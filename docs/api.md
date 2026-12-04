@@ -102,8 +102,8 @@ Asks for an environment check, the one `cavu project check` runs, which the serv
  "import_issues": true, "import_since": "2030-01-02T03:00:00Z", "issue_images": false, "import_fault": "", "import_fault_at": null,
  "runnable": true,
  "baseline": {"commit": "4b825dc", "passed": true, "at": "2030-01-02T03:04:05Z", "output": ""},
- "check": {"requested_at": null, "started_at": null, "tools": ["node"], "ignored_tools": [], "failed_step": "",
-           "verify_suggestion": "npm test", "fault": "", "commit": "4b825dc", "output": ""}}
+ "check": {"requested_at": null, "started_at": null, "tools": ["node"], "ignored_tools": [], "node_manifests": ["package.json"],
+           "failed_step": "", "verify_suggestion": "npm test", "fault": "", "commit": "4b825dc", "output": ""}}
 ```
 
 A list is `[]` and a map `{}` when empty, never null. These fields are set by a request, `name` only when the project is created:
@@ -140,7 +140,7 @@ The others are the server's:
 | `import_fault`, `import_fault_at` | The error the newest look for the project's new issues met, such as GitHub refusing the credential Issues read, and when the looks first met it, as a UTC time; `""` and null once a look answers, and cleared as import is turned off or on or the project is pointed at another repository. |
 | `runnable` | Whether the project's tasks may start: the baseline passed, or verify is waived. |
 | `baseline` | The verify command's result on the base commit at the newest check that ran it, or null. |
-| `check` | The newest check that ended: the tools it found and ignored, the step that failed, the verify command the repository suggests, the error it met (`fault`), the base commit and the output. `requested_at` is the time of a check asked for and not yet answered, or null. `started_at` is the time the server started the check of the project that runs now, or null: a check asked for and not yet started waits for a free slot and for any other project's check to end, since one check runs at a time. |
+| `check` | The newest check that ended: the tools it found and ignored, the `package.json` files that made it install Node (`node_manifests`, each by its path from the repository's root, at most five, the shallowest first), the step that failed, the verify command the repository suggests, the error it met (`fault`), the base commit and the output. `requested_at` is the time of a check asked for and not yet answered, or null. `started_at` is the time the server started the check of the project that runs now, or null: a check asked for and not yet started waits for a free slot and for any other project's check to end, since one check runs at a time. |
 
 ### `GET /api/settings`
 
@@ -347,6 +347,7 @@ Of the payloads, a client may rely on these fields and no others:
 | Type | Payload fields |
 |------|----------------|
 | `verify_ended` | `result` (`passed`, `failed`, `timeout` or `waived`), `command`, `exit_code`, `output`, what the command printed, its middle cut out when it is long, and `duration_ms`. |
+| `prepared` | `node_manifests`, the `package.json` files that made the setup install Node, each by its path from the repository's root, at most five, the shallowest first; left out when none. |
 | `prepare_failed` | `step`, the step that failed (`clone`, `toolchain`, `setup` or `baseline`), and `output`. |
 | `session_ended` | `summary`, the agent's summary of the session, `""` when it gave none; `assumptions`, the choices it made without asking, a list that may be null; and `where_to_look`, the parts of the change a reviewer should read first, left out when it named none. |
 | `run_started` | `start`, for a task of a batch, the commit its change starts from: the batch's last verified commit when the task's first run began, the same in each later run; left out for a plain task and for a task that began before any task of its batch was verified, which starts from the base commit. |

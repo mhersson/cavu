@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -182,4 +183,42 @@ func TestCheckSeedsATaskWithItsGoBuildCache(t *testing.T) {
 
 	t.Logf("%s: first check %s, second check %s, the task's first verify %s", r.rt.Kind,
 		firstCheck.Round(time.Millisecond), secondCheck.Round(time.Millisecond), vr.Duration.Round(time.Millisecond))
+}
+
+// A Go module whose only package.json is in a folder below the root, its name
+// holding a space, gets Go and Node, in a project's check and in a task's
+// setup, with the manifest's path named. A folder named web without a
+// manifest, and a dependency's manifest, add nothing.
+func TestPrepareNodePackageBelowAGoModule(t *testing.T) {
+	if os.Getenv("CAVU_TEST_OFFLINE") == "1" {
+		t.Skip("CAVU_TEST_OFFLINE=1: this test downloads Go and Node toolchains through the allowlist")
+	}
+
+	files := maps.Clone(helloFiles)
+	files["apps/my site/package.json"] = `{"name": "site", "private": true}` + "\n"
+	files["web/index.html"] = "<p>no package here</p>\n"
+	files["node_modules/left-pad/package.json"] = `{"name": "left-pad"}` + "\n"
+
+	r, c, head := fixtureRun(t, files)
+	c.Setup.Command = "go mod download"
+	c.Verify.Command, c.Verify.Timeout = "go test ./... && node --version", 5*time.Minute
+
+	check, _, err := r.CheckEnvironment(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, check.FailedStep, check.Output)
+
+	res, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, res.FailedStep, res.Output)
+
+	for _, res := range []engine.PrepareResult{check, res} {
+		assert.Equal(t, head, res.BaseCommit)
+		assert.Equal(t, engine.ResultPassed, res.Baseline)
+		assert.Equal(t, []string{"go@" + goVersion, "node@lts"}, res.Tools)
+		assert.Equal(t, []string{"go", "node"}, res.Ecosystems)
+		assert.Equal(t, []string{"apps/my site/package.json"}, res.NodeManifests)
+	}
+
+	out := runIn(t, r.state(c.RunID), "node", "--version")
+	assert.Equal(t, 0, out.ExitCode, out.Output)
 }

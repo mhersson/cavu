@@ -259,6 +259,8 @@ export type Project = {
     started_at: string | null
     tools: string[]
     ignored_tools: string[]
+    // The package.json files, by path from the repository's root, that made the check install Node: at most five, the shallowest first.
+    node_manifests: string[]
     failed_step: string
     verify_suggestion: string
     fault: string

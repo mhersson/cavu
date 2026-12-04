@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client.ts'
 import type { Project } from '../api/types.ts'
 import { clock } from './time.ts'
@@ -146,6 +146,18 @@ export default function EnvCheck({ project, onProject }: Props) {
         ))}
       {check.output && <pre className="out">{check.output}</pre>}
       {tools && <div className="facts">{tools}</div>}
+      {check.node_manifests.length > 0 && (
+        <div className="facts">
+          Node packages found:{' '}
+          {check.node_manifests.map((m, i) => (
+            <Fragment key={m}>
+              {i > 0 && ', '}
+              <code>{m}</code>
+            </Fragment>
+          ))}
+          .
+        </div>
+      )}
       {suggested && (
         <div className="facts">
           The repository suggests <code>{check.verify_suggestion}</code> as the verify command.

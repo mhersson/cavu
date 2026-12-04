@@ -323,7 +323,8 @@ func TestProjectCheck(t *testing.T) {
 	t.Run("a passed baseline is stored", func(t *testing.T) {
 		dir, fake := checkSetup(t, "--verify", "make test")
 		fake.runner.check = engine.PrepareResult{
-			BaseCommit: "base123", Tools: []string{"go@1.27"}, IgnoredTools: []string{"python@2.7"}, Baseline: engine.ResultPassed,
+			BaseCommit: "base123", Tools: []string{"go@1.27", "node@lts"}, IgnoredTools: []string{"python@2.7"}, Baseline: engine.ResultPassed,
+			NodeManifests: []string{"apps/my site/package.json", "odd\x1b[2Jdir/package.json"},
 		}
 		fake.runner.suggestion = "go test ./..."
 
@@ -335,11 +336,13 @@ func TestProjectCheck(t *testing.T) {
 		assert.Equal(t, storedProject(t, dir, "web").ID, fake.runner.checks[0].ProjectID)
 		assert.Equal(t, sandbox.ImageName(version), fake.runner.checks[0].Image)
 
-		for _, v := range []string{"base123", "go@1.27", "python@2.7", engine.ResultPassed} {
+		for _, v := range []string{"base123", "go@1.27", "python@2.7", engine.ResultPassed, `"apps/my site/package.json"`} {
 			assert.Contains(t, stdout, v)
 		}
 
+		assert.NotContains(t, stdout, "\x1b", "a path from the repository moves no terminal")
 		assert.NotContains(t, stdout, "cavu project set", "a project with a verify command gets no suggestion")
+		assert.Equal(t, fake.runner.check.NodeManifests, storedProject(t, dir, "web").CheckResult.NodeManifests)
 
 		b := storedProject(t, dir, "web").Baseline
 		require.NotNil(t, b)
@@ -471,7 +474,8 @@ func TestProjectCheckUnderAServer(t *testing.T) {
 	}{
 		{"a passed baseline", []string{"--verify", "make test"}, engine.PrepareResult{
 			BaseCommit: "base123", Tools: []string{"go@1.27"}, IgnoredTools: []string{"python@2.7"}, Baseline: engine.ResultPassed,
-		}, 0, []string{"base123", "go@1.27", "python@2.7", engine.ResultPassed}},
+			NodeManifests: []string{"apps/my site/package.json"},
+		}, 0, []string{"base123", "go@1.27", "python@2.7", engine.ResultPassed, `"apps/my site/package.json"`}},
 		{"a failed step", []string{"--verify", "make test"}, engine.PrepareResult{
 			BaseCommit: "base123", FailedStep: "setup", Output: "no rule to make target",
 		}, 1, []string{"setup", "no rule to make target"}},

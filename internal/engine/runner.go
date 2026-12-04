@@ -196,13 +196,14 @@ type Runner interface {
 
 // PrepareResult is what preparing a run found. A failed step is a result, not an error.
 type PrepareResult struct {
-	BaseCommit   string
-	Tools        []string
-	IgnoredTools []string // repository tool entries detection declined to install, as written
-	Ecosystems   []string // detected at the base commit; later actions of the run get them back
-	Baseline     string   // passed, reused, waived, failed, or skipped by a prepare at a head or a start commit; a failed baseline sets FailedStep to "baseline"
-	FailedStep   string   // "", clone, toolchain, setup, baseline
-	Output       string
+	BaseCommit    string
+	Tools         []string
+	IgnoredTools  []string // repository tool entries detection declined to install, as written
+	Ecosystems    []string // detected at the base commit; later actions of the run get them back
+	NodeManifests []string // the package.json files that selected node, by path from the root
+	Baseline      string   // passed, reused, waived, failed, or skipped by a prepare at a head or a start commit; a failed baseline sets FailedStep to "baseline"
+	FailedStep    string   // "", clone, toolchain, setup, baseline
+	Output        string
 }
 
 // WorkRequest starts or resumes an agent session.

@@ -131,7 +131,9 @@ func (p *preparation) run(ctx context.Context) (engine.PrepareResult, error) {
 		return failure(res, failed), err
 	}
 
-	res.Tools, res.IgnoredTools, res.Ecosystems = make([]string, len(det.Tools)), det.Ignored, det.Ecosystems
+	res.IgnoredTools, res.Ecosystems, res.NodeManifests = det.Ignored, det.Ecosystems, det.NodeManifests
+
+	res.Tools = make([]string, len(det.Tools))
 	for i, t := range det.Tools {
 		res.Tools[i] = t.Name + "@" + t.Version
 	}
@@ -247,16 +249,19 @@ func repoToken(ctx context.Context, f *forge.Client, repoURL string, a engine.Fo
 	return f.Token(ctx, repo, forge.Access(a), use)
 }
 
-// detect reads the root files under an empty allowlist, the one command that
-// runs under it, and detects the tools. Root files that detection cannot
-// parse, or that are too large to read, fail the toolchain step.
+// detect reads the root files and the Node manifests' paths under an empty
+// allowlist, the one command that runs under it, and detects the tools. Root
+// files that detection cannot parse, or a read too large, fail the toolchain
+// step.
 func (p *preparation) detect(ctx context.Context, base string) (env.Detection, *stepFailure, error) {
 	sc, err := p.st.up(ctx, sandbox.PhaseSetup, sidecar.ProxyRequest{})
 	if err != nil {
 		return env.Detection{}, nil, err
 	}
 
-	p.files, err = readFiles(ctx, sc, base)
+	var manifests []string
+
+	p.files, manifests, err = readFiles(ctx, sc, base)
 
 	switch {
 	case errors.Is(err, errFilesTooLarge):
@@ -265,7 +270,7 @@ func (p *preparation) detect(ctx context.Context, base string) (env.Detection, *
 		return env.Detection{}, nil, err
 	}
 
-	det, err := env.Detect(p.files, p.c.Setup.ToolOverrides)
+	det, err := env.Detect(p.files, manifests, p.c.Setup.ToolOverrides)
 	if err != nil {
 		return env.Detection{}, &stepFailure{stepToolchain, err.Error()}, nil
 	}

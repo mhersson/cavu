@@ -1,7 +1,8 @@
-// Package env turns a repository's root version files into the tools to install
-// with mise, the mise configuration CAVU writes, the egress hosts of the setup
-// and agent phases, and each phase's cache and trust environment. It is pure:
-// it reads no disk, starts no process and looks up no environment variable.
+// Package env turns a repository's root version files and the paths of its
+// Node packages into the tools to install with mise, the mise configuration
+// CAVU writes, the egress hosts of the setup and agent phases, and each
+// phase's cache and trust environment. It is pure: it reads no disk, starts no
+// process and looks up no environment variable.
 package env
 
 import (
@@ -10,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -39,6 +42,18 @@ var (
 	pythonMinRe    = regexp.MustCompile(`^>=\s*(\d+\.\d+)$`)
 )
 
+// NodeManifest is the file that makes its directory a Node package.
+const NodeManifest = "package.json"
+
+// maxNodeManifests bounds the manifests a detection reports for a person to read.
+const maxNodeManifests = 5
+
+// DependencyDirs are the directories that hold other projects' packages: a
+// manifest below one is a dependency's and selects nothing.
+func DependencyDirs() []string {
+	return []string{"bower_components", "jspm_packages", "node_modules", "vendor"}
+}
+
 // toolAliases maps the asdf names to mise's.
 var toolAliases = map[string]string{"golang": "go", "nodejs": "node"}
 
@@ -56,10 +71,17 @@ type Detection struct {
 	Tools      []Tool
 	Ecosystems []string
 	Ignored    []string // repository entries that were not read, as written, for a person to see
+	// NodeManifests are the package.json files that selected node, by path
+	// from the root: the shallowest first, at most five.
+	NodeManifests []string
 }
 
-// Detect computes the tool list and the ecosystems present. A file that cannot
-// be parsed is an error naming the file. For one tool the precedence is:
+// Detect computes the tool list and the ecosystems present from the root files
+// and manifests, the paths from the root of the commit's tracked package.json
+// files at any depth. A manifest outside every dependency directory selects
+// node and nothing else: only the root's is read, so a package below the root
+// gets its Node version from the overrides and the root's files. A file that
+// cannot be parsed is an error naming the file. For one tool the precedence is:
 // override, .tool-versions, mise.toml [tools], the tool's own file, then the
 // floating default.
 // From repository files it reads only plain registry names (no ":") and
@@ -69,7 +91,7 @@ type Detection struct {
 // A resolved tool named go, node, python or rust also adds that ecosystem, so a
 // monorepo with the version file at its root still gets the caches and hosts;
 // such an ecosystem never adds a default.
-func Detect(files map[string][]byte, overrides map[string]string) (Detection, error) {
+func Detect(files map[string][]byte, manifests []string, overrides map[string]string) (Detection, error) {
 	for name, version := range overrides {
 		if name == "" || version == "" {
 			return Detection{}, errors.New("override needs a tool name and a version")
@@ -95,7 +117,8 @@ func Detect(files map[string][]byte, overrides map[string]string) (Detection, er
 		return Detection{}, err
 	}
 
-	ecosystems := detectEcosystems(files)
+	nodeManifests := nodeManifests(files, manifests)
+	ecosystems := detectEcosystems(files, nodeManifests)
 	versions := map[string]string{}
 
 	for _, layer := range []map[string]string{own, mise, asdf, overrides} {
@@ -130,7 +153,39 @@ func Detect(files map[string][]byte, overrides map[string]string) (Detection, er
 
 	slices.Sort(r.ignored)
 
-	return Detection{Tools: tools, Ecosystems: ecosystems, Ignored: slices.Compact(r.ignored)}, nil
+	return Detection{Tools: tools, Ecosystems: ecosystems, Ignored: slices.Compact(r.ignored), NodeManifests: nodeManifests}, nil
+}
+
+// nodeManifests are the root's package.json when files hold it and the paths
+// in manifests of a package.json outside every dependency directory, the
+// shallowest first, then by path, at most maxNodeManifests of them.
+func nodeManifests(files map[string][]byte, manifests []string) []string {
+	var out []string
+
+	if _, ok := files[NodeManifest]; ok {
+		out = append(out, NodeManifest)
+	}
+
+	for _, m := range manifests {
+		if fs.ValidPath(m) && path.Base(m) == NodeManifest && !inDependencyDir(m) {
+			out = append(out, m)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")), strings.Compare(a, b))
+	})
+
+	out = slices.Compact(out)
+
+	return out[:min(len(out), maxNodeManifests)]
+}
+
+// inDependencyDir reports whether a directory on the path p is a dependency directory.
+func inDependencyDir(p string) bool {
+	return slices.ContainsFunc(strings.Split(path.Dir(p), "/"), func(dir string) bool {
+		return slices.Contains(DependencyDirs(), dir)
+	})
 }
 
 // stripBOMs returns files without a leading UTF-8 byte order mark on any of them.
@@ -166,7 +221,7 @@ func (r *reader) take(out map[string]string, file, name, version string) error {
 	return nil
 }
 
-func detectEcosystems(files map[string][]byte) []string {
+func detectEcosystems(files map[string][]byte, nodeManifests []string) []string {
 	var out []string
 
 	has := func(names ...string) bool {
@@ -182,7 +237,7 @@ func detectEcosystems(files map[string][]byte) []string {
 		out = append(out, "go")
 	}
 
-	if has("package.json") {
+	if len(nodeManifests) > 0 {
 		out = append(out, "node")
 	}
 

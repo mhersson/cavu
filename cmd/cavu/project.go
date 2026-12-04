@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -537,7 +538,8 @@ func storedCheck(p store.Project) (engine.PrepareResult, error) {
 	}
 
 	res := engine.PrepareResult{
-		BaseCommit: c.BaseCommit, Tools: c.Tools, IgnoredTools: c.IgnoredTools, FailedStep: c.FailedStep, Output: c.Output,
+		BaseCommit: c.BaseCommit, Tools: c.Tools, IgnoredTools: c.IgnoredTools, NodeManifests: c.NodeManifests, FailedStep: c.FailedStep,
+		Output: c.Output,
 	}
 
 	switch b := p.Baseline; {
@@ -577,6 +579,16 @@ func printCheck(w io.Writer, res engine.PrepareResult) {
 	fmt.Fprintf(w, "base commit:   %s\n", res.BaseCommit)
 	fmt.Fprintf(w, "tools:         %s\n", strings.Join(res.Tools, " "))
 	fmt.Fprintf(w, "ignored tools: %s\n", strings.Join(res.IgnoredTools, " "))
+
+	// A path is the repository's: quoted, it is one word and moves no terminal.
+	if len(res.NodeManifests) > 0 {
+		quoted := make([]string, len(res.NodeManifests))
+		for i, m := range res.NodeManifests {
+			quoted[i] = strconv.Quote(m)
+		}
+
+		fmt.Fprintf(w, "node packages: %s\n", strings.Join(quoted, " "))
+	}
 
 	if res.FailedStep != "" {
 		fmt.Fprintf(w, "failed step:   %s\n%s\n", res.FailedStep, strings.TrimRight(res.Output, "\n"))

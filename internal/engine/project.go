@@ -251,8 +251,8 @@ func (l *Loop) storeCheck(ctx context.Context, started store.Project, answers ti
 		}
 
 		p.CheckResult = store.CheckResult{
-			Tools: res.Tools, IgnoredTools: res.IgnoredTools, BaseCommit: res.BaseCommit, FailedStep: res.FailedStep,
-			Output: res.Output, VerifySuggestion: suggestion,
+			Tools: res.Tools, IgnoredTools: res.IgnoredTools, NodeManifests: res.NodeManifests, BaseCommit: res.BaseCommit,
+			FailedStep: res.FailedStep, Output: res.Output, VerifySuggestion: suggestion,
 		}
 
 		switch {

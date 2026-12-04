@@ -274,7 +274,7 @@ func TestDetect(t *testing.T) {
 				files[k] = []byte(v)
 			}
 
-			got, err := Detect(files, tt.overrides)
+			got, err := Detect(files, nil, tt.overrides)
 			if tt.wantErrHas != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErrHas)
@@ -307,7 +307,7 @@ func TestDetectIgnoresBackendsAndPaths(t *testing.T) {
 		".tool-versions": []byte("npm:prettier 3.0.0\nasdf:https://example.test/plugin 1.0\nzig path:/x\nbun ref:main\n"),
 		"mise.toml":      []byte("[tools]\n\"cargo:ripgrep\" = \"14\"\nlocal = \"path:/y\"\nsp = \" path:/x\"\ntbl = { version = \" ref:main\" }\n"),
 	}
-	got, err := Detect(files, nil)
+	got, err := Detect(files, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, got.Tools)
 	assert.Equal(t, []string{
@@ -322,7 +322,7 @@ func TestDetectIgnoresBackendsAndPaths(t *testing.T) {
 	}, got.Ignored)
 
 	overrides := map[string]string{"npm:prettier": "3.0.0", "zig": "path:/x", "bun": "ref:main"}
-	got, err = Detect(files, overrides)
+	got, err = Detect(files, nil, overrides)
 	require.NoError(t, err)
 	assert.Equal(t, []Tool{{"bun", "ref:main"}, {"npm:prettier", "3.0.0"}, {"zig", "path:/x"}}, got.Tools)
 }
@@ -333,7 +333,7 @@ func TestDetectIgnoredShadowsNothing(t *testing.T) {
 	got, err := Detect(map[string][]byte{
 		".tool-versions": []byte("nodejs ref:main\n"),
 		"package.json":   []byte(`{"engines":{"node":"^22"}}`),
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []Tool{{"node", "22"}}, got.Tools)
 	assert.Len(t, got.Ignored, 1)
@@ -354,13 +354,13 @@ func TestDetectNonUTF8IsAnError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := Detect(map[string][]byte{tt.file: []byte(tt.content)}, nil)
+			_, err := Detect(map[string][]byte{tt.file: []byte(tt.content)}, nil, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.file)
 		})
 	}
 
-	got, err := Detect(nil, map[string]string{"g\xffo": "1\xff"})
+	got, err := Detect(nil, nil, map[string]string{"g\xffo": "1\xff"})
 	require.NoError(t, err)
 	assert.Len(t, got.Tools, 1)
 }
@@ -375,7 +375,7 @@ func TestDetectRejectsEmptyOverrides(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := Detect(nil, overrides)
+			_, err := Detect(nil, nil, overrides)
 			require.Error(t, err)
 		})
 	}
@@ -430,7 +430,7 @@ func TestDetectUv(t *testing.T) {
 				files[k] = []byte(v)
 			}
 
-			got, err := Detect(files, tt.overrides)
+			got, err := Detect(files, nil, tt.overrides)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantTools, got.Tools)
 			assert.Equal(t, []string{"python"}, got.Ecosystems)
@@ -490,7 +490,7 @@ func TestDetectGolangci(t *testing.T) {
 				files[k] = []byte(v)
 			}
 
-			got, err := Detect(files, tt.overrides)
+			got, err := Detect(files, nil, tt.overrides)
 			if tt.wantErrHas != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErrHas)
@@ -501,6 +501,138 @@ func TestDetectGolangci(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantTools, got.Tools)
 			assert.Empty(t, got.Ecosystems)
+		})
+	}
+}
+
+// A package.json anywhere in the tree selects node once, named by its path,
+// and gets its version as a root package.json would: from the overrides, the
+// root's files, else the default. A dependency's selects nothing.
+func TestDetectNodeManifests(t *testing.T) {
+	t.Parallel()
+
+	const goMod = "module example.com/site\n\ngo 1.27.4\n"
+
+	tests := []struct {
+		name          string
+		files         map[string]string
+		manifests     []string
+		overrides     map[string]string
+		wantTools     []Tool
+		wantEco       []string
+		wantManifests []string
+	}{
+		{
+			name:      "a package below a Go module",
+			files:     map[string]string{"go.mod": goMod},
+			manifests: []string{"apps/my site/package.json"},
+			wantTools: []Tool{{"go", "1.27.4"}, {"node", "lts"}}, wantEco: []string{"go", "node"},
+			wantManifests: []string{"apps/my site/package.json"},
+		},
+		{
+			name:      "the same package in a renamed folder",
+			files:     map[string]string{"go.mod": goMod},
+			manifests: []string{"frontend/package.json"},
+			wantTools: []Tool{{"go", "1.27.4"}, {"node", "lts"}}, wantEco: []string{"go", "node"},
+			wantManifests: []string{"frontend/package.json"},
+		},
+		{
+			name:      "a deep package",
+			manifests: []string{"a/b/c/d/e/f/package.json"},
+			wantTools: []Tool{{"node", "lts"}}, wantEco: []string{"node"},
+			wantManifests: []string{"a/b/c/d/e/f/package.json"},
+		},
+		{
+			name:      "no manifest",
+			files:     map[string]string{"go.mod": goMod},
+			wantTools: []Tool{{"go", "1.27.4"}}, wantEco: []string{"go"},
+		},
+		{
+			name:  "files that are no package.json",
+			files: map[string]string{"go.mod": goMod},
+			manifests: []string{
+				"web/index.html", "web/tsconfig.json", "web/package.json5", "web/my-package.json", "web/package.json/x",
+			},
+			wantTools: []Tool{{"go", "1.27.4"}}, wantEco: []string{"go"},
+		},
+		{
+			name:  "only dependencies' manifests",
+			files: map[string]string{"go.mod": goMod},
+			manifests: []string{
+				"node_modules/left-pad/package.json", "apps/site/node_modules/react/package.json",
+				"vendor/github.com/acme/ui/package.json", "static/bower_components/jquery/package.json",
+				"jspm_packages/npm/lodash/package.json",
+			},
+			wantTools: []Tool{{"go", "1.27.4"}}, wantEco: []string{"go"},
+		},
+		{
+			name:      "paths that are no path from the root",
+			manifests: []string{"/package.json", "../package.json", "a/../package.json", "./package.json", "a//package.json", ""},
+		},
+		{
+			name:      "the root package alone",
+			files:     map[string]string{"package.json": `{"engines":{"node":"20"}}`},
+			manifests: []string{"package.json", "node_modules/x/package.json"},
+			wantTools: []Tool{{"node", "20"}}, wantEco: []string{"node"},
+			wantManifests: []string{"package.json"},
+		},
+		{
+			name:      "the root package read without a listing",
+			files:     map[string]string{"package.json": `{}`},
+			wantTools: []Tool{{"node", "lts"}}, wantEco: []string{"node"},
+			wantManifests: []string{"package.json"},
+		},
+		{
+			name:  "many packages select node once, the shallowest named first",
+			files: map[string]string{"go.mod": goMod, "package.json": `{"engines":{"node":"^22"}}`},
+			manifests: []string{
+				"packages/z/package.json", "package.json", "apps/b/package.json", "apps/a/package.json",
+				"apps/a/sub/package.json", "packages/y/deeper/still/package.json", "tools/package.json", "apps/a/package.json",
+			},
+			wantTools: []Tool{{"go", "1.27.4"}, {"node", "22"}}, wantEco: []string{"go", "node"},
+			wantManifests: []string{
+				"package.json", "tools/package.json", "apps/a/package.json", "apps/b/package.json", "packages/z/package.json",
+			},
+		},
+		{
+			name:      "an override sets the version of a package below the root",
+			files:     map[string]string{"go.mod": goMod, ".nvmrc": "20\n"},
+			manifests: []string{"apps/my site/package.json"},
+			overrides: map[string]string{"node": "22.11.0"},
+			wantTools: []Tool{{"go", "1.27.4"}, {"node", "22.11.0"}}, wantEco: []string{"go", "node"},
+			wantManifests: []string{"apps/my site/package.json"},
+		},
+		{
+			name:      "a root pin sets the version of a package below the root",
+			files:     map[string]string{"go.mod": goMod, ".tool-versions": "nodejs 20.18.0\n", ".nvmrc": "22\n"},
+			manifests: []string{"apps/my site/package.json"},
+			wantTools: []Tool{{"go", "1.27.4"}, {"node", "20.18.0"}}, wantEco: []string{"go", "node"},
+			wantManifests: []string{"apps/my site/package.json"},
+		},
+		{
+			name:      "the root's other ecosystems stay",
+			files:     map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3.12\"\n", "Cargo.toml": ""},
+			manifests: []string{"ui/package.json"},
+			wantTools: []Tool{{"node", "lts"}, {"python", "3.12"}, {"rust", "stable"}}, wantEco: []string{"node", "python", "rust"},
+			wantManifests: []string{"ui/package.json"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string][]byte{}
+			for k, v := range tt.files {
+				require.Contains(t, VersionFiles(), k)
+				files[k] = []byte(v)
+			}
+
+			got, err := Detect(files, tt.manifests, tt.overrides)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTools, got.Tools)
+			assert.Equal(t, tt.wantEco, got.Ecosystems)
+			assert.Equal(t, tt.wantManifests, got.NodeManifests)
 		})
 	}
 }
