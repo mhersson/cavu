@@ -282,6 +282,8 @@ func TestImageTakesAScreenshot(t *testing.T) {
 
 // TestImageBrowserMakesNoRequestsOfItsOwn starts the image's browser as an agent
 // would, through the proxy, and wants its net log to name no address but loopback ones.
+// Its DNS-over-HTTPS probes come only where the container's nameserver is a known
+// provider's, such as 1.1.1.1, so only some runtimes and hosts test that switch.
 func TestImageBrowserMakesNoRequestsOfItsOwn(t *testing.T) {
 	r := sandboxtest.Runtime(t)
 	c := startContainer(t, r, sandboxImage(t, r, nil), nil)

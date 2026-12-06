@@ -13,7 +13,7 @@ RUN apt-get update \
 RUN printf '%s\n' \
       '# The sandbox gives Chromium no route to the services it reaches for at every launch, so it must not try.' \
       '# No switch turns its update and sign-in checks off, so two switches send them to a loopback port nothing listens on.' \
-      'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-background-networking --disable-component-update --disable-sync --disable-features=NetworkTimeServiceQuerying,OptimizationHints,AutofillServerCommunication --component-updater=url-source=http://127.0.0.1:9/none --gaia-url=http://127.0.0.1:9"' \
+      'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-background-networking --disable-component-update --disable-sync --disable-features=NetworkTimeServiceQuerying,OptimizationHints,AutofillServerCommunication,DnsOverHttpsUpgrade --component-updater=url-source=http://127.0.0.1:9/none --gaia-url=http://127.0.0.1:9"' \
       > /etc/chromium.d/cavu-quiet \
     && chmod 0644 /etc/chromium.d/cavu-quiet
 
