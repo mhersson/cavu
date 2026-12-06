@@ -273,7 +273,7 @@ func (st *run) withDenied(out string) string {
 }
 
 // watching hands the sidecar's lines other than errors to watch until
-// watching(nil); a line that arrives after that is dropped.
+// watching(nil); after that, lines keeps a refused host once in st.denied instead.
 func (st *run) watching(watch func(sidecar.Line)) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
