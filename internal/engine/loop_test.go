@@ -1932,6 +1932,7 @@ func TestLoopRecordsProgress(t *testing.T) {
 		{Type: engine.AgentTool, Payload: map[string]any{"name": "Bash", "summary": long, "extra": "dropped"}},
 		{Type: engine.RateLimit, Payload: engine.RateLimitPayload{Window: "5h", Status: "allowed", ResetsAt: resets}},
 		{Type: engine.EgressDenied, Payload: &engine.EgressDeniedPayload{Host: "evil.example"}},
+		{Type: engine.EgressDenied, Payload: engine.EgressDeniedPayload{Host: "evil.example", Count: 41}},
 		{Type: engine.SessionEnded, Payload: engine.SessionEndedPayload{Outcome: engine.OutcomeDone}},
 		{Type: engine.Stopped, Payload: engine.StoppedPayload{Reason: engine.StopQuestion}},
 	}
@@ -1973,7 +1974,13 @@ func TestLoopRecordsProgress(t *testing.T) {
 		assert.NotContains(t, payloadOf[map[string]any](t, tool), "extra")
 
 		assert.True(t, resets.Equal(payloadOf[engine.RateLimitPayload](t, h.eventsOf(engine.RateLimit)[0]).ResetsAt))
-		assert.Equal(t, "evil.example", payloadOf[engine.EgressDeniedPayload](t, h.eventsOf(engine.EgressDenied)[0]).Host)
+		// The fake sends each progress from a goroutine of its own, so the two come in either order.
+		var denied []map[string]any
+		for _, e := range h.eventsOf(engine.EgressDenied) {
+			denied = append(denied, payloadOf[map[string]any](t, e))
+		}
+
+		assert.ElementsMatch(t, []map[string]any{{"host": "evil.example"}, {"host": "evil.example", "count": float64(41)}}, denied, "a count is kept; without one there is none")
 	})
 
 	failedAppends := []struct {

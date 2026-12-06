@@ -128,9 +128,10 @@ func imagePaths(c engine.RunConfig) []string {
 }
 
 // runSession copies the task's images into the session's container, builds a
-// session, runs it with the sidecar's lines watched, and returns its result
-// with the usage it reported, also with an error, so what a cut session used
-// is recorded. A resumed session gets the images again: its container's tmpfs
+// session, runs it with the sidecar's lines watched, sends the count of each
+// host the proxy refused more than once in it, and returns its result with the
+// usage it reported, also with an error, so what a cut session used is
+// recorded. A resumed session gets the images again: its container's tmpfs
 // may not be the one it first read them in.
 func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask func(string) string, progress func(engine.Progress), do func(*session) (T, []driver.Usage, error)) (T, []store.Usage, error) {
 	images := map[string][]byte{}
@@ -149,7 +150,14 @@ func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask fu
 	st.watching(s.line)
 	res, totals, err := do(s)
 
+	// Once the watch is unset, line no longer runs, so denied is final and read safely.
 	st.watching(nil)
+
+	for _, d := range s.denied {
+		if d.Count > 0 {
+			progress(engine.Progress{Type: engine.EgressDenied, Payload: d})
+		}
+	}
 
 	return res, s.usage(totals), err
 }
@@ -160,7 +168,8 @@ type session struct {
 	st       *run
 	mask     func(string) string
 	progress func(engine.Progress)
-	proxied  map[string]store.Usage // key mode: the usage lines' sums per model
+	proxied  map[string]store.Usage       // key mode: the usage lines' sums per model
+	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
 
 	mu  sync.Mutex
 	cut context.CancelCauseFunc // ends the driver's run in flight; nil while none runs
@@ -458,6 +467,13 @@ func (s *session) event(ev driver.Event) {
 func (s *session) line(l sidecar.Line) {
 	switch l.Type {
 	case "denied":
+		if i := slices.IndexFunc(s.denied, func(d engine.EgressDeniedPayload) bool { return d.Host == l.Host }); i >= 0 {
+			s.denied[i].Count++
+
+			return
+		}
+
+		s.denied = append(s.denied, engine.EgressDeniedPayload{Host: l.Host})
 		s.progress(engine.Progress{Type: engine.EgressDenied, Payload: engine.EgressDeniedPayload{Host: l.Host}})
 	case "usage":
 		u := s.proxied[l.Usage.Model]

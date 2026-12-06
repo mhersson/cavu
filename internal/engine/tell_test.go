@@ -67,6 +67,8 @@ func TestEventText(t *testing.T) {
 			[]string{"five_hour", "rejected", resets.UTC().Format(time.RFC3339)},
 		},
 		{engine.EgressDenied, engine.EgressDeniedPayload{Host: "evil.example.com"}, []string{"evil.example.com"}},
+		{engine.EgressDenied, engine.EgressDeniedPayload{Host: "update.googleapis.com:443", Count: 297}, []string{"update.googleapis.com:443", "297"}},
+		{engine.EgressDenied, engine.EgressDeniedPayload{Host: "clients2.google.com:80", Count: 1}, []string{"clients2.google.com:80", "1"}},
 		{engine.AgentText, engine.AgentTextPayload{Text: "Reading the handler.\nThen the tests."}, []string{"Reading the handler.", "Then the tests."}},
 		{engine.AgentTool, engine.AgentToolPayload{Name: "Bash", Summary: "go test ./..."}, []string{"Bash", "go test ./..."}},
 		{engine.SessionStarted, engine.SessionStartedPayload{Mode: engine.ModeFixVerify, SessionID: "abc"}, []string{engine.ModeFixVerify}},
