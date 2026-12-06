@@ -10,8 +10,12 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +30,18 @@ import (
 )
 
 func TestMain(m *testing.M) { sandboxtest.Main(m) }
+
+// proxyEnv is the proxy the runner gives a command; in a test container nothing
+// listens on its address.
+var proxyEnv = []string{
+	"HTTP_PROXY=" + sandbox.BridgeURL, "HTTPS_PROXY=" + sandbox.BridgeURL, "http_proxy=" + sandbox.BridgeURL, "https_proxy=" + sandbox.BridgeURL,
+	"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
+}
+
+var (
+	netLogAddress = regexp.MustCompile(`https?://[^\s"\\]+`)
+	netLogEvent   = regexp.MustCompile(`"events":\s*\[\s*\{`)
+)
 
 func sandboxImage(t *testing.T, r sandbox.Runtime, ca []byte) string {
 	t.Helper()
@@ -238,13 +254,8 @@ func TestImageTakesAScreenshot(t *testing.T) {
 		}' </dev/null >/dev/null 2>&1`
 	require.Equal(t, 0, run(t, c, "sh", "-c", serve).ExitCode)
 
-	env := []string{
-		"HTTP_PROXY=" + sandbox.BridgeURL, "HTTPS_PROXY=" + sandbox.BridgeURL, "http_proxy=" + sandbox.BridgeURL, "https_proxy=" + sandbox.BridgeURL,
-		"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
-	}
-
 	shoot := func(path, url string) []byte {
-		res, err := c.Run(t.Context(), proc.Command{Env: env, Argv: []string{
+		res, err := c.Run(t.Context(), proc.Command{Env: proxyEnv, Argv: []string{
 			"chromium", "--headless", "--no-sandbox", "--no-proxy-server", "--hide-scrollbars",
 			"--window-size=1280,900", "--virtual-time-budget=5000", "--screenshot=" + path, url,
 		}}, time.Minute)
@@ -267,4 +278,64 @@ func TestImageTakesAScreenshot(t *testing.T) {
 	assert.Equal(t, 1280, cfg.Width)
 	assert.Equal(t, 900, cfg.Height)
 	assert.Greater(t, len(page), len(blank))
+}
+
+// TestImageBrowserMakesNoRequestsOfItsOwn starts the image's browser as an agent
+// would, through the proxy, and wants its net log to name no address but loopback ones.
+// On Podman the container keeps the base image's resolv.conf, which names 1.1.1.1, so the
+// browser always tries its DNS-over-HTTPS upgrade there; on Docker the host's DNS decides.
+func TestImageBrowserMakesNoRequestsOfItsOwn(t *testing.T) {
+	r := sandboxtest.Runtime(t)
+	c := startContainer(t, r, sandboxImage(t, r, nil), nil)
+
+	const netLog = "/tmp/net-log.json"
+
+	// 30 seconds, since one of the browser's own requests comes some ten seconds after launch.
+	res, err := c.Run(t.Context(), proc.Command{Env: proxyEnv, Argv: []string{
+		"timeout", "30", "chromium", "--headless", "--no-sandbox", "--remote-debugging-port=0",
+		"--user-data-dir=/tmp/browser-profile", "--log-net-log=" + netLog,
+		`data:text/html,<form action="/sign-in"><input name="email" autocomplete="email"><input type="password" name="password"><input type="submit"></form>`,
+	}}, 2*time.Minute)
+	require.NoError(t, err)
+	require.False(t, res.TimedOut)
+	// timeout's own 124: the browser was still running when it was stopped.
+	require.Equal(t, 124, res.ExitCode, res.Output)
+
+	var out bytes.Buffer
+	require.NoError(t, c.CopyOut(t.Context(), netLog, &out))
+
+	// A stopped browser leaves its net log unclosed, so it is read as text.
+	log := out.String()
+	require.Regexp(t, netLogEvent, log, "the browser logged no event")
+
+	assert.Empty(t, foreignAddresses(log), "the browser asked for these on its own")
+}
+
+// foreignAddresses lists, once each, the http and https addresses a net log names
+// whose host is not a loopback one, by scheme and host.
+func foreignAddresses(log string) []string {
+	var foreign []string
+
+	for _, addr := range netLogAddress.FindAllString(log, -1) {
+		u, err := url.Parse(addr)
+		if err == nil && isLoopback(u.Hostname()) {
+			continue
+		}
+
+		if err == nil {
+			addr = u.Scheme + "://" + u.Host
+		}
+
+		if !slices.Contains(foreign, addr) {
+			foreign = append(foreign, addr)
+		}
+	}
+
+	return foreign
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

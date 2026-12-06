@@ -10,6 +10,13 @@ RUN apt-get update \
         ca-certificates git curl bash coreutils procps tar xz-utils unzip build-essential chromium \
     && rm -rf /var/lib/apt/lists/*
 
+RUN printf '%s\n' \
+      '# The sandbox gives Chromium no route to the services it reaches for at every launch, so it must not try.' \
+      '# No switch turns its update and sign-in checks off, so two switches send them to a loopback port nothing listens on.' \
+      'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-background-networking --disable-component-update --disable-sync --disable-features=NetworkTimeServiceQuerying,OptimizationHints,AutofillServerCommunication,DnsOverHttpsUpgrade --component-updater=url-source=http://127.0.0.1:9/none --gaia-url=http://127.0.0.1:9"' \
+      > /etc/chromium.d/cavu-quiet \
+    && chmod 0644 /etc/chromium.d/cavu-quiet
+
 # The instance's CA goes in before any download, so a network that inspects TLS
 # with its own CA does not stop the downloads below and every tool in the image
 # trusts it. The checksums below still decide what is accepted. Each
