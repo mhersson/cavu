@@ -68,7 +68,12 @@ func EventText(e store.Event) string {
 
 		return s
 	case EgressDenied:
-		return "the sandbox was denied a connection to " + decode[EgressDeniedPayload](e.Payload).Host
+		p := decode[EgressDeniedPayload](e.Payload)
+		if p.Count > 0 {
+			return fmt.Sprintf("the sandbox was denied %s to %s", counted(p.Count, "more connection"), p.Host)
+		}
+
+		return "the sandbox was denied a connection to " + p.Host
 	case AgentText:
 		return decode[AgentTextPayload](e.Payload).Text
 	case AgentTool:

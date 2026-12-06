@@ -892,6 +892,100 @@ func TestWorkForwardsProgress(t *testing.T) {
 	}, got, "nothing is sent after Work returns")
 }
 
+func egress(host string, count int) engine.Progress {
+	return engine.Progress{Type: engine.EgressDenied, Payload: engine.EgressDeniedPayload{Host: host, Count: count}}
+}
+
+// A host's first denial in a session is forwarded at its place; its later
+// ones are counted, and the counts follow the session's last event.
+func TestWorkCountsAHostsLaterDenials(t *testing.T) {
+	// Neither the hosts' names nor their counts, most first, give the order of their first denials.
+	twice, thrice, once := "update.googleapis.com:443", "clients2.google.com:80", "redirector.gvt1.com:443"
+	f := newFake()
+	deny := func(host string) { f.send(sidecar.Line{Type: "denied", Host: host}) }
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonDone}}, during: func(_ context.Context, sink func(driver.Event)) {
+		deny(twice)
+		sink(driver.Event{Kind: driver.KindText, Text: "Starting the browser."})
+		deny(thrice)
+		deny(twice)
+		deny(once)
+		sink(driver.Event{Kind: driver.KindToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"make test"}`)})
+		deny(thrice)
+		deny(thrice)
+		sink(driver.Event{Kind: driver.KindText, Text: "The tests pass."})
+	}}
+
+	var got []engine.Progress
+
+	_, err := f.workRunner(d).Work(t.Context(), workConfig(), startWork, func(p engine.Progress) { got = append(got, p) })
+	require.NoError(t, err)
+
+	deny("late.example:443")
+
+	assert.Equal(t, []engine.Progress{
+		egress(twice, 0),
+		{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: "Starting the browser."}},
+		egress(thrice, 0),
+		egress(once, 0),
+		{Type: engine.AgentTool, Payload: engine.AgentToolPayload{Name: "Bash", Summary: `{"command":"make test"}`}},
+		{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: "The tests pass."}},
+		egress(twice, 1),
+		egress(thrice, 2),
+	}, got, "nothing is sent after Work returns")
+}
+
+func TestASessionThatFailsSendsItsCounts(t *testing.T) {
+	host := "update.googleapis.com:443"
+	failing := func(f *fakeSandbox) *fakeAgent {
+		return &fakeAgent{err: errors.New("claudecode: the stream ended"), during: func(context.Context, func(driver.Event)) {
+			for range 3 {
+				f.send(sidecar.Line{Type: "denied", Host: host})
+			}
+		}}
+	}
+	want := []engine.Progress{egress(host, 0), egress(host, 2)}
+
+	t.Run("work", func(t *testing.T) {
+		f := newFake()
+
+		var got []engine.Progress
+
+		_, err := f.workRunner(failing(f)).Work(t.Context(), workConfig(), startWork, func(p engine.Progress) { got = append(got, p) })
+		require.Error(t, err)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("review", func(t *testing.T) {
+		f := newFake()
+
+		var got []engine.Progress
+
+		_, err := f.workRunner(failing(f)).Review(t.Context(), workConfig(), fullReview(), func(p engine.Progress) { got = append(got, p) })
+		require.Error(t, err)
+		assert.Equal(t, want, got)
+	})
+}
+
+func TestEachSessionCountsAnew(t *testing.T) {
+	host := "update.googleapis.com:443"
+	f := newFake()
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonInterrupted}}, during: func(context.Context, func(driver.Event)) {
+		f.send(sidecar.Line{Type: "denied", Host: host})
+		f.send(sidecar.Line{Type: "denied", Host: host})
+	}}
+	r := f.workRunner(d)
+
+	for _, w := range []engine.WorkRequest{startWork, {Mode: engine.ModeContinue, SessionID: sessionUUID, Resume: true}} {
+		var got []engine.Progress
+
+		_, err := r.Work(t.Context(), workConfig(), w, func(p engine.Progress) { got = append(got, p) })
+		require.NoError(t, err)
+		assert.Equal(t, []engine.Progress{egress(host, 0), egress(host, 1)}, got, w.Mode)
+	}
+
+	require.Len(t, d.specs, 2, "one run, two sessions")
+}
+
 func TestWorkUsageSourcePerMode(t *testing.T) {
 	totals := []driver.Usage{
 		{Model: "claude-haiku", Input: 90, Output: 9, CostEstimateUSD: 0.01},

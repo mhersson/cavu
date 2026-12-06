@@ -190,7 +190,8 @@ type (
 	}
 
 	EgressDeniedPayload struct {
-		Host string `json:"host"`
+		Host  string `json:"host"`
+		Count int    `json:"count,omitempty"` // on the row a session's end adds for Host: its denials after the first
 	}
 
 	// SessionCutPayload is the payload of the event that carries the usage of a
