@@ -1,6 +1,9 @@
 .new-task-error {
   color: var(--red);
   margin: 0 0 14px;
+  padding: 10px 12px;
+  background: var(--bg-red);
+  border-radius: 8px;
 }
 
 .new-task-hint {

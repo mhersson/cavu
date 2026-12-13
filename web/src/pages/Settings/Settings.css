@@ -6,36 +6,54 @@
 .set-grid {
   display: grid;
   grid-template-columns: 170px minmax(0, 1fr);
-  gap: 44px;
+  gap: 20px;
   align-items: start;
 }
 
 .set-nav {
   position: sticky;
   top: 12px;
-  padding-top: 18px;
+  border-left: 1px solid var(--bg3);
 }
 
 .set-nav a {
   display: block;
-  padding: 4px 0;
+  padding: 7px 12px;
+  font-size: 13px;
   color: var(--grey2);
 }
 
+.set-nav a:is(:hover, :focus-visible) {
+  color: var(--accent);
+  box-shadow: inset 3px 0;
+  text-decoration: none;
+}
+
 .set > section {
-  border-top: 1px solid var(--bg2);
-  padding: 18px 0 22px;
+  scroll-margin-top: 16px;
+  background: var(--bg0);
+  border: 1px solid var(--bg3);
+  padding: 18px 20px;
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+
+.set > section:target {
+  border-color: var(--accent);
 }
 
 .set h2 {
-  font-size: 15px;
+  font-size: 18px;
+  letter-spacing: -.03em;
   font-weight: 600;
-  margin: 0 0 12px;
+  margin: 0 0 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--bg3);
 }
 
 .frow {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: minmax(130px, 29%) minmax(0, 1fr);
   gap: 8px 16px;
   align-items: center;
   margin-bottom: 10px;
@@ -62,26 +80,13 @@
 
 .set-page .secret {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
 }
 
 .set .btn.save {
   margin-top: 6px;
-}
-
-.set .btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.set-page .in {
-  background: var(--bg0);
-  color: var(--fg);
-  border: 1px solid var(--bg3);
-  border-radius: 6px;
-  padding: 6px 10px;
-  width: 100%;
 }
 
 .set-page .in::placeholder {
@@ -94,23 +99,6 @@
   letter-spacing: 0;
   padding-top: 7px;
   padding-bottom: 7px;
-}
-
-.set-page .acc {
-  border-top: 1px solid var(--bg2);
-  padding: 9px 0;
-  margin: 0;
-}
-
-.set-page .acc > summary {
-  color: var(--fg);
-  font-weight: 600;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.set-page .acc > section {
-  padding-top: 8px;
 }
 
 .set-page .note {
@@ -145,7 +133,7 @@
   font-family: var(--font-mono);
   font-size: 12.5px;
   letter-spacing: 0;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .set-page .creds td.wait {
@@ -154,7 +142,6 @@
 
 .set-page .creds td.cacts {
   text-align: right;
-  white-space: nowrap;
   padding-right: 0;
 }
 
@@ -167,12 +154,13 @@
 }
 
 .set-page .addcred {
-  border-top: 1px solid var(--bg2);
-  padding-top: 14px;
-  margin-top: 4px;
+  padding: 14px;
+  margin-top: 14px;
+  border-radius: 8px;
+  background: var(--bg-dim);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .frow {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
@@ -198,6 +186,8 @@
   }
 
   .set-page .creds td.cacts {
+    display: grid;
+    gap: 6px;
     grid-column: 2;
     grid-row: 1 / span 3;
     align-self: center;

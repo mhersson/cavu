@@ -102,7 +102,7 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
 
   return (
     <div className="page board-page">
-      <PageHead title={title}>
+      <PageHead group="Workspace" title={title}>
         {narrow ? picker : (
           <>
             <button className="btn" onClick={() => newBatch(null)}>New batch</button>
@@ -238,7 +238,7 @@ function Groups({ project, finished, search, clearFilters, newBatch }: {
 
   return (
     <>
-      <p className="sub board-count" role="status">
+      <p className="sub board-count" role="status" data-error={!!error} aria-busy={!rows && !error}>
         {rows ? <>{unit}<span>{scope}</span></> : error || 'Loading tasks…'}
       </p>
       <div id="board-list">

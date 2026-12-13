@@ -6,7 +6,7 @@ import './NewTask.css'
 export default function NewTask() {
   return (
     <div className="page">
-      <PageHead title="New task">
+      <PageHead group="Workspace" title="New task">
         <Link className="btn" to="/batches/new">
           New batch
         </Link>

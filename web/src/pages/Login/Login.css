@@ -1,12 +1,21 @@
 .login {
+  width: min(410px, 100% - 32px);
+  margin: clamp(28px, 10vh, 96px) auto 40px;
+  padding: clamp(18px, 5vw, 30px);
+  background: var(--bg0);
+  border-radius: 10px;
+  border: 1px solid var(--bg3);
+}
+
+.login .horizon {
+  background: var(--bg-dim);
   width: 100%;
-  max-width: 330px;
-  margin: 80px auto 60px;
-  padding: 0 16px;
+  border-radius: 8px;
+  margin-bottom: 18px;
 }
 
 .login h1 {
-  font-size: 20px;
+  font-size: 29px;
   font-weight: 600;
   margin: 0 0 16px;
   letter-spacing: -0.02em;
@@ -25,4 +34,5 @@
 
 .login .sub {
   font-size: 12.5px;
+  margin: 0;
 }

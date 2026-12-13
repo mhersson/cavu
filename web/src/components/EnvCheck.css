@@ -1,5 +1,7 @@
 .envcheck {
   background: var(--bg0);
+  box-shadow: inset 3px 0 var(--k, var(--bg4));
+  overflow-wrap: anywhere;
   border: 1px solid var(--bg2);
   border-radius: 8px;
   padding: 14px 16px;
@@ -52,6 +54,7 @@
 .envcheck .acts {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
   margin-top: 12px;
 }
 

@@ -1,8 +1,5 @@
-.page > .new-batch {
-  margin-top: 18px;
-}
-
-.new-batch .new-task-create .btn {
-  width: 100%;
-  padding: 11px;
+.page > .new-batch .picked {
+  background: var(--bg-dim);
+  padding: 10px;
+  border-radius: 8px;
 }

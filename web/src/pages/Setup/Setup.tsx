@@ -1,3 +1,4 @@
+import { Brand } from '../../components/Horizon.tsx'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client.ts'
@@ -296,13 +297,13 @@ export default function Setup() {
   return (
     <>
       <div className="brand-bar">
-        <span className="brand">CAVU</span>
+        <Brand />
         <span>{version}</span>
       </div>
       <main className="main">
         <div className="page">
           <div className="setup">
-            <PageHead title="Set up CAVU" />
+            <PageHead group="Getting started" title="Set up CAVU" />
             <p className="sub">Four steps. After the last one the first task can start.</p>
             {failed && (
               <p className="refused" role="alert">

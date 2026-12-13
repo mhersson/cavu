@@ -257,7 +257,13 @@ function Page({ id }: { id: number }) {
   }
   const timeline = <Timeline events={events} read={stretches} onStretch={stretch} />
 
-  if (!task) return <div className="page task-page">{missing && <p>{missing}</p>}</div>
+  if (!task) {
+    return (
+      <div className="page task-page">
+        {missing ? <p role="alert" className="refused">{missing}</p> : <p className="mono" role="status">Loading task…</p>}
+      </div>
+    )
+  }
 
   async function act(action: 'start' | 'cancel' | 'restore') {
     setAsking(false)

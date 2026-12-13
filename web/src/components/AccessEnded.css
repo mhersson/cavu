@@ -7,9 +7,17 @@
   padding: 8px 16px;
   background: var(--bg-yellow);
   border-bottom: 1px solid color-mix(in oklab, var(--wait-yellow) 45%, transparent);
+  color: var(--wait-yellow);
+  font-weight: 500;
   font-size: 13px;
 }
 
 .access-ended p {
   margin: 0;
+}
+
+.access-ended .btn {
+  flex: none;
+  border-color: currentColor;
+  color: var(--wait-yellow);
 }

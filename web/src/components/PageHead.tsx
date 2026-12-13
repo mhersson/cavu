@@ -1,15 +1,24 @@
 import type { ReactNode } from 'react'
+import { Horizon } from './Horizon.tsx'
 
-export default function PageHead({ title, children }: { title: string; children?: ReactNode }) {
+type Props = { title: string; group?: string; children?: ReactNode; summary?: ReactNode }
+
+export default function PageHead({ title, group, children, summary }: Props) {
   return (
-    <div className="page-head">
-      <h1>{title}</h1>
-      {children && (
-        <>
-          <span className="spacer" />
+    <header>
+      <div className="page-head">
+        <div>
+          {group && <div className="eyebrow">{group}</div>}
+          <h1>{title}</h1>
+        </div>
+        {group && <Horizon />}
+      </div>
+      {(summary || children) && (
+        <div className="page-actions">
+          {summary && <p className="sub">{summary}</p>}
           {children}
-        </>
+        </div>
       )}
-    </div>
+    </header>
   )
 }

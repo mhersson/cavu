@@ -256,7 +256,7 @@ export default function Settings() {
             {refused[s.id]}
           </p>
         )}
-        <button className="btn save" disabled={sending[s.id] || Object.keys(p).length === 0} onClick={() => void save(s, p)}>
+        <button className="btn primary save" disabled={sending[s.id] || Object.keys(p).length === 0} onClick={() => void save(s, p)}>
           Save
         </button>
       </>
@@ -288,7 +288,7 @@ export default function Settings() {
   return (
     <div className="page set-page">
       <div className="col">
-        <PageHead title="Settings" />
+        <PageHead group="Instance" title="Settings" />
         <p className="sub">They hold for every project. A project can set its own limits.</p>
         {failed && (
           <p role="alert" className="note err">

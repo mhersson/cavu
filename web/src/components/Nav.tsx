@@ -1,3 +1,5 @@
+import { Brand } from './Horizon.tsx'
+import { Icon, InboxIcon, ProjectsIcon, StatusIcon } from './icons.tsx'
 import { NavLink } from 'react-router'
 import { useSignOut } from './useSignOut.ts'
 import './Nav.css'
@@ -10,18 +12,27 @@ export default function Nav({ count, live, version }: Props) {
   const signOut = useSignOut()
   return (
     <nav className="nav">
-      <span className="brand">CAVU</span>
+      <Brand />
+      <span className="eyebrow">Workspace</span>
       <NavLink to="/" end className={item}>
+        <InboxIcon />
         Needs you
         {count > 0 && <span className="count">{count}</span>}
       </NavLink>
       <NavLink to="/board" className={item}>
+        <StatusIcon />
         Board
       </NavLink>
       <NavLink to="/projects" className={item}>
+        <ProjectsIcon />
         Projects
       </NavLink>
       <NavLink to="/settings" className={item}>
+        <Icon>
+          <path d="M2 5h3m3 0h6M2 11h6m3 0h3" />
+          <circle cx="6.5" cy="5" r="1.5" />
+          <circle cx="9.5" cy="11" r="1.5" />
+        </Icon>
         Settings
       </NavLink>
       <div className="nav-foot">

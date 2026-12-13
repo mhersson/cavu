@@ -9,11 +9,12 @@
 
 .add-to-batch .pick:has(input:disabled) {
   color: var(--grey1);
-  cursor: default;
+  cursor: not-allowed;
+  background: var(--bg-dim);
 }
 
 .add-to-batch .pick:has(input:disabled):hover {
-  background: none;
+  background: var(--bg-dim);
 }
 
 /* What a read or a refused write showed while the chooser was open. */

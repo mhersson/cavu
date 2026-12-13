@@ -1,3 +1,4 @@
+import { Brand, Horizon } from '../../components/Horizon.tsx'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -26,10 +27,11 @@ export default function Login() {
   return (
     <>
       <div className="brand-bar">
-        <span className="brand">CAVU</span>
+        <Brand />
         <span>{version}</span>
       </div>
       <form className="login" onSubmit={(e) => void submit(e)}>
+        <Horizon />
         <h1>Sign in</h1>
         <div className="field">
           <label htmlFor="login-name">Name</label>

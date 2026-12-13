@@ -1,7 +1,9 @@
 .new-batch .field-name {
   margin-bottom: 4px;
   color: var(--grey2);
-  font-size: 12.5px;
+  font: 500 11px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .1em;
 }
 
 .new-batch .new-task-hint {
@@ -12,17 +14,13 @@
   margin: 8px 0 12px;
 }
 
-.new-batch .btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 /* On its own page the button stays at the foot of the screen while the drafts scroll under it. */
 .new-batch .new-task-create {
   position: sticky;
   bottom: 0;
   padding: 10px 0 12px;
-  background: var(--bg-dim);
+  background: var(--bg0);
+  border-top: 1px solid var(--bg3);
 }
 
 .new-batch .new-task-create:empty {

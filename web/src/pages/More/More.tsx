@@ -10,7 +10,7 @@ export default function More() {
 
   return (
     <div className="page">
-      <PageHead title="More" />
+      <PageHead group="CAVU" title="More" />
       <div className="more-list">
         <Link className="more-item" to="/settings">
           <span className="t1">Settings</span>

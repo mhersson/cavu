@@ -2,37 +2,76 @@
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: color-mix(in oklab, var(--bg-dim) 74%, transparent);
+  background: color-mix(in oklab, var(--bg-dim) 78%, transparent);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 84px 16px 24px;
+  padding: clamp(16px, 7dvh, 74px) 12px max(20px, env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .dialog {
   width: min(540px, 100%);
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--bg0);
-  border: 1px solid var(--bg3);
+  border: 1px solid var(--bg4);
   border-radius: 10px;
-  padding: 20px 22px 18px;
-  box-shadow: 0 10px 30px color-mix(in oklab, var(--bg-dim) 70%, transparent);
+  padding: clamp(16px, 3vw, 22px);
+  box-shadow: 0 14px 48px color-mix(in oklab, var(--bg-dim) 65%, transparent);
 }
 
-.dialog h2 {
-  font-size: 17px;
-  font-weight: 600;
-  margin: 0 0 14px;
+.dialog:not(.viewer) > h2 {
+  font-size: 22px;
+  font-weight: 630;
+  line-height: 1.25;
+  letter-spacing: -.035em;
+  margin: 0 0 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--bg3);
+}
+
+.dialog:has(.btn.danger) {
+  width: min(450px, 100%);
+  margin-block: auto;
+}
+
+.dialog:has(.btn.danger) > h2 {
+  border-color: color-mix(in oklab, var(--red) 45%, transparent);
+}
+
+.dialog .btn.danger {
+  background: var(--bg-red);
+  color: var(--red);
 }
 
 .dialog .acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
-  margin-top: 6px;
+  margin-top: 16px;
 }
 
-/* The dialog itself takes the focus only so that Tab starts inside it. */
+.dialog .acts .btn {
+  min-height: 36px;
+  padding-inline: 16px;
+}
+
+@media (max-width: 480px) {
+  .scrim {
+    padding-top: 16px;
+  }
+
+  .dialog .acts .btn {
+    flex: 1 1 105px;
+    min-height: 44px;
+    padding-inline: 10px;
+  }
+}
+
+/* Focus starts on the container when no field asks for it. */
 .dialog:focus {
   outline: none;
 }
