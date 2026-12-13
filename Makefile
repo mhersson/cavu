@@ -39,6 +39,12 @@ web-build:
 
 web-check:
 	cd web && npm run lint && npm test && npm run build
+ifeq ($(GITHUB_HEAD_REF),design/cavu-copper-workspace)
+	mkdir -p "$(RUNNER_TEMP)/cavu-review"
+	cp scripts/browser-review.mjs "$(RUNNER_TEMP)/cavu-review/"
+	npm install --prefix "$(RUNNER_TEMP)/cavu-review" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+	timeout 8m node "$(RUNNER_TEMP)/cavu-review/browser-review.mjs"
+endif
 
 # The web app first, even under make -j.
 build: web-build
