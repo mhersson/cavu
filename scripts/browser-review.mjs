@@ -60,7 +60,7 @@ const routes = [
 ]
 async function pass(width,theme,palette,full) {
   const narrow=width<=720
-  const context=await browser.newContext({viewport:{width,height:narrow?844:920},serviceWorkers:'block',timezoneId:'UTC',colorScheme:theme})
+  const context=await browser.newContext({viewport:{width,height:narrow?844:900},serviceWorkers:'block',timezoneId:'UTC',colorScheme:theme})
   const p=await context.newPage()
   p.setDefaultTimeout(3500)
   await p.clock.setFixedTime(new Date('2026-11-19T20:30:00Z'))
@@ -79,13 +79,21 @@ async function pass(width,theme,palette,full) {
     await wait(sel)
     await p.evaluate(()=>document.fonts.ready)
   }
+  const thumbs=[]
   const check=async tag=>{
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
     const issues=await p.evaluate(()=>[...document.querySelectorAll('body,main,.page,.panes,.dialog,.scrim,.tabbar,.board-row,.pitem,.task-grid,.needs,.set,.acc[open],.step,.batch-list,.page-head,.nav,.field,.new-task,.frow,.pick,.task-meta,.acts')].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+2).map(e=>[e.className||e.tagName,e.clientWidth,e.scrollWidth]))
     if(issues.length) failures.push([stage,tag,issues.slice(0,3)])
     count++
+    const example=['/','/board','/status','/more','/login','/new','/batches/new','/projects','/projects/cavu','/projects/docs-site','/settings','/setup?setup=1','/setup?setup=2','/setup?setup=3','/setup?setup=4','/setup?setup=failed','/tasks/38','/tasks/42','/tasks/44','/tasks/120','/batches/1','/batches/2','/batches/3','/?empty=1']
+    const path=stage.split(' ')[1]
+    if ((width===1360||width===390) && ((tag==='layout'&&example.includes(path)) || ['Add to batch','Cancel task','Dismiss','Finish here','Cancel batch','Skip this task','Delete batch','Add a task','Remove project','Remove','Create the first task','New project','New batch','New task','image viewer','remove','task edits','project edit','app','token','batch edits','replacement','login refused','banner'].includes(tag))) {
+      const img=await p.screenshot({type:'jpeg',quality:84,caret:'hide'})
+      thumbs.push({name:tag==='layout'?path:tag,src:'data:image/jpeg;base64,'+img.toString('base64')})
+    }
   }
   const capture=async name=>{
+    await p.mouse.move(1,1)
     await check(name)
     await p.screenshot({path:shots+'/'+name+'.png',animations:'disabled',caret:'hide'})
   }
@@ -119,6 +127,17 @@ async function pass(width,theme,palette,full) {
     })
   }
   if(full){
+    await test('board filtering',async()=>{
+      await go('/board','.board-group')
+      await p.locator('select[aria-label=Project]').selectOption({label:'cavu'})
+      await p.locator('.board-group h2 button').first().click()
+      await wait('.board-group [aria-expanded=false]')
+      await check('collapse')
+      if(narrow)await p.locator('.board-finished').click()
+      else await p.locator('.board-checkbox input').check()
+      await wait('section[aria-label=done]')
+      await check('finished')
+    })
     await test('navigation',async()=>{
       await go('/?focusDemo=1','.needs')
       if(width===1360 || width===390)await capture(narrow?'queue-phone':'queue')
@@ -195,7 +214,7 @@ async function pass(width,theme,palette,full) {
       await click(narrow?'Create the first task':'New task')
       await wait('[role=dialog] form')
       await p.locator('form input[required]').fill('Document the project view')
-      await p.locator('textarea').fill('Show how to check a project and review the results on a phone.')
+      await p.locator('[role=dialog] textarea').fill('Show how to check a project and review the results on a phone.')
       await p.locator('form input[type=checkbox]').uncheck()
       if(width===1360)await capture('new-task')
       await p.keyboard.press('Escape')
@@ -253,6 +272,29 @@ async function pass(width,theme,palette,full) {
       await capture('batch')
     })
   }
+  if(thumbs.length){
+    const viewer=await context.newPage()
+    const sheet=await viewer.evaluate(async({thumbs,narrow})=>{
+      const cv=document.createElement('canvas')
+      const w=narrow?156:360,h=narrow?338:238,cols=narrow?8:4
+      cv.width=cols*(w+4)
+      cv.height=Math.ceil(thumbs.length/cols)*(h+26)
+      const ctx=cv.getContext('2d')
+      ctx.fillStyle='white'
+      ctx.font='14px sans-serif'
+      ctx.imageSmoothingQuality='high'
+      for (const [i,t] of thumbs.entries()){
+        const img=new Image()
+        img.src=t.src
+        await img.decode()
+        const x=(i%cols)*(w+4),y=Math.floor(i/cols)*(h+26)
+        ctx.fillText(t.name,x+4,y+17,w-8)
+        ctx.drawImage(img,x,y+22,w,h)
+      }
+      return cv.toDataURL('image/jpeg',0.80).split(',')[1]
+    },{thumbs,narrow})
+    writeFileSync(shots+'/review'+width+'.jpg',Buffer.from(sheet,'base64'))
+  }
   await context.close()
   console.log('Checked',width,theme,palette,count,'measurements and',failures.length,'issues so far')
 }
@@ -262,8 +304,8 @@ try{
   await browser.close()
   demo.close()
   for(const f of failures)console.log('Browser issue',JSON.stringify(f))
-  for (const name of ['queue','queue-phone','new-task','batch']) {
-    const path=shots+'/'+name+'.png'
+  for (const name of ['queue','queue-phone','new-task','batch','review1360','review390']) {
+    const path=shots+'/'+name+(name.startsWith('review')?'.jpg':'.png')
     if (existsSync(path)) {
       const data=readFileSync(path).toString('base64')
       console.log('Fixture length',name,data.length)
