@@ -5,8 +5,8 @@ type Props = { title: string; group?: string; children?: ReactNode; summary?: Re
 
 export default function PageHead({ title, group, children, summary }: Props) {
   return (
-    <header>
-      <div className="page-head">
+    <header className="page-head">
+      <div className="page-heading">
         <div>
           {group && <div className="eyebrow">{group}</div>}
           <h1>{title}</h1>

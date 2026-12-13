@@ -414,7 +414,7 @@ function Page({ id }: { id: number }) {
         <Link to="/">Needs you</Link> / {task.project} / task {task.id}
       </div>
       {edit ? (
-        <div className="page-head">
+        <div className="page-head page-heading">
           <span className="field title-field">
             <input aria-label="Title" value={edit.title} onChange={(e) => set('title', e.target.value)} />
           </span>

@@ -138,7 +138,7 @@ function Page({ id }: { id: number }) {
   ].filter(Boolean)
   const rename = renaming !== null && (
     <form
-      className="page-head rename"
+      className="page-head page-heading rename"
       onSubmit={(e) => {
         e.preventDefault()
         if (renaming.trim()) void write((b) => editBatch(b, { name: renaming.trim() }))

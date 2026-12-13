@@ -4,16 +4,16 @@
   margin-bottom: 2px;
 }
 
-.task-page .page-head {
+.task-page .page-heading {
   gap: 10px;
   flex-wrap: wrap;
 }
 
-.task-page .page-head:has(.title-field) {
+.task-page .page-heading:has(.title-field) {
   padding-bottom: 12px;
 }
 
-.task-page .page-head h1 {
+.task-page .page-heading h1 {
   font-size: clamp(25px, 2.4vw, 34px);
   letter-spacing: -.035em;
 }
