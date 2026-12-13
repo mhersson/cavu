@@ -37,6 +37,11 @@ const prelude = [
   '(()=>{'+init + '\n' + [
     'VIEWS[120].body = "Please check the wrapping of long titles in the documentation."',
     'VIEWS[120].issue.trigger = "The issue needs a human to review the checklist."',
+    'if(query.has("full"))Object.assign(SETTINGS.defaults,{endpoint_url:"",endpoint_auth_header:"",effort_review:"",effort_strong:"",task_timeout_minutes:"45",task_max_turns:"100",verify_timeout_minutes:"10",ci_timeout_minutes:"30",task_budget_usd:"",daily_budget_usd:"",model_prices:"",runtime:"",ca_bundle_path:"",listen_address:"",skills_path:"",instructions_path:""})',
+    'if(query.has("long")){VIEWS[81].title="Layout".repeat(38);BATCHES[2].name="Layout".repeat(38);PROJECTS[0].secret_vars=["DOCS_PREVIEW"]}',
+    'if(query.has("history"))for(let i=0;i<35;i++)ROWS.push({...ROWS.find(r=>r.status==="done"),id:600+i,title:"Readme example "+i})',
+    'if(query.has("reject")){const ok=window.fetch;window.fetch=(i,o)=>o?.method==="POST"?Promise.resolve(json({error:"This fixture is read only."},409)):ok(i,o)}',
+    'if(query.has("badfilter")){const ok=window.fetch;window.fetch=(i,o)=>String(i).includes("project=missing")?Promise.resolve(json({error:"Unknown project."},400)):ok(i,o)}',
     'if (query.has("unused")) SETTINGS.forge_credentials.push({name:"docs-preview",kind:"token"})',
     'if (query.has("screen")) { const row=ROWS.find(r=>r.id===120); for(const item of [row,VIEWS[120]]) {item.needs="screen";item.issue.failure="No result available."} }',
     'if(query.has("loginerror")){const ok=window.fetch; window.fetch=(i,o)=>String(i).endsWith("/auth/login") ? Promise.resolve(json({error:"Sign in failed."},401)) : ok(i,o)}',
@@ -56,6 +61,9 @@ const routes = [
   ...[1,2,3,4,5,6,7,8,9].map(n=>['/batches/'+n,'.task-meta']),
   ['/?empty=1','.empty'], ['/tasks/120?screen=1','.needs'], ['/settings?mode=key','.creds'],
   ...['off','on','denied','unsupported','install-first'].map(p=>['/settings?push='+p,'.notify']),
+  ['/board?finished=1&history=1&q=Readme','.board-limit'], ['/board?project=missing&badfilter=1','.board-count[data-error=true]'],
+  ['/projects/cavu?long=1','.envcheck'], ['/tasks/81?long=1','.task-meta'], ['/batches/3?long=1','.task-meta'],
+  ['/settings?full=1&mode=key','#set-runtime'], ['/settings?full=1','#set-endpoint_url:disabled'],
   ['/tasks/999','.refused'], ['/batches/999','.refused'], ['/settings?error=1','.note.err'], ['/board?slow=1','[aria-busy=true]']
 ]
 async function pass(width,theme,palette,full) {
@@ -85,9 +93,8 @@ async function pass(width,theme,palette,full) {
     const issues=await p.evaluate(()=>[...document.querySelectorAll('body,main,.page,.panes,.dialog,.scrim,.tabbar,.board-row,.pitem,.task-grid,.needs,.set,.acc[open],.step,.batch-list,.page-head,.nav,.field,.new-task,.frow,.pick,.task-meta,.acts')].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+2).map(e=>[e.className||e.tagName,e.clientWidth,e.scrollWidth]))
     if(issues.length) failures.push([stage,tag,issues.slice(0,3)])
     count++
-    const example=['/','/board','/status','/more','/login','/new','/batches/new','/projects','/projects/cavu','/projects/docs-site','/settings','/setup?setup=1','/setup?setup=2','/setup?setup=3','/setup?setup=4','/setup?setup=failed','/tasks/38','/tasks/42','/tasks/44','/tasks/120','/batches/1','/batches/2','/batches/3','/?empty=1']
     const path=stage.split(' ')[1]
-    if ((width===1360||width===390) && ((tag==='layout'&&example.includes(path)) || ['Add to batch','Cancel task','Dismiss','Finish here','Cancel batch','Skip this task','Delete batch','Add a task','Remove project','Remove','Create the first task','New project','New batch','New task','image viewer','remove','task edits','project edit','app','token','batch edits','replacement','login refused','banner'].includes(tag))) {
+    if ((width===1360||width===390) && ((tag==='layout'&&/full=|history=|long=|badfilter=/.test(path)) || ['finished','subscription','endpoint fields','GitHub App','credential picker','keyboard move','refused form','filtered selection','no drafts','model replacement','replacement','project edit'].includes(tag))) {
       const img=await p.screenshot({type:'jpeg',quality:84,caret:'hide'})
       thumbs.push({name:tag==='layout'?path:tag,src:'data:image/jpeg;base64,'+img.toString('base64')})
     }
@@ -134,7 +141,10 @@ async function pass(width,theme,palette,full) {
       await wait('.board-group [aria-expanded=false]')
       await check('collapse')
       if(narrow)await p.locator('.board-finished').click()
-      else await p.locator('.board-checkbox input').check()
+      else {
+        await p.locator('.board-checkbox input').click()
+        await wait('.board-checkbox input:checked')
+      }
       await wait('section[aria-label=done]')
       await check('finished')
     })
@@ -170,6 +180,49 @@ async function pass(width,theme,palette,full) {
       if(narrow && (url.startsWith('/projects/')||url.startsWith('/settings'))) await openAll()
       await dialog(name)
     })
+    await test('setup choices',async()=>{
+      await go('/setup?setup=1','.step.open')
+      await p.getByRole('radio',{name:'A subscription'}).click()
+      await wait('form input[type=password]')
+      await check('subscription')
+      await p.getByRole('radio',{name:'A key and an endpoint'}).click()
+      await check('endpoint fields')
+      await go('/setup?setup=2','.step.open')
+      await click('Use a GitHub App instead')
+      await wait('input[type=file]')
+      await check('GitHub App')
+      await go('/setup?setup=3&unused=1','.step.open')
+      await check('credential picker')
+    })
+    await test('held order',async()=>{
+      await go('/batches/3','.batch-list')
+      await btn('Move task 1').focus()
+      await p.keyboard.press('Space')
+      await wait('li.held')
+      await p.keyboard.press('ArrowDown')
+      await check('keyboard move')
+      await p.keyboard.press('Escape')
+      await p.locator('li.held').waitFor({state:'detached'})
+    })
+    await test('rejected writes',async()=>{
+      for(const url of ['/new?reject=1','/batches/new?reject=1']){
+        await go(url,'form')
+        await p.locator('form input:not([type])').first().fill('Document the layout')
+        if(url.includes('batches'))await p.locator('.pick').first().click()
+        await click('Create')
+        await wait('.new-task-error')
+        await check('refused form')
+      }
+    })
+    await test('session navigation',async()=>{
+      await go('/more')
+      await click('Sign out')
+      await wait('.login')
+      await click('Sign in')
+      await wait('.needs')
+      await go('/no-such-route','.needs')
+      assert.equal(new URL(p.url()).pathname,'/')
+    })
     await test('sign-in',async()=>{
       await go('/login?loginerror=1')
       assert(await p.locator('#login-name').evaluate(el=>document.activeElement===el))
@@ -202,6 +255,10 @@ async function pass(width,theme,palette,full) {
       await p.locator('.pick').first().click()
       assert(await btn('Create').isEnabled())
       await check('selected')
+      await p.locator('.drafts input').fill('zero-result-example')
+      await wait('.pick-none')
+      await check('filtered selection')
+      assert(await btn('Create').isEnabled())
     })
     await test('empty draft list',async()=>{
       await go('/batches/new','.pick')
@@ -230,8 +287,10 @@ async function pass(width,theme,palette,full) {
       await wait('.rename')
       await check('batch edits')
       if(!narrow){
-        await go('/projects/cavu','.phead')
+        await go('/projects/cavu?long=1','.phead')
         await click('Edit')
+        await click('Remove DOCS_PREVIEW')
+        await wait('.secret .gone')
         await click('Add a secret')
         await check('project edit')
       }
@@ -257,6 +316,10 @@ async function pass(width,theme,palette,full) {
       await check('app')
       await click('Cancel')
       await click('Replace')
+      await wait('#set-endpoint_credential')
+      await check('model replacement')
+      await p.locator('.creds').getByRole('button',{name:'Replace'}).last().click()
+      await wait('#cred-token')
       await check('replacement')
     })
     await test('access ended',async()=>{
