@@ -1,15 +1,56 @@
 .task-page .crumb {
   color: var(--grey1);
-  font-size: 12.5px;
-  margin-bottom: 2px;
+  font: 12px/1.5 var(--font-mono);
+  margin-bottom: 5px;
+}
+
+.task-page header.page-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--bg3);
+}
+
+.task-page header .page-heading {
+  flex: 1 1 340px;
+  border: 0;
+}
+
+.task-page .page-heading {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.task-page .page-heading:has(.title-field) {
+  padding-bottom: 12px;
+}
+
+.task-page .page-heading h1 {
+  font-size: clamp(25px, 2.4vw, 34px);
+  letter-spacing: -.035em;
+  margin: 0;
+}
+
+.task-page .page-actions {
+  border-bottom: none;
+  padding: 0;
+  margin: 0;
+  justify-content: flex-start;
 }
 
 .task-page .task-meta {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg0);
+  border: 1px solid var(--bg3);
+  font: 12px/1.5 var(--font-mono);
   display: flex;
   gap: 16px;
   align-items: center;
   color: var(--grey2);
-  margin: 6px 0 14px;
+  margin: 12px 0 20px;
   flex-wrap: wrap;
 }
 
@@ -35,7 +76,8 @@
 }
 
 .task-page .title-field {
-  width: 100%;
+  flex: 1 1 320px;
+  min-width: 0;
   margin: 0;
 }
 
@@ -56,8 +98,10 @@
 }
 
 .task-page .waitline {
-  border-left: 3px solid var(--bg4);
-  padding: 4px 0 4px 12px;
+  box-shadow: inset 3px 0 var(--wait-yellow);
+  border-radius: 8px;
+  background: var(--bg-yellow);
+  padding: 10px 12px;
   color: var(--grey2);
   margin: 0 0 18px;
 }
@@ -114,9 +158,16 @@
 
 .task-page .task-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 350px;
-  gap: 34px;
+  grid-template-columns: minmax(0, 1fr) minmax(290px, 32%);
+  gap: 22px;
   align-items: start;
+}
+
+.task-grid > .rail:not(:empty) {
+  background: var(--bg0);
+  border-radius: 10px;
+  border: 1px solid var(--bg3);
+  padding: 16px;
 }
 
 .task-page h2.sec {
@@ -177,32 +228,12 @@
   padding-left: 0;
 }
 
-.task-page .acc {
-  border-top: 1px solid var(--bg2);
-  padding: 9px 0;
-  margin: 0;
-}
-
-.task-page .acc > summary {
-  color: var(--fg);
-  font-weight: 600;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.task-page .acc > section {
-  padding: 8px 0 0;
-  border-top: 0;
-}
-
 .task-page .acc h3 {
   display: none;
 }
 
 .task-page .acc + h2.sec {
-  border-top: 1px solid var(--bg2);
-  padding-top: 14px;
-  margin-top: 0;
+  margin-top: 24px;
 }
 
 .task-page .acc .kv {
@@ -235,9 +266,9 @@
   }
 
   .task-page .task-meta {
-    gap: 12px;
-    font-size: 13px;
-    margin: 4px 0 10px;
+    gap: 6px 12px;
+    font-size: 11.5px;
+    margin: 10px 0 14px;
   }
 
   .task-page .task-body {
@@ -257,12 +288,6 @@
   .task-page .batch-bar .here {
     font-size: 12.5px;
   }
-}
-
-/* Start while an image uploads, and Save while an edit is sent. */
-.task-page .btn:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* The images under the body, as wide as the body. */

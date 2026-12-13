@@ -53,6 +53,7 @@
 
   /* Waiting for you: yellow-tinted band above Work; the badge is shared with row, tab and project signals. */
   --wait-yellow: var(--yellow);
+  --accent: var(--aqua);
 }
 
 /* Copper - light palette */
@@ -167,6 +168,7 @@
   --orange: #fe640b; /* peach */
   --yellow: #df8e1d; /* yellow */
   --green: #40a02b; /* green */
+  --accent: #106a70;
   --aqua: #179299; /* teal */
   --blue: #1e66f5; /* blue */
   --purple: #8839ef; /* mauve */

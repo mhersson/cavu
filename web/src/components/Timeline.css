@@ -24,7 +24,7 @@
   height: 9px;
   border-radius: 50%;
   background: var(--bg-dim);
-  border: 2px solid var(--grey1);
+  border: 2px solid var(--accent);
 }
 
 .tl .run span {
@@ -36,7 +36,8 @@
   display: grid;
   grid-template-columns: 62px 118px minmax(0, 1fr);
   gap: 10px;
-  padding: 3px 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--bg2);
   align-items: baseline;
 }
 
@@ -94,8 +95,9 @@
 }
 
 .tl .said {
-  border-left: 3px solid var(--bg4);
-  padding: 2px 0 2px 12px;
+  background: var(--bg0);
+  border-radius: 8px;
+  padding: 10px 12px;
   margin: 6px 0;
   color: var(--grey2);
   font-size: 13px;
@@ -119,8 +121,7 @@
   padding-left: 18px;
 }
 
-/* the width at which useNarrow is true */
-@media (max-width: 720px) {
+@media (max-width: 1120px) {
   .tl {
     margin-left: 3px;
     padding-left: 13px;

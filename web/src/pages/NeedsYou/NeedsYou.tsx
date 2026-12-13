@@ -104,15 +104,14 @@ export default function NeedsYou() {
   const n = needing.length
   const wholes = needing.filter(whole).length
   const empty = lists !== null && n === 0 && !held
-  const sub = n ? some(n - wholes, wholes, 'waits', 'wait') + ' for you' + (narrow ? '.' : ', the most recent first.') : '\u00a0'
+  const sub = n ? some(n - wholes, wholes, 'waits', 'wait') + ' for you' + (narrow ? '.' : ', the most recent first.') : lists ? null : 'Loading tasks…'
   const nobody = some(working.length, batches.length, 'is', 'are') + ' working without you.'
   const others = working.length + batches.length
 
   if (narrow) {
     return (
       <div className="page needs-you">
-        <PageHead title="Needs you" />
-        <p className="sub">{sub}</p>
+        <PageHead group="Review queue" title="Needs you" summary={sub} />
         {empty ? (
           <div className="empty">
             <b>Nothing needs you.</b>
@@ -131,12 +130,11 @@ export default function NeedsYou() {
   const task = views.get(chosen)
   return (
     <div className="page needs-you">
-      <PageHead title="Needs you">
+      <PageHead group="Review queue" title="Needs you" summary={sub}>
         <button className="btn primary" onClick={() => setCreating(true)}>
           New task
         </button>
       </PageHead>
-      <p className="sub">{sub}</p>
       {empty && (
         <>
           <div className="empty">

@@ -76,7 +76,13 @@ function Page({ id }: { id: number }) {
     if (!ids || !batch || batch.task_ids.some((t) => ids.has(t))) void read()
   })
 
-  if (!batch) return <div className="page task-page batch-page">{missing && <p>{missing}</p>}</div>
+  if (!batch) {
+    return (
+      <div className="page task-page batch-page">
+        {missing ? <p role="alert" className="refused">{missing}</p> : <p className="mono" role="status">Loading batch…</p>}
+      </div>
+    )
+  }
 
   // One write with the batch as it was read; a 409 is never sent again, only read and said.
   async function write(send: (b: BatchView) => Promise<BatchView | undefined>, done?: (b: BatchView) => string) {
@@ -132,7 +138,7 @@ function Page({ id }: { id: number }) {
   ].filter(Boolean)
   const rename = renaming !== null && (
     <form
-      className="page-head rename"
+      className="page-head page-heading rename"
       onSubmit={(e) => {
         e.preventDefault()
         if (renaming.trim()) void write((b) => editBatch(b, { name: renaming.trim() }))

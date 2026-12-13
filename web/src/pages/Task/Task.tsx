@@ -257,7 +257,13 @@ function Page({ id }: { id: number }) {
   }
   const timeline = <Timeline events={events} read={stretches} onStretch={stretch} />
 
-  if (!task) return <div className="page task-page">{missing && <p>{missing}</p>}</div>
+  if (!task) {
+    return (
+      <div className="page task-page">
+        {missing ? <p role="alert" className="refused">{missing}</p> : <p className="mono" role="status">Loading task…</p>}
+      </div>
+    )
+  }
 
   async function act(action: 'start' | 'cancel' | 'restore') {
     setAsking(false)
@@ -408,7 +414,7 @@ function Page({ id }: { id: number }) {
         <Link to="/">Needs you</Link> / {task.project} / task {task.id}
       </div>
       {edit ? (
-        <div className="page-head">
+        <div className="page-head page-heading">
           <span className="field title-field">
             <input aria-label="Title" value={edit.title} onChange={(e) => set('title', e.target.value)} />
           </span>

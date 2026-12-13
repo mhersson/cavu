@@ -150,7 +150,7 @@ On a phone, use the bottom bar to open **Needs you**, **Status**, **New task**, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-needs-you-and-task-page-dark.png">
-  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two CAVU phone screens show tasks that need your attention and a running task's timeline. Both have a green New task button in the middle of the bottom bar.">
+  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two CAVU phone screens show tasks that need your attention and a running task's timeline. Both have a New task button in the middle of the bottom bar.">
 </picture>
 
 ### With the command line

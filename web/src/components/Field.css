@@ -9,7 +9,9 @@
 }
 
 .field.check input {
-  width: auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
 }
 
 .field.check label {

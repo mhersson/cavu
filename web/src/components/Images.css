@@ -86,10 +86,16 @@ details.sect[open] {
 .tile {
   position: relative;
   width: 132px;
+  max-width: 100%;
   border: 1px solid var(--bg2);
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg0);
+}
+
+.tile:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .tile-open {
@@ -132,8 +138,8 @@ details.sect[open] {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   border: 0;
   border-radius: 6px;
   display: grid;
@@ -198,6 +204,7 @@ details.sect[open] {
 
 .fline {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin: 10px 0 0;
@@ -238,7 +245,7 @@ details.sect[open] {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  width: 300px;
+  width: min(300px, 100%);
   margin: 0 auto;
   padding: 18px;
   border-radius: 10px;
@@ -286,8 +293,8 @@ details.sect[open] {
 }
 
 .viewer h2 {
-  font-size: 14px;
-  font-weight: 500;
+  font: 500 13px var(--font-mono);
+  color: var(--fg);
   padding: 0 10px 0 18px;
   align-content: center;
   overflow: hidden;
@@ -321,13 +328,15 @@ details.sect[open] {
   height: 100%;
   min-height: 0;
   object-fit: contain;
-  padding: 28px;
+  padding: 20px;
 }
 
 .vfoot {
   grid-column: 1 / -1;
   display: grid;
-  padding: 10px 14px 30px;
+  padding: 12px 16px max(16px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--bg3);
+  background: var(--bg0);
 }
 
 .vfoot .btn {
@@ -336,7 +345,7 @@ details.sect[open] {
 
 @media (max-width: 720px) {
   .tile {
-    width: calc((100% - 16px) / 3);
+    width: calc((100% - 8px) / 2);
   }
 
   .viewer h2 {

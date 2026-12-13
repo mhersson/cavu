@@ -1,21 +1,30 @@
 .more-list {
-  margin-top: 14px;
+  margin-top: 16px;
+  max-width: 600px;
+  border-radius: 10px;
+  border: 1px solid var(--bg3);
+  overflow: hidden;
+  background: var(--bg0);
 }
 
 .more-item {
   display: block;
   width: 100%;
   border: 0;
-  border-top: 1px solid var(--bg2);
+  outline-offset: -3px;
   background: transparent;
   text-align: left;
-  padding: 11px 4px;
+  padding: 15px 16px;
   color: var(--fg);
+}
+
+.more-item + .more-item {
+  border-top: 1px solid var(--bg3);
 }
 
 .more-item:hover {
   text-decoration: none;
-  background: var(--bg0);
+  background: var(--bg1);
 }
 
 .more-item .t1 {
@@ -32,5 +41,5 @@
 .more-version {
   margin-top: 18px;
   color: var(--grey1);
-  font-size: 12px;
+  font: 12px var(--font-mono);
 }

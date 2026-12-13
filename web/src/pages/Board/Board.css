@@ -4,7 +4,30 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.board-page .page-head { grid-area: head }
+.board-page header { grid-area: head }
+
+.board-page .page-actions {
+  margin-bottom: 0;
+}
+
+.board-group,
+.board-empty {
+  background: var(--bg0);
+  border: 1px solid var(--bg3);
+  border-radius: 10px;
+}
+
+.board-group h2 button[aria-expanded=true] {
+  border-radius: 9px 9px 0 0;
+}
+
+.board-row:last-child {
+  border-radius: 0 0 9px 9px;
+}
+
+.board-row:focus-within {
+  outline: 2px solid var(--accent);
+}
 .board-count { grid-area: count }
 #board-list { grid-area: list }
 
@@ -25,7 +48,7 @@
   min-width: 0;
   padding: 0 11px;
   border: 1px solid var(--bg3);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--bg0);
   color: var(--grey1);
 }
@@ -108,7 +131,7 @@
   min-height: 38px;
   padding: 7px 13px;
   border: none;
-  border-radius: 6px;
+  border-radius: 9px;
   background: var(--bg1);
   color: var(--fg);
   font-size: 14px;
@@ -142,7 +165,7 @@
 
 .board-row:not(:has(.row-project)) { grid-template-columns: minmax(4ch, max-content) minmax(0, 1fr) 0 12px }
 .board-row + .board-row { border-top: 1px solid var(--bg2) }
-.board-row:hover { background: var(--bg0); text-decoration: none }
+.board-row:hover { background: var(--bg1); text-decoration: none }
 .row-id { grid-area: id; color: var(--grey1); font: 12px/1.45 var(--font-mono) }
 .row-title { grid-area: title; font-size: 15px; font-weight: 550; overflow-wrap: anywhere }
 .row-project, .row-action, .row-wait {
@@ -154,7 +177,7 @@
   overflow-wrap: anywhere;
 }
 
-.row-project { grid-area: project }
+.row-project { grid-area: project; font: 12px var(--font-mono) }
 .row-action { color: var(--wait-yellow) }
 .row-notes { grid-area: notes; display: grid; gap: 2px; margin-top: 3px }
 .board-row .ic { align-self: flex-start; width: 13px; height: 13px; margin-top: 2px }
@@ -206,14 +229,14 @@
   font-size: 13.5px;
 }
 
-.batch-tasks a:hover { background: var(--bg0); text-decoration: none }
+.batch-tasks a:hover { background: var(--bg1); text-decoration: none }
 .batch-tasks a[aria-current] { background: var(--bg1) }
 .batch-tasks .pos { grid-area: pos; text-align: right; color: var(--grey1); font: 12px var(--font-mono) }
 .batch-tasks .st { grid-area: mark; font-size: 12.5px }
 .batch-tasks .title { grid-area: title; min-width: 0; overflow-wrap: anywhere }
 .batch-tasks .fact { grid-area: fact; max-width: 28ch; color: var(--grey2); font-size: 12.5px; text-align: right }
 .batch-tasks .fact.act { color: var(--wait-yellow) }
-.batch-error { padding: 4px 8px; color: var(--grey2); font-size: 13px }
+.batch-error { padding: 4px 8px; color: var(--red); font-size: 13px }
 .batch-tasks + .board-row { border-top: 1px solid var(--bg2) }
 
 /* A draft: its title's link covers the row, and Add to batch, on its second line, sits above it. */
@@ -236,7 +259,7 @@
 
 .board-row .row-add .ic { align-self: center; width: 12px; height: 12px; margin: 0 }
 .board-note { margin: 0 0 12px; padding: 4px 0 4px 12px; border-left: 3px solid var(--aqua); color: var(--grey2) }
-.board-empty { display: grid; justify-items: center; gap: 12px; padding: 40px 12px; border-block: 1px solid var(--bg2) }
+.board-empty { display: grid; justify-items: center; gap: 12px; padding: 40px 12px; }
 .board-limit { margin: 0 0 10px; color: var(--grey2); font-size: 13px }
 
 @media (max-width: 720px) {
@@ -245,15 +268,15 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .board-page .page-head { align-items: center; margin-bottom: 5px }
-  .board-filters { display: block; margin: 0 }
+  .board-page .page-actions { padding: 0; border: 0; justify-content: flex-start }
+  .board-filters { display: block; margin: 0 0 4px }
   .board-search { height: 44px }
   .board-search button { width: 44px; margin-right: -10px }
   .board-page .board-count { align-self: center; margin: 0; font-size: 13px }
   .board-count span { display: none }
 
   .board-page .project-picker {
-    max-width: 65%;
+    max-width: 100%;
     height: 44px;
     padding: 0 6px;
     gap: 6px;
@@ -304,4 +327,12 @@
   margin-right: 6px;
   vertical-align: -1px;
   color: var(--grey1);
+}
+
+.board-count[aria-busy=true] {
+  font: 12px/1.5 var(--font-mono);
+}
+
+.board-count[data-error=true] {
+  color: var(--red);
 }

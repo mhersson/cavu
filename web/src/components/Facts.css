@@ -9,15 +9,17 @@
 }
 
 .rail h3 {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 0 0 6px;
+  font: 500 11px var(--font-mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--grey2);
+  margin: 0 0 10px;
 }
 
 .kv {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 3px 14px;
+  gap: 6px 14px;
   margin: 0;
 }
 
@@ -43,6 +45,9 @@
 }
 
 .finding {
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg-dim);
   font-size: 13px;
   margin: 0 0 8px;
 }

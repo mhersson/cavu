@@ -90,14 +90,14 @@ export default function Projects() {
         <div className="crumb">
           <Link to="/projects">Projects</Link> / {name}
         </div>
-        {project && <PageHead title={project.name} />}
+        {project && <PageHead group="Project" title={project.name} />}
         {view}
       </div>
     )
   if (narrow)
     return (
       <div className="page projects-page">
-        <PageHead title="Projects" />
+        <PageHead group="Workspace" title="Projects" />
         <p className="sub">{projects ? `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}.` : '\u00a0'}</p>
         <nav className="plist flat" aria-label="Projects">
           {list.map((p) => (
@@ -115,13 +115,12 @@ export default function Projects() {
 
   return (
     <div className="page projects-page">
-      <PageHead title="Projects">
+      <PageHead group="Workspace" title="Projects">
         <button className="btn primary" onClick={() => setCreating(true)}>
           New project
         </button>
       </PageHead>
       {creating && <NewProject onClose={() => setCreating(false)} onCreated={created} />}
-      <p className="sub">{'\u00a0'}</p>
       <div className="panes">
         <nav className="plist" aria-label="Projects">
           {list.map((p) => (

@@ -7,7 +7,7 @@ export default function NewBatch() {
   const navigate = useNavigate()
   return (
     <div className="page">
-      <PageHead title="New batch" />
+      <PageHead group="Workspace" title="New batch" />
       <NewBatchForm onNewTask={() => navigate('/new')} />
     </div>
   )

@@ -4,5 +4,13 @@
 }
 
 .page > .new-task {
+  background: var(--bg0);
+  border-radius: 10px;
+  border: 1px solid var(--bg3);
+  padding: clamp(14px, 3vw, 22px);
   margin-top: 18px;
+}
+
+.page:has(> .new-task) {
+  max-width: 760px;
 }

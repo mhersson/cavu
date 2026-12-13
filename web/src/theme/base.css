@@ -103,7 +103,7 @@ body {
 }
 
 a {
-  color: var(--aqua);
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -131,7 +131,7 @@ code,
 }
 
 :focus-visible {
-  outline: 2px solid var(--aqua);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -156,37 +156,46 @@ code,
 }
 
 .brand {
-  font-weight: 650;
-  letter-spacing: 0.16em;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--fg);
+  font: 650 18px var(--font-sans);
+  letter-spacing: .04em;
+}
+
+.brand svg {
+  width: 30px;
+  color: var(--accent);
 }
 
 .btn {
   border: 1px solid var(--bg4);
   background: var(--bg1);
   color: var(--fg);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 5px 12px;
   font-size: 13px;
   font-weight: 500;
-  white-space: nowrap;
+  max-width: 100%;
+  text-align: center;
   display: inline-block;
 }
 
-.btn:hover {
+.btn:where(:hover:not(:disabled)) {
   background: var(--bg2);
   text-decoration: none;
 }
 
 .btn.primary {
-  background: var(--green);
-  border-color: var(--green);
+  background: var(--accent);
+  border-color: var(--accent);
   color: var(--bg0);
   font-weight: 600;
 }
 
-.btn.primary:hover {
-  background: color-mix(in oklab, var(--green) 88%, var(--fg));
+.btn.primary:where(:hover:not(:disabled)) {
+  background: color-mix(in oklab, var(--accent) 88%, var(--fg));
 }
 
 .btn.danger {
@@ -195,10 +204,28 @@ code,
   color: var(--fg);
 }
 
+.btn.danger:hover:not(:disabled) {
+  border-color: var(--red);
+  background: var(--bg-red);
+  color: var(--red);
+}
+
+.btn:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: .58;
+  cursor: not-allowed;
+}
+
+input {
+  accent-color: var(--accent);
+}
+
 .btn.link {
   background: transparent;
   border-color: transparent;
-  color: var(--aqua);
+  color: var(--accent);
   padding-left: 2px;
   padding-right: 2px;
 }
@@ -214,15 +241,24 @@ code,
   margin-bottom: 4px;
 }
 
-.field input,
-.field select,
-.field textarea {
+.field :is(input, select, textarea),
+.in,
+.drafts input[type=search],
+.needs textarea {
   background: var(--bg0);
   color: var(--fg);
   border: 1px solid var(--bg3);
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
   width: 100%;
+}
+
+:is(.field, .dialog, .set, .detail, .needs, .acc) :is(input, select, textarea):focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .field input::placeholder,
@@ -240,14 +276,14 @@ code,
   border: 1px solid var(--bg3);
   background: var(--bg1);
   color: var(--grey2);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 4px 9px;
   font-size: 12.5px;
 }
 
 .seg button.on {
-  background: var(--bg-blue);
-  border-color: var(--blue);
+  background: var(--bg-aqua);
+  border-color: var(--accent);
   color: var(--fg);
 }
 
@@ -260,6 +296,11 @@ code,
 
 /* Safari on iOS zooms into a field whose text is under 16 px; the floor must win over the class rules that set smaller text. */
 @media (max-width: 720px) {
+  .btn,
+  .seg button {
+    min-height: 40px;
+  }
+
   input,
   select,
   textarea {
