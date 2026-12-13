@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/needs-you-dark.png">
-  <img src="docs/images/needs-you-light.png" alt="CAVU's Needs you page on a desktop: five tasks wait for a person, and the chosen one shows the agent's two questions, each with the answer the agent would assume, a field for the answer, and the buttons Answer and Use its assumptions.">
+  <img src="docs/images/needs-you-light.png" alt="Needs you lists five tasks. The selected footer task shows two questions, the proposed answers and a field for a reply.">
 </picture>
 
 CAVU stands for "Containerized Agents, Verified, Unattended", and is pronounced "KAV-oo". In aviation the same letters mean "ceiling and visibility unlimited".
@@ -129,7 +129,7 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/task-page-dark.png">
-      <img src="docs/images/task-page-light.png" width="720" alt="A task's page: its pull request is ready for review, with the button Open pull request; under What happened, the timeline of its run step by step; beside it the pull request, the change's files and the review's findings.">
+      <img src="docs/images/task-page-light.png" width="720" alt="A task ready for review shows its timeline beside the pull request, changed files and review findings.">
     </picture>
 
 11. **When CAVU needs you.** **Needs you**, the first page, lists the tasks that wait for you, the most recent first, and on a desktop the navigation shows how many. Each says what it needs:
@@ -143,14 +143,14 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
-      <img src="docs/images/board-light.png" width="720" alt="The Board lists tasks under collapsible status headings, with search and project filters above the list. Each row shows the task number, title, project and any wait or action needed.">
+      <img src="docs/images/board-light.png" width="720" alt="The Board groups ten open tasks by status. Search and project filters sit above the list, and the Blocked group is collapsed.">
     </picture>
 
 On a phone, use the bottom bar to open **Needs you**, **Status**, **New task**, **Projects** or **More**. See [Running the server](docs/running.md) to connect your phone to CAVU.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-needs-you-and-task-page-dark.png">
-  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two CAVU phone screens show tasks that need your attention and a running task's timeline. Both have a New task button in the middle of the bottom bar.">
+  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two phone screens show the Needs you queue and a running task with attachments and a timeline. Both have New task in the bottom bar.">
 </picture>
 
 ### With the command line
