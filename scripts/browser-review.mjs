@@ -39,6 +39,7 @@ const prelude = [
     'VIEWS[120].issue.trigger = "The issue needs a human to review the checklist."',
     'if(query.has("full"))Object.assign(SETTINGS.defaults,{endpoint_url:"",endpoint_auth_header:"",effort_review:"",effort_strong:"",task_timeout_minutes:"45",task_max_turns:"100",verify_timeout_minutes:"10",ci_timeout_minutes:"30",task_budget_usd:"",daily_budget_usd:"",model_prices:"",runtime:"",ca_bundle_path:"",listen_address:"",skills_path:"",instructions_path:""})',
     'if(query.has("long")){VIEWS[81].title="Layout".repeat(38);BATCHES[2].name="Layout".repeat(38);PROJECTS[0].secret_vars=["DOCS_PREVIEW"]}',
+    'if(query.has("nobatch"))for (const b of BATCHES) if(b.status==="draft")b.status="done"',
     'if(query.has("history"))for(let i=0;i<35;i++)ROWS.push({...ROWS.find(r=>r.status==="done"),id:600+i,title:"Readme example "+i})',
     'if(query.has("reject")){const ok=window.fetch;window.fetch=(i,o)=>o?.method==="POST"?Promise.resolve(json({error:"This fixture is read only."},409)):ok(i,o)}',
     'if(query.has("badfilter")){const ok=window.fetch;window.fetch=(i,o)=>String(i).includes("project=missing")?Promise.resolve(json({error:"Unknown project."},400)):ok(i,o)}',
@@ -94,7 +95,7 @@ async function pass(width,theme,palette,full) {
     if(issues.length) failures.push([stage,tag,issues.slice(0,3)])
     count++
     const path=stage.split(' ')[1]
-    if ((width===1360||width===390) && ((tag==='layout'&&/full=|history=|long=|badfilter=/.test(path)) || ['finished','subscription','endpoint fields','GitHub App','credential picker','keyboard move','refused form','filtered selection','no drafts','model replacement','replacement','project edit'].includes(tag))) {
+    if ((width===1360||width===390) && ((tag==='layout'&&/full=|history=|long=|badfilter=/.test(path)) || ['no batch available','preselected draft','finished','subscription','endpoint fields','GitHub App','credential picker','keyboard move','refused form','filtered selection','no drafts','model replacement','replacement','project edit'].includes(tag))) {
       const img=await p.screenshot({type:'jpeg',quality:84,caret:'hide'})
       thumbs.push({name:tag==='layout'?path:tag,src:'data:image/jpeg;base64,'+img.toString('base64')})
     }
@@ -180,6 +181,16 @@ async function pass(width,theme,palette,full) {
       if(narrow && (url.startsWith('/projects/')||url.startsWith('/settings'))) await openAll()
       await dialog(name)
     })
+    await test('batch from task',async()=>{
+      await go('/tasks/81?nobatch=1','.task-meta')
+      await click('Add to batch')
+      await wait('.no-drafts')
+      await check('no batch available')
+      await p.locator('[role=dialog]').getByRole('button',{name:'New batch'}).click()
+      await wait('.new-batch .pick input:checked')
+      await check('preselected draft')
+      await p.keyboard.press('Escape')
+    })
     await test('setup choices',async()=>{
       await go('/setup?setup=1','.step.open')
       await p.getByRole('radio',{name:'A subscription'}).click()
@@ -255,7 +266,7 @@ async function pass(width,theme,palette,full) {
       await p.locator('.pick').first().click()
       assert(await btn('Create').isEnabled())
       await check('selected')
-      await p.locator('.drafts input').fill('zero-result-example')
+      await p.locator('.drafts input[type=search]').fill('zero-result-example')
       await wait('.pick-none')
       await check('filtered selection')
       assert(await btn('Create').isEnabled())
