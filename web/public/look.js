@@ -7,11 +7,12 @@
       return null
     }
   }
+  var palette = read('palette')
   var theme = read('theme')
   if (theme !== 'dark' && theme !== 'light') {
     theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   }
   var root = document.documentElement
   root.dataset.theme = theme
-  root.dataset.palette = read('palette') === 'catppuccin' ? 'catppuccin' : 'copper'
+  root.dataset.palette = palette === 'catppuccin' || palette === 'copper' ? palette : 'stratus'
 })()

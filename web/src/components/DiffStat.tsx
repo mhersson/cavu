@@ -24,9 +24,18 @@ function StatLine({ line }: { line: string }) {
 export default function DiffStat({ lines }: { lines: string[] }) {
   if (lines.length === 0) return null
   const files = lines.slice(0, -1)
+  const summary = lines[lines.length - 1].trim()
+  const added = Number(summary.match(/(\d+) insertions?\(\+\)/)?.[1] ?? 0)
+  const removed = Number(summary.match(/(\d+) deletions?\(-\)/)?.[1] ?? 0)
   return (
     <>
-      <div className="stat">
+      {added + removed > 0 && (
+        <svg aria-hidden="true" className="change-balance" viewBox={`0 0 ${added + removed} 1`} preserveAspectRatio="none">
+          <rect width={added} height="1" fill="var(--green)" />
+          <rect x={added} width={removed} height="1" fill="var(--red)" />
+        </svg>
+      )}
+      <div className="stat" tabIndex={0}>
         {files.map((l, i) => (
           <span key={i}>
             <StatLine line={l} />
@@ -35,7 +44,7 @@ export default function DiffStat({ lines }: { lines: string[] }) {
         ))}
       </div>
       <div className="stat-totals">
-        {mark(lines[lines.length - 1].trim(), totals, (r) => (r.endsWith('(+)') ? 'add' : 'del'))}
+        {mark(summary, totals, (r) => (r.endsWith('(+)') ? 'add' : 'del'))}
       </div>
     </>
   )

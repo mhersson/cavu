@@ -1,11 +1,11 @@
 .set-page .col {
-  max-width: 1000px;
+  max-width: 1160px;
   margin: 0 auto;
 }
 
 .set-grid {
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr);
+  grid-template-columns: clamp(170px, 18vw, 235px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -13,19 +13,27 @@
 .set-nav {
   position: sticky;
   top: 12px;
-  border-left: 1px solid var(--bg3);
+  background: var(--bg0);
+  padding: 8px;
+  border-radius: 15px;
+  border: 1px solid var(--bg3);
+  box-shadow: var(--lift);
 }
 
 .set-nav a {
-  display: block;
-  padding: 7px 12px;
-  font-size: 13px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 10px;
+  font-size: 14px;
+  border-radius: 9px;
   color: var(--grey2);
+  font-weight: 530;
 }
 
 .set-nav a:is(:hover, :focus-visible) {
   color: var(--accent);
-  box-shadow: inset 3px 0;
+  background: var(--bg-aqua);
   text-decoration: none;
 }
 
@@ -33,8 +41,9 @@
   scroll-margin-top: 16px;
   background: var(--bg0);
   border: 1px solid var(--bg3);
-  padding: 18px 20px;
-  border-radius: 10px;
+  padding: 23px 26px;
+  box-shadow: var(--lift);
+  border-radius: 16px;
   margin-bottom: 16px;
 }
 
@@ -56,15 +65,16 @@
   grid-template-columns: minmax(130px, 29%) minmax(0, 1fr);
   gap: 8px 16px;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 14px;
 }
 
 .frow > label {
   color: var(--grey2);
+  font-weight: 530;
 }
 
 .frow.off {
-  opacity: 0.55;
+  color: var(--grey0);
 }
 
 .set-page .pair {
@@ -138,6 +148,7 @@
 
 .set-page .creds td.wait {
   color: var(--grey2);
+  font-weight: 530;
 }
 
 .set-page .creds td.cacts {
@@ -193,3 +204,14 @@
     align-self: center;
   }
 }
+
+.set > section:target { box-shadow: 0 0 0 3px var(--bg-aqua) }
+.set .save { min-width: 86px }
+.set-nav .ic { width: 18px; height: 18px; color: var(--accent) }
+.set-page .frow.off .in { background: var(--bg2) }
+.set-page .creds .btn { margin-block: 3px }
+.set-page .secret .btn { margin-left: auto }
+.set-page .set-grid > .set { min-width: 0 }
+.set .addcred { border: 1px solid var(--bg3); border-radius: 13px; padding: 18px }
+
+.set summary .ic { color: var(--accent); width: 18px; height: 18px }

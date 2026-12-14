@@ -1,142 +1,99 @@
 .tl {
-  border-left: 1px solid var(--bg3);
-  margin-left: 4px;
-  padding-left: 16px;
+  border: 1px solid var(--bg3);
+  border-radius: 16px;
+  background: var(--bg0);
+  padding: 6px 21px;
+  box-shadow: var(--lift);
+  container-type: inline-size;
 }
-
+.tl:empty { display: none }
 .tl .run {
-  position: relative;
-  font-size: inherit;
-  font-weight: 600;
-  margin: 18px 0 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 620;
+  letter-spacing: -.015em;
+  padding: 10px 15px;
+  margin: 3px -10px;
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--bg-aqua);
 }
-
-.tl .run:first-child {
-  margin-top: 0;
-}
-
-.tl .run::before {
-  content: "";
-  position: absolute;
-  left: -21px;
-  top: 7px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--bg-dim);
-  border: 2px solid var(--accent);
-}
-
-.tl .run span {
-  font-weight: 400;
-  color: var(--grey2);
-}
-
+.tl .run span { color: var(--grey2); font-size: 13px; font-weight: 450 }
 .tl .ev {
   display: grid;
-  grid-template-columns: 62px 118px minmax(0, 1fr);
-  gap: 10px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--bg2);
-  align-items: baseline;
-}
-
-.tl .ev .t,
-.tl .ev .ty {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--grey1);
-  letter-spacing: 0;
-}
-
-.tl .ev .tx {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.tl .ev.agent .tx {
-  color: var(--grey2);
-}
-
-.tl .ev.stopped .tx {
-  font-weight: 600;
-}
-
-.tl .ev.user .ty {
-  color: var(--wait-yellow);
-}
-
-.tl details {
-  margin: 4px 0;
-}
-
-.tl summary {
-  cursor: pointer;
-  color: var(--aqua);
+  grid-template-columns: 28px 135px minmax(0,1fr) 60px;
+  grid-template-areas: "icon type text time";
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
   font-size: 13px;
 }
-
-.tl .fold > summary {
-  color: var(--grey2);
-}
-
-.tl pre.out {
-  background: var(--bg0);
-  border: 1px solid var(--bg2);
-  border-radius: 6px;
-  padding: 10px 12px;
-  margin: 6px 0 4px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
+.tl .ev + .ev { border-top: 1px solid var(--bg2) }
+.tl .ev .t {
+  grid-area: time;
+  text-align: right;
+  font: 11.5px/28px var(--font-mono);
   letter-spacing: 0;
-  overflow: auto;
-  max-height: 260px;
+  color: var(--grey0);
 }
-
+.tl .ev .ty { grid-area: type; font-weight: 595; padding-top: 4px }
+.tl .ty::first-letter, .tl .run span::first-letter { text-transform: uppercase }
+.tl .ev .tx {
+  grid-area: text;
+  min-width: 0;
+  color: var(--grey2);
+  overflow-wrap: anywhere;
+  padding-top: 4px;
+}
+.tl .event-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--bg-aqua);
+}
+.tl [data-kind=warning] .event-icon { color: var(--red); background: var(--bg-red) }
+.tl [data-kind=check] .event-icon { color: var(--green); background: var(--bg-green) }
+.tl [data-kind=code] .event-icon, .tl [data-kind=review] .event-icon { color: var(--purple); background: var(--bg-purple) }
+.tl .ev.stopped .tx { font-weight: 600; color: var(--red) }
+.tl details { margin: 5px 0 }
+.tl summary { color: var(--accent); font-size: 13px; font-weight: 520 }
+.tl .fold > summary {
+  background: var(--bg1);
+  border-radius: 8px;
+  padding: 9px 12px;
+  color: var(--grey2);
+  margin-left: 40px;
+}
+.tl .fold[open] { border-left: 2px solid var(--bg3); padding-left: 12px; margin-left: 13px }
+.tl .fold[open] > summary { margin-left: 0 }
 .tl .said {
-  background: var(--bg0);
+  background: var(--bg1);
   border-radius: 8px;
   padding: 10px 12px;
   margin: 6px 0;
   color: var(--grey2);
   font-size: 13px;
 }
-
-.tl .said > ul {
-  margin: 4px 0;
-  padding-left: 18px;
-}
-
-/* Rendered Markdown sits tighter in the timeline than in a task's body. */
-.tl .md > * + * {
-  margin-top: 4px;
-}
-
-.tl .md > * + :is(h2, h3, h4) {
-  margin-top: 8px;
-}
-
-.tl .md :is(ul, ol) {
-  padding-left: 18px;
-}
-
-@media (max-width: 1120px) {
-  .tl {
-    margin-left: 3px;
-    padding-left: 13px;
-  }
-
-  .tl .run::before {
-    left: -18px;
-  }
-
+.tl .said > ul { margin: 4px 0; padding-left: 18px }
+.tl .md > * + * { margin-top: 4px }
+.tl .md > * + :is(h2, h3, h4) { margin-top: 8px }
+.tl .md :is(ul, ol) { padding-left: 18px }
+@container (max-width: 540px) {
   .tl .ev {
-    grid-template-columns: 54px minmax(0, 1fr);
-    gap: 0 8px;
+    grid-template-columns: 28px minmax(0,1fr) auto;
+    grid-template-areas: "icon type time" "icon text text";
+    gap: 0 9px;
   }
-
-  .tl .ev .tx {
-    grid-column: 2;
-  }
+  .tl .ev .tx { padding-top: 0 }
+}
+@media (max-width: 720px) {
+  .tl { padding: 4px 14px }
+  .tl .fold > summary { margin-left: 0 }
 }

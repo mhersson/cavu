@@ -1,5 +1,5 @@
 .needs-you .panes {
-  grid-template-columns: minmax(225px, 41%) minmax(0, 1fr);
+  grid-template-columns: minmax(240px, 38%) minmax(0, 1fr);
 }
 
 .needs-you .plist h3 {
@@ -11,7 +11,7 @@
 }
 
 .needs-you .pitem {
-  padding: 13px 15px;
+  padding: 14px;
 }
 
 .needs-you .pitem:has(+ h3) {
@@ -22,7 +22,7 @@
 .needs-you .pitem .t2 {
   display: block;
   color: var(--grey1);
-  font: 11.5px/1.55 var(--font-mono);
+  font-size: 12.5px;
   margin-top: 3px;
 }
 
@@ -40,8 +40,11 @@
 }
 
 .needs-you .detail:not(:empty) {
-  padding: clamp(16px, 2vw, 24px);
-  border-radius: 10px;
+  position: sticky;
+  top: 12px;
+  padding: clamp(18px, 2vw, 30px);
+  border-radius: 16px;
+  box-shadow: var(--lift);
   border: 1px solid var(--bg3);
   background: var(--bg0);
 }
@@ -129,4 +132,43 @@
 
 .needs-you header + .empty {
   margin-top: 14px;
+}
+
+.needs-you .plist .pitem { margin-bottom: 2px }
+.needs-you .plist h3 { padding-inline: 14px }
+.needs-you .pitem + .pitem:not(:hover,[aria-current],.pitem[aria-current] + *) {
+  border-top-color: var(--bg2);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.needs-you .pitem .t1 { font-size: 15px }
+.needs-you .detail .kind { font-weight: 600; font-size: 14px }
+.needs-you .detail h2 { font-size: clamp(21px, 2vw, 27px); margin: 14px 0 8px }
+.needs-you .detail .meta { margin-bottom: 24px }
+.needs-you .detail .lead { padding-top: 21px; border-top: 1px solid var(--bg3); font-weight: 530 }
+.needs-you .detail .lead .sug { font-weight: 420; font-size: 14px; margin-top: 6px }
+.needs-you .detail textarea { padding: 13px; min-height: 116px; margin-top: 20px }
+.needs-you .detail .btn.primary { min-width: 96px }
+.needs-you .empty {
+  border-radius: 16px;
+  text-align: center;
+  box-shadow: var(--lift);
+  padding: 40px max(20px, 12%);
+}
+.needs-you .empty b { font-size: 21px; letter-spacing: -.03em; margin-bottom: 6px }
+.needs-you .empty b::before, .board-empty strong::before {
+  content: "✓";
+  font-size: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bg-green);
+  color: var(--green);
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 12px;
+}
+@media (max-width: 1100px) {
+  .needs-you .pitem { gap: 8px; padding: 12px 8px }
+  .needs-you .pitem .t1 { font-size: 14px }
 }

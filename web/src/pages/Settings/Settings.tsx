@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '../../api/client.ts'
 import type { Settings as Saved } from '../../api/types.ts'
+import { GitHubIcon, SymbolIcon } from '../../components/icons.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import { useNarrow } from '../../components/useNarrow.ts'
 import { useLook } from '../../theme/theme.ts'
@@ -10,9 +11,20 @@ import Credentials from './Credentials.tsx'
 import Notifications from './Notifications.tsx'
 import './Settings.css'
 
+const icons: Record<string, ReactNode> = {
+  endpoint: <SymbolIcon name="terminal" />,
+  models: <SymbolIcon name="box" />,
+  limits: <SymbolIcon name="clock" />,
+  github: <GitHubIcon />,
+  commits: <SymbolIcon name="branch" />,
+  server: <SymbolIcon name="settings" />,
+  browser: <SymbolIcon name="screen" />,
+}
+
 const palettes: [Look['palette'], string][] = [
-  ['copper', 'Copper'],
+  ['stratus', 'Stratus'],
   ['catppuccin', 'Catppuccin'],
+  ['copper', 'Copper'],
 ]
 
 const themes: [Look['theme'], string][] = [
@@ -288,8 +300,7 @@ export default function Settings() {
   return (
     <div className="page set-page">
       <div className="col">
-        <PageHead group="Instance" title="Settings" />
-        <p className="sub">They hold for every project. A project can set its own limits.</p>
+        <PageHead group="Instance" title="Settings" summary="Defaults for all projects. Each project can set its own limits." />
         {failed && (
           <p role="alert" className="note err">
             {failed}
@@ -299,17 +310,17 @@ export default function Settings() {
           <div className="set">
             {parts.map((p, i) => (
               <details key={p.id} className="acc" open={i === 0}>
-                <summary>{p.title}</summary>
+                <summary>{icons[p.id]}{p.title}</summary>
                 <section>{p.body}</section>
               </details>
             ))}
           </div>
         ) : (
           <div className="set-grid">
-            <nav className="set-nav">
+            <nav className="set-nav" aria-label="Settings sections">
               {parts.map((p) => (
                 <a key={p.id} href={'#' + p.id}>
-                  {p.title}
+                  {icons[p.id]}{p.title}
                 </a>
               ))}
             </nav>

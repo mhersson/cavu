@@ -1,3 +1,5 @@
+import Segments from '../../components/Segments.tsx'
+
 export default function Choice<T extends string>({ id, label, options, value, onChange }: {
   id: string
   label: string
@@ -8,13 +10,7 @@ export default function Choice<T extends string>({ id, label, options, value, on
   return (
     <div className="frow">
       <label id={id}>{label}</label>
-      <div className="seg" role="radiogroup" aria-labelledby={id}>
-        {options.map(([v, text]) => (
-          <button key={v} role="radio" aria-checked={v === value} className={v === value ? 'on' : ''} onClick={() => onChange(v)}>
-            {text}
-          </button>
-        ))}
-      </div>
+      <Segments label={label} options={options} value={value} onChange={onChange} />
     </div>
   )
 }

@@ -103,10 +103,10 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
   return (
     <div className="page board-page">
       <PageHead group="Workspace" title={title}>
-        {narrow ? picker : (
+        {!narrow && (
           <>
-            <button className="btn" onClick={() => newBatch(null)}>New batch</button>
-            <button className="btn primary" onClick={() => setCreating('task')}>New task</button>
+            <button className="btn" onClick={() => newBatch(null)}><ListIcon />New batch</button>
+            <button className="btn primary" onClick={() => setCreating('task')}><AddIcon />New task</button>
           </>
         )}
       </PageHead>
@@ -127,13 +127,11 @@ export default function Board({ title = 'Board' }: { title?: 'Board' | 'Status' 
             <button type="button" aria-label="Clear search" onClick={clearSearch}><XIcon /></button>
           )}
         </div>
+        {picker}
         {!narrow && (
-          <>
-            {picker}
-            <label className="board-checkbox">
-              <input type="checkbox" checked={finished} onChange={toggleFinished} /> Done and cancelled
-            </label>
-          </>
+          <label className="board-checkbox">
+            <input type="checkbox" checked={finished} onChange={toggleFinished} /> Done and cancelled
+          </label>
         )}
       </div>
       {narrow && (

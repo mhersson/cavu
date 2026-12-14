@@ -3,59 +3,32 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
-  gap: 2px;
   background: var(--bg0);
-  border-top: 1px solid var(--bg2);
-  padding: 0 6px max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--bg3);
+  padding: 0 4px max(8px, env(safe-area-inset-bottom));
 }
-
 .tabbar a {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 10px 0 6px;
+  justify-content: end;
+  gap: 5px;
+  padding: 8px 0 3px;
   text-align: center;
-  border-radius: 8px;
-  color: var(--grey2);
-  font-size: 12.5px;
-  font-weight: 500;
+  color: var(--grey1);
+  font-size: clamp(10px, 3vw, 13px);
+  font-weight: 530;
+  outline-offset: -3px;
 }
-
-.tabbar a:hover {
-  text-decoration: none;
-}
-
-.tabbar a[aria-current] {
-  color: var(--fg);
-  box-shadow: inset 0 3px var(--accent);
-  border-radius: 0;
-  font-weight: 650;
-}
-
-.tabbar a[aria-current] .ic {
-  color: var(--accent);
-}
-
-.tabbar a.new-task-tab {
-  margin-top: 5px;
-  padding-top: 5px;
-  background: var(--accent);
+.tabbar a:hover { text-decoration: none }
+.tabbar a[aria-current] { color: var(--accent); font-weight: 670 }
+.tabbar .ic { width: 22px; height: 22px }
+.tabbar .new-task-tab .ic {
+  width: 40px;
+  height: 34px;
+  padding: 5px;
+  margin-top: -6px;
+  border-radius: 12px;
   color: var(--bg0);
-  font-weight: 600;
-}
-
-.tabbar a.new-task-tab[aria-current] {
-  box-shadow: inset 0 0 0 2px var(--bg0);
-  outline: 1px solid var(--accent);
-}
-
-.tabbar a.new-task-tab .ic {
-  color: inherit;
-}
-
-@media (max-width: 360px) {
-  .tabbar a {
-    font-size: 11px;
-  }
+  background: var(--accent);
 }

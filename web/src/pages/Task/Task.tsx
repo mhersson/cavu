@@ -9,7 +9,7 @@ import { held, holds, joinedLine, prState, whyNot } from '../../components/batch
 import Dialog from '../../components/Dialog.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
-import { GitHubIcon, ListIcon } from '../../components/icons.tsx'
+import { GitHubIcon, ListIcon, SymbolIcon } from '../../components/icons.tsx'
 import Images, { DropBox } from '../../components/Images.tsx'
 import { Markdown } from '../../components/Markdown.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
@@ -43,7 +43,7 @@ function Meter({ label, now, max }: { label: string; now: number; max: number })
 function Cost({ task }: { task: TaskView }) {
   return (
     <section>
-      <h3>Cost and use</h3>
+      <h3><SymbolIcon name="spend" />Cost and use</h3>
       <dl className="kv">
         <dt>Estimate</dt>
         <dd>
@@ -56,28 +56,30 @@ function Cost({ task }: { task: TaskView }) {
         <p className="small">The estimate leaves out {task.cost_missing_sessions} {task.cost_missing_sessions === 1 ? 'session' : 'sessions'} without a cost.</p>
       )}
       {task.usage.length > 0 && (
-        <table className="usage">
-          <thead>
-            <tr>
-              <th>Model</th>
-              <th>In</th>
-              <th>Out</th>
-              <th>Cache read</th>
-              <th>Cache write</th>
-            </tr>
-          </thead>
-          <tbody>
-            {task.usage.map((u) => (
-              <tr key={u.source + u.model}>
-                <td>{u.model.replace('claude-', '')}</td>
-                <td>{num(u.input)}</td>
-                <td>{num(u.output)}</td>
-                <td>{num(u.cache_read)}</td>
-                <td>{num(u.cache_write)}</td>
+        <div className="usage-scroll">
+          <table className="usage">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>In</th>
+                <th>Out</th>
+                <th>Cache read</th>
+                <th>Cache write</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {task.usage.map((u) => (
+                <tr key={u.source + u.model}>
+                  <td>{u.model.replace('claude-', '')}</td>
+                  <td>{num(u.input)}</td>
+                  <td>{num(u.output)}</td>
+                  <td>{num(u.cache_read)}</td>
+                  <td>{num(u.cache_write)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   )
@@ -87,7 +89,7 @@ function Budget({ task }: { task: TaskView }) {
   const b = task.budget
   return (
     <section>
-      <h3>Since you last acted</h3>
+      <h3><SymbolIcon name="turns" />Since you last acted</h3>
       <div className="small">
         {b.turns} of {b.max_turns} turns
       </div>
@@ -407,70 +409,16 @@ function Page({ id }: { id: number }) {
       </details>
     ) : null
 
-  return (
-    <div className={drop.over ? 'page task-page dropping' : 'page task-page'} {...drop.handlers}>
-      {drop.over && <DropBox what="this task" cap={up.cap} />}
-      <div className="crumb">
-        <Link to="/">Needs you</Link> / {task.project} / task {task.id}
-      </div>
-      {edit ? (
-        <div className="page-head page-heading">
-          <span className="field title-field">
-            <input aria-label="Title" value={edit.title} onChange={(e) => set('title', e.target.value)} />
-          </span>
-          {!narrow && (
-            <>
-              {dropButton}
-              {saveButton}
-            </>
-          )}
-        </div>
-      ) : (
-        <PageHead title={task.title}>
-          {!narrow && (draft || taskAction) && (
-            <>
-              {startable && editButton}
-              {addButton}
-              {startable && !place && startButton}
-              {takeOutButton}
-              {taskAction}
-            </>
-          )}
-        </PageHead>
-      )}
-      {refused && <p role="alert" className="refused">{refused}</p>}
-      <div className="task-meta">
-        <StatusMark status={mark} />
-        {task.issue && <IssueMark issue={task.issue} />}
-        {!narrow && !task.issue && (
-          <span>
-            filed over {task.requester} at {clock(task.created_at)}
-          </span>
-        )}
-        <span>{task.turns} turns</span>
-        <span>{cost}</span>
-      </div>
-      {joined && place?.id === joined.id && (
-        <p role="status" className="note">
-          {joinedLine(joined, task.id)}
+  const overview = (
+    <>
+      {/* A verified task of a batch is never reviewed or taken on its own: the batch's pull request is. */}
+      {(!place || (task.needs !== 'review' && task.needs !== 'take')) && <NeedsBox task={task} onTask={(t) => setTask(t)} onPage />}
+      {(wait || said) && (
+        <p className="waitline">
+          {wait}
+          {wait && said && ' '}
+          {said}
         </p>
-      )}
-      {outOf && !place && (
-        <p role="status" className="note">
-          It is out of {outOf.name} and a plain draft again. <Link to={`/batches/${outOf.id}`}>Add it back</Link> from the batch's page.
-        </p>
-      )}
-      {place && (
-        <nav className="batch-bar" aria-label="Its batch">
-          {step(pos - 1, `‹ Task ${pos - 1}`)}
-          <Link className="here" to={`/batches/${place.id}`}>
-            <ListIcon />
-            <span>
-              Task {pos} of {size} in {place.name}
-            </span>
-          </Link>
-          {step(pos + 1, `Task ${pos + 1} ›`)}
-        </nav>
       )}
       {edit ? (
         <div className="task-edit">
@@ -496,22 +444,80 @@ function Page({ id }: { id: number }) {
         task.body && <Body text={task.body} folds={!draft} />
       )}
       <Images task={task} up={up} onTask={setTask} />
-      {/* A verified task of a batch is never reviewed or taken on its own: the batch's pull request is. */}
-      {(!place || (task.needs !== 'review' && task.needs !== 'take')) && <NeedsBox task={task} onTask={(t) => setTask(t)} onPage />}
-      {(wait || said) && (
-        <p className="waitline">
-          {wait}
-          {wait && said && ' '}
-          {said}
+    </>
+  )
+
+  return (
+    <div className={drop.over ? 'page task-page dropping' : 'page task-page'} {...drop.handlers}>
+      {drop.over && <DropBox what="this task" cap={up.cap} />}
+      {edit ? (
+        <div className="page-head page-heading">
+          <span className="field title-field">
+            <input aria-label="Title" value={edit.title} onChange={(e) => set('title', e.target.value)} />
+          </span>
+          {!narrow && (
+            <>
+              {dropButton}
+              {saveButton}
+            </>
+          )}
+        </div>
+      ) : (
+        <PageHead
+          title={task.title}
+          group={<><Link to="/">Needs you</Link> / {task.project} / Task #{task.id}</>}
+          meta={
+            <>
+              <StatusMark status={mark} />
+              {task.issue && <IssueMark issue={task.issue} />}
+              {!narrow && !task.issue && <span><SymbolIcon name="clock" />{clock(task.created_at)} via {task.requester}</span>}
+              <span><SymbolIcon name="turns" />{task.turns} turns</span>
+              <span><SymbolIcon name="spend" />{cost}</span>
+            </>
+          }
+        >
+          {!narrow && (draft || taskAction) && (
+            <>
+              {startable && editButton}
+              {addButton}
+              {startable && !place && startButton}
+              {takeOutButton}
+              {taskAction}
+            </>
+          )}
+        </PageHead>
+      )}
+      {refused && <p role="alert" className="refused">{refused}</p>}
+      {joined && place?.id === joined.id && (
+        <p role="status" className="note">
+          {joinedLine(joined, task.id)}
         </p>
+      )}
+      {outOf && !place && (
+        <p role="status" className="note">
+          It is out of {outOf.name} and a plain draft again. <Link to={`/batches/${outOf.id}`}>Add it back</Link> from the batch's page.
+        </p>
+      )}
+      {place && (
+        <nav className="batch-bar" aria-label="Its batch">
+          {step(pos - 1, `‹ Task ${pos - 1}`)}
+          <Link className="here" to={`/batches/${place.id}`}>
+            <ListIcon />
+            <span>
+              Task {pos} of {size} in {place.name}
+            </span>
+          </Link>
+          {step(pos + 1, `Task ${pos + 1} ›`)}
+        </nav>
       )}
       {narrow ? (
         <>
+          {overview}
           {fold('Pull request', task.pull_request, prFacts)}
           {fold('Change', task.change, <ChangeFacts change={task.change} />)}
           {fold('Review', task.review, <ReviewFacts review={task.review} />)}
           {fold('Cost and use', true, <Cost task={task} />)}
-          <h2 className="sec">What happened</h2>
+          <h2 className="sec"><SymbolIcon name="clock" />What happened</h2>
           {timeline}
           {(edit || draft || taskAction) && (
             <div className="foot-acts">
@@ -535,7 +541,8 @@ function Page({ id }: { id: number }) {
       ) : (
         <div className="task-grid">
           <div>
-            <h2 className="sec">What happened</h2>
+            {overview}
+            <h2 className="sec"><SymbolIcon name="clock" />What happened</h2>
             {timeline}
           </div>
           <aside className="rail">
@@ -573,7 +580,7 @@ function Page({ id }: { id: number }) {
       )}
       {adding === 'new' && <NewBatchDialog project={task.project} task={task.id} onClose={() => setAdding('')} onNewTask={() => navigate('/new')} />}
       {asking && (
-        <Dialog title="Cancel this task?" onClose={() => setAsking(false)}>
+        <Dialog kind="warning" title="Cancel this task?" onClose={() => setAsking(false)}>
           <div className="acts">
             <button className="btn" onClick={() => setAsking(false)}>
               Keep the task

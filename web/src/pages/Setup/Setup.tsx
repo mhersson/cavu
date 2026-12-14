@@ -6,6 +6,7 @@ import type { Project, Settings as Saved } from '../../api/types.ts'
 import EnvCheck from '../../components/EnvCheck.tsx'
 import Field from '../../components/Field.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
+import Segments from '../../components/Segments.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import { useVersion } from '../../components/useVersion.ts'
 import { NewProjectForm } from '../Projects/NewProject.tsx'
@@ -101,13 +102,7 @@ function Endpoint({ saved, onSaved }: StepProps) {
   return (
     <StepForm build={build} onSaved={onSaved}>
       <div className="field">
-        <div className="seg" role="radiogroup" aria-label="Mode">
-          {modes.map(([v, label]) => (
-            <button key={v} type="button" role="radio" aria-checked={v === f.endpoint_mode} className={v === f.endpoint_mode ? 'on' : ''} onClick={() => setF({ ...f, endpoint_mode: v })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segments label="Mode" options={modes} value={f.endpoint_mode} onChange={(endpoint_mode) => setF({ ...f, endpoint_mode })} />
       </div>
       {key && (
         <>
@@ -303,8 +298,7 @@ export default function Setup() {
       <main className="main">
         <div className="page">
           <div className="setup">
-            <PageHead group="Getting started" title="Set up CAVU" />
-            <p className="sub">Four steps. After the last one the first task can start.</p>
+            <PageHead group="Getting started" title="Set up CAVU" summary="Four steps to your first task." />
             {failed && (
               <p className="refused" role="alert">
                 {failed}

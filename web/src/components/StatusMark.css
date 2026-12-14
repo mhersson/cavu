@@ -9,12 +9,13 @@
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--s, var(--grey0));
 }
 
 .st::before {
   margin-right: 7px;
+  border-radius: 50%;
 }
 
 /* A batch has up to 50 tasks, more than a phone's row holds in one line. */

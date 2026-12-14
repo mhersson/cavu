@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-export type Look = { theme: 'system' | 'dark' | 'light'; palette: 'copper' | 'catppuccin' }
+export type Look = { theme: 'system' | 'dark' | 'light'; palette: 'stratus' | 'copper' | 'catppuccin' }
 
 const dark = window.matchMedia('(prefers-color-scheme: dark)')
 const listeners = new Set<() => void>()
@@ -24,10 +24,11 @@ function write(key: string, value: string | null) {
 }
 
 function load(): Look {
+  const palette = read('palette')
   const theme = read('theme')
   return {
     theme: theme === 'dark' || theme === 'light' ? theme : 'system',
-    palette: read('palette') === 'catppuccin' ? 'catppuccin' : 'copper',
+    palette: palette === 'catppuccin' || palette === 'copper' ? palette : 'stratus',
   }
 }
 

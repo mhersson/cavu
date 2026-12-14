@@ -1,8 +1,20 @@
 import { Fragment, type ReactNode } from 'react'
 import type { Project } from '../../api/types.ts'
+import { GitHubIcon, SymbolIcon } from '../../components/icons.tsx'
 import { clock } from '../../components/time.ts'
 import CredentialOptions from './CredentialOptions.tsx'
 import { pairs, type Edit, type Form } from './edit.ts'
+
+const sectionIcons: Record<string, ReactNode> = {
+  "Limits for this project's tasks": <SymbolIcon name="clock" />,
+  Repository: <SymbolIcon name="branch" />,
+  Commands: <SymbolIcon name="terminal" />,
+  Tools: <SymbolIcon name="settings" />,
+  'The sandbox': <SymbolIcon name="box" />,
+  Steps: <SymbolIcon name="turns" />,
+  GitHub: <GitHubIcon />,
+  Remove: <SymbolIcon name="warning" />,
+}
 
 type Props = { project: Project; folded: boolean; onRemove: () => void; edit: Edit | null }
 type Row = [ReactNode, ReactNode]
@@ -221,7 +233,7 @@ export default function Sections({ project: p, folded, onRemove, edit: e }: Prop
   if (folded)
     return sections.map(([title, body]) => (
       <details className="acc" key={title}>
-        <summary>{title}</summary>
+        <summary>{sectionIcons[title]}{title}</summary>
         <section>{body}</section>
       </details>
     ))
@@ -229,7 +241,7 @@ export default function Sections({ project: p, folded, onRemove, edit: e }: Prop
     <div className="sections">
       {part.map(([title, body]) => (
         <section key={title}>
-          <h3>{title}</h3>
+          <h3>{sectionIcons[title]}{title}</h3>
           {body}
         </section>
       ))}

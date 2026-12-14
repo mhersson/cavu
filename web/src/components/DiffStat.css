@@ -1,17 +1,18 @@
 .stat {
   font-family: var(--font-mono);
   font-size: 11.5px;
-  line-height: 1.6;
+  line-height: 1.77;
   white-space: pre;
   overflow: auto;
   color: var(--grey2);
   letter-spacing: 0;
-  margin: 6px 0 0;
+  margin: 10px 0;
 }
 
 .stat-totals {
   color: var(--grey1);
   font-size: 12px;
+  font-weight: 530;
 }
 
 .add {
@@ -20,4 +21,12 @@
 
 .del {
   color: var(--red);
+}
+
+.change-balance {
+  display: block;
+  margin: 14px 0 8px;
+  width: 100%;
+  height: 5px;
+  border-radius: 5px;
 }

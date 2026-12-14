@@ -1,5 +1,6 @@
 .page > .new-batch .picked {
-  background: var(--bg-dim);
+  background: var(--bg-aqua);
   padding: 10px;
-  border-radius: 8px;
+  border-radius: 11px;
+  color: var(--accent);
 }

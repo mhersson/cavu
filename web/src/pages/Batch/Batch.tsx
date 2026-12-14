@@ -262,25 +262,31 @@ function Page({ id }: { id: number }) {
 
   return (
     <div className="page task-page batch-page">
-      <div className="crumb">
-        <Link to="/board">Board</Link> / {batch.project} / batch {batch.id}
-      </div>
-      {rename || <PageHead title={batch.name}>{!narrow && headActs.length > 0 && headActs}</PageHead>}
-      <div className="task-meta">
-        <StatusMark status={batch.status} />
-        <span>{draft ? `${n} ${n === 1 ? 'task' : 'tasks'}, not started` : `${batch.verified} of ${n} verified`}</span>
-        {pr && (
-          <span>
-            pull request{' '}
-            <a href={pr.url} target="_blank" rel="noreferrer">
-              {pr.number}
-            </a>
-            , {state(pr, batch.complete)}
-          </span>
-        )}
-        {!narrow && batch.started_at && <code>{batch.branch}</code>}
-        {batch.started_at && <span>{usd(batch.cost_estimate_usd)} estimated</span>}
-      </div>
+      {rename || (
+        <PageHead
+          title={batch.name}
+          group={<><Link to="/board">Board</Link> / {batch.project} / Batch #{batch.id}</>}
+          meta={
+            <>
+              <StatusMark status={batch.status} />
+              <span>{draft ? `${n} ${n === 1 ? 'task' : 'tasks'}, not started` : `${batch.verified} of ${n} verified`}</span>
+              {pr && (
+                <span>
+                  pull request{' '}
+                  <a href={pr.url} target="_blank" rel="noreferrer">
+                    {pr.number}
+                  </a>
+                  , {state(pr, batch.complete)}
+                </span>
+              )}
+              {!narrow && batch.started_at && <code>{batch.branch}</code>}
+              {batch.started_at && <span>{usd(batch.cost_estimate_usd)} estimated</span>}
+            </>
+          }
+        >
+          {!narrow && headActs.length > 0 && headActs}
+        </PageHead>
+      )}
       {/* A stop that needs no person, such as a usage limit, has no box: the wait says the batch goes on by itself. */}
       {batch.needs_task === null && batch.waiting && <p className="waitline">{batch.waiting}</p>}
       {draft && n > 0 && !can.start && (
@@ -368,7 +374,7 @@ function Ask({ what, batch, pos, holds, onClose, onGo }: {
     },
   }[what]
   return (
-    <Dialog title={words.title} onClose={onClose}>
+    <Dialog kind="warning" title={words.title} onClose={onClose}>
       <p className="ask">{words.text}</p>
       <div className="acts">
         <button className="btn" onClick={onClose}>

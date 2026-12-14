@@ -1,3 +1,4 @@
+import { NeedIcon } from './NeedIcon.tsx'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client.ts'
@@ -5,7 +6,7 @@ import type { Question, Task, TaskEvent } from '../api/types.ts'
 import { holds, prState } from './batch.ts'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from './Facts.tsx'
 import Dialog from './Dialog.tsx'
-import { GitHubIcon, ListIcon } from './icons.tsx'
+import { GitHubIcon, ListIcon, SymbolIcon } from './icons.tsx'
 import { ago, duration } from './time.ts'
 import './NeedsBox.css'
 
@@ -200,7 +201,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
         acts = (
           <>
             <a className="btn primary" href={pr?.url} target="_blank" rel="noreferrer">
-              Open pull request
+              Open pull request <SymbolIcon name="open" />
             </a>
             {flat && (
               <Link className="btn" to={home}>
@@ -237,7 +238,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       acts = (
         <>
           <a className="btn primary" href={pr?.url} target="_blank" rel="noreferrer">
-            Open pull request
+            Open pull request <SymbolIcon name="open" />
           </a>
           {flat && open}
         </>
@@ -304,7 +305,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
   }
 
   const confirm = dismissing && (
-    <Dialog title="Dismiss this issue?" onClose={() => setDismissing(false)}>
+    <Dialog kind="warning" title="Dismiss this issue?" onClose={() => setDismissing(false)}>
       <p>The task is cancelled for good, and the issue is never imported again.</p>
       <div className="acts">
         <button className="btn" onClick={() => setDismissing(false)}>
@@ -328,7 +329,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
       <div className={`needs flat k-${task.needs}`}>
         {label && (
           <div className="kind">
-            <i className="mk" />
+            <NeedIcon kind={task.needs} />
             {label}
           </div>
         )}
@@ -354,7 +355,7 @@ function Box({ task, onTask, onPage = false, flat = false, batch }: Props) {
     <article className={`needs strip k-${task.needs}`}>
       {label && (
         <div className="l0">
-          <i className="mk" />
+          <NeedIcon kind={task.needs} />
           <span className="kind">{label}</span>
           <span className="age">{since}</span>
         </div>

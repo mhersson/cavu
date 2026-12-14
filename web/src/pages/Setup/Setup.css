@@ -1,5 +1,5 @@
 .setup {
-  max-width: 700px;
+  max-width: 800px;
   margin: 0 auto;
 }
 
@@ -8,7 +8,8 @@
   grid-template-columns: 30px minmax(0, 1fr);
   gap: 0 10px;
   margin-bottom: 12px;
-  border-radius: 10px;
+  border-radius: 15px;
+  box-shadow: var(--lift);
   border: 1px solid var(--bg3);
   background: var(--bg0);
   padding: clamp(12px, 3vw, 20px);
@@ -19,19 +20,20 @@
   color: var(--grey1);
   letter-spacing: 0;
   background: var(--bg1);
-  border-radius: 8px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   height: 30px;
 }
 
 .step:not(.done, .later) .n {
-  color: var(--accent);
-  background: var(--bg-aqua);
+  color: var(--bg0);
+  background: var(--accent);
 }
 
 .step.done .n {
   color: var(--green);
+  background: var(--bg-green);
 }
 
 .step h2 {
@@ -42,7 +44,8 @@
 }
 
 .step.later {
-  opacity: 0.5;
+  color: var(--grey1);
+  background: var(--bg1);
 }
 
 .step .sum {
@@ -76,4 +79,14 @@
   border: 0;
   font-size: inherit;
   font-weight: inherit;
+}
+.step.open { border-color: var(--bg4); padding: clamp(16px, 3vw, 28px) }
+.step.open h2 { font-size: 20px; margin-bottom: 18px }
+.step.open .n { box-shadow: 0 0 0 5px var(--bg-aqua) }
+.step { column-gap: 16px }
+@media (max-width: 520px) {
+  .step { column-gap: 10px }
+  .step.open { display: block }
+  .step.open .n { width: 30px; float: left; margin-right: 12px }
+  .step.open h2 { min-height: 32px; line-height: 30px; font-size: 18px }
 }

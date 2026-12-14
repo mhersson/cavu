@@ -159,7 +159,7 @@ export default function Credentials({ saved, onSaved }: { saved: Saved; onSaved:
       )}
       <p className="note">A credential that a project uses cannot be removed.</p>
       {removing && (
-        <Dialog title={`Remove the credential ${removing}?`} onClose={() => setRemoving('')}>
+        <Dialog kind="warning" title={`Remove the credential ${removing}?`} onClose={() => setRemoving('')}>
           <div className="acts">
             <button className="btn" onClick={() => setRemoving('')}>
               Keep it

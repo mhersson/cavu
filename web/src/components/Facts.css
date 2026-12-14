@@ -1,21 +1,29 @@
+.rail { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) }
 .rail > section {
-  border-top: 1px solid var(--bg2);
-  padding: 12px 0 14px;
+  background: var(--bg0);
+  border: 1px solid var(--bg3);
+  border-radius: 15px;
+  box-shadow: var(--lift);
+  padding: 19px 21px;
+  font-size: 13.5px;
+  min-width: 0;
 }
-
-.rail > section:first-child {
-  border-top: 0;
-  padding-top: 0;
-}
-
 .rail h3 {
-  font: 500 11px var(--font-mono);
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--grey2);
-  margin: 0 0 10px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 630;
+  letter-spacing: -.025em;
+  margin: 0 0 15px;
 }
-
+.rail h3 .ic { color: var(--accent); width: 18px; height: 18px }
+.kv dd[data-checks=passed] { color: var(--green); font-weight: 590 }
+.kv dd[data-checks=failed] { color: var(--red); font-weight: 590 }
+.kv dd[data-checks=passed]::before { content: "✓ "; font-weight: 700 }
+.kv dd code { font-size: 12px }
+.rail .kv { gap: 9px 24px }
+.rail .kv dd a { font-weight: 600 }
 .kv {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -41,7 +49,7 @@
   border-radius: 4px;
   padding: 0 7px;
   font-size: 12.5px;
-  margin: 4px 6px 0 0;
+  margin: 9px 6px 0 0;
 }
 
 .finding {
@@ -49,11 +57,21 @@
   border-radius: 8px;
   background: var(--bg-dim);
   font-size: 13px;
-  margin: 0 0 8px;
+  margin: 12px 0 0;
 }
 
 .finding .sev {
+  display: inline-block;
+  padding: 1px 6px;
+  background: var(--bg-red);
+  color: var(--red);
+  border-radius: 5px;
   font-weight: 600;
+  font-size: 12px;
+}
+.finding .sev[data-severity=minor] {
+  background: var(--bg-yellow);
+  color: var(--yellow);
 }
 
 .finding .why {

@@ -328,12 +328,12 @@ test('choosing a palette and a theme sets the root and the stored keys', async (
   const root = document.documentElement
 
   const radios = (g: HTMLElement) => within(g).getAllByRole('radio')
-  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false'])
+  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
 
   await user.click(radios(palette)[1])
   expect(root.dataset.palette).toBe('catppuccin')
   expect(localStorage.getItem('palette')).toBe('catppuccin')
-  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false'])
 
   await user.click(radios(theme)[2])
   expect(root.dataset.theme).toBe('light')

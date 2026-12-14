@@ -1,5 +1,5 @@
 .projects-page .panes {
-  grid-template-columns: clamp(148px, 17vw, 220px) minmax(0, 1fr);
+  grid-template-columns: clamp(165px, 18vw, 248px) minmax(0, 1fr);
 }
 
 .projects-page .pitem {
@@ -15,7 +15,7 @@
 }
 
 .projects-page .pitem .t1 {
-  font: 500 13px var(--font-mono);
+  font: 560 14px var(--font-sans);
 }
 
 .projects-page .pitem .t2 {
@@ -132,22 +132,25 @@
 
 .projects-page .sections > section {
   border: 1px solid var(--bg3);
-  border-radius: 10px;
+  box-shadow: var(--lift);
+  border-radius: 15px;
   background: var(--bg0);
   padding: 16px;
   margin-bottom: 16px;
 }
 
 .projects-page .sections h3 {
-  font: 500 11.5px var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: .1em;
+  font: 620 16px var(--font-sans);
+  letter-spacing: -.03em;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   margin: 0 0 14px;
 }
 
 .projects-page .sections .kv {
   grid-template-columns: minmax(105px, 38%) minmax(0, 1fr);
-  gap: 6px 16px;
+  gap: 10px 16px;
   align-items: center;
 }
 
@@ -171,7 +174,7 @@
   margin-bottom: 4px;
 }
 
-@media (max-width: 1380px) {
+@media (max-width: 1150px) {
   .projects-page .two {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
@@ -206,3 +209,13 @@
   font-size: 12.5px;
   overflow-wrap: anywhere;
 }
+
+.projects-page .pitem:has(.mk) { grid-template-columns: auto minmax(0,1fr) auto }
+.projects-page .pitem .mk { margin: 0 }
+.projects-page :is(h3, summary) .ic { color: var(--accent); width: 18px; height: 18px }
+.projects-page .phead { align-items: center }
+.projects-page .phead h2 { font-size: 22px; letter-spacing: -.035em }
+@media (min-width: 721px) {
+  .projects-page .plist { position: sticky; top: 12px }
+}
+.projects-page .sections > section:has(.btn.danger) h3, .projects-page .sections > section:has(.btn.danger) .ic { color: var(--red) }

@@ -146,3 +146,10 @@
     max-height: 45dvh;
   }
 }
+
+.pick-list { border: 1px solid var(--bg3); border-radius: 12px; overflow: hidden }
+.pick { padding: 13px 14px; align-items: center; gap: 12px }
+.pick:last-child { border-bottom: none }
+.pick .pk-d { margin-top: 4px }
+.pick .pk-t { font-size: 14px; letter-spacing: -.015em }
+.pick-none { padding: 18px }

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { api } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Project } from '../../api/types.ts'
+import { AddIcon, ProjectsIcon } from '../../components/icons.tsx'
 import Dialog from '../../components/Dialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import { useNarrow } from '../../components/useNarrow.ts'
@@ -28,7 +29,7 @@ function RemoveDialog({ project, onClose, onRemoved }: { project: Project; onClo
     }
   }
   return (
-    <Dialog title={`Remove ${project.name}?`} onClose={onClose}>
+    <Dialog kind="warning" title={`Remove ${project.name}?`} onClose={onClose}>
       {refused && (
         <p className="refused" role="alert">
           {refused}
@@ -102,11 +103,12 @@ export default function Projects() {
         <nav className="plist flat" aria-label="Projects">
           {list.map((p) => (
             <Link key={p.id} className={`pitem ${square(p)}`} to={`/projects/${p.name}`}>
-              <i className="mk" />
+              <ProjectsIcon />
               <span>
                 <span className="t1">{p.name}</span>
                 <span className="t2">{p.runnable ? 'Can run tasks' : 'Cannot run tasks yet'}</span>
               </span>
+              <i className="mk" />
             </Link>
           ))}
         </nav>
@@ -117,7 +119,7 @@ export default function Projects() {
     <div className="page projects-page">
       <PageHead group="Workspace" title="Projects">
         <button className="btn primary" onClick={() => setCreating(true)}>
-          New project
+          <AddIcon /> New project
         </button>
       </PageHead>
       {creating && <NewProject onClose={() => setCreating(false)} onCreated={created} />}
@@ -125,8 +127,9 @@ export default function Projects() {
         <nav className="plist" aria-label="Projects">
           {list.map((p) => (
             <Link key={p.id} className={`pitem ${square(p)}`} to={`/projects/${p.name}`} aria-current={p === project ? 'page' : undefined}>
-              <i className="mk" />
+              <ProjectsIcon />
               <span className="t1">{p.name}</span>
+              <i className="mk" title={p.runnable ? 'Can run tasks' : 'Cannot run tasks yet'} />
             </Link>
           ))}
         </nav>

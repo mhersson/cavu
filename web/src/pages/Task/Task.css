@@ -1,79 +1,86 @@
-.task-page .crumb {
-  color: var(--grey1);
-  font: 12px/1.5 var(--font-mono);
-  margin-bottom: 5px;
-}
-
-.task-page header.page-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--bg3);
-}
-
-.task-page header .page-heading {
-  flex: 1 1 340px;
-  border: 0;
-}
-
-.task-page .page-heading {
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.task-page .page-heading:has(.title-field) {
-  padding-bottom: 12px;
-}
-
-.task-page .page-heading h1 {
-  font-size: clamp(25px, 2.4vw, 34px);
-  letter-spacing: -.035em;
-  margin: 0;
-}
-
-.task-page .page-actions {
-  border-bottom: none;
-  padding: 0;
-  margin: 0;
-  justify-content: flex-start;
-}
-
-.task-page .task-meta {
-  padding: 12px 14px;
-  border-radius: 8px;
+.task-page .page-head {
+  border-radius: 18px;
   background: var(--bg0);
-  border: 1px solid var(--bg3);
-  font: 12px/1.5 var(--font-mono);
+  box-shadow: var(--lift);
+}
+.task-page .sky-head {
+  min-height: 132px;
+  border-radius: 18px 18px 0 0;
+  box-shadow: none;
+}
+.task-page .sky-head .page-heading { max-width: 68% }
+.task-page .horizon {
+  height: 100%;
+  max-height: var(--sky-height);
+  /* Keep the junction clear of the title as the height of the header changes. */
+  right: min(16%, 185px);
+  transform: translateX(39.33%);
+}
+.task-page .sky-head::after {
+  background: linear-gradient(90deg, var(--sky-left), var(--sky-middle) 53%, transparent 76%);
+}
+.task-page .eyebrow { font: 500 12px/1.5 var(--font-mono); letter-spacing: .015em; text-transform: none; margin-bottom: 10px }
+.task-page .eyebrow::before { display: none }
+.task-page .eyebrow a { text-decoration: underline; text-underline-offset: 3px }
+.task-page .page-heading h1 {
+  font-size: clamp(25px, 2.5vw, 34px);
+  letter-spacing: -.036em;
+  line-height: 1.15;
+}
+.task-toolbar,
+.task-meta {
   display: flex;
-  gap: 16px;
+  gap: 10px 20px;
   align-items: center;
-  color: var(--grey2);
-  margin: 12px 0 20px;
   flex-wrap: wrap;
 }
-
-.task-page .task-body {
-  max-width: 74ch;
-  margin: 0 0 18px;
+.task-toolbar {
+  padding: 13px 22px;
+  justify-content: space-between;
+  border: 1px solid var(--bg3);
+  border-top: none;
+  border-radius: 0 0 18px 18px;
+}
+.task-meta {
+  font-weight: 490;
+  font-size: 13px;
+  color: var(--grey1);
+}
+.task-meta > span:is(.st,:has(.ic)) { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap }
+.task-meta .st {
+  background: color-mix(in srgb, var(--s, var(--grey1)) 10%, var(--bg0));
+  color: var(--s, var(--grey1));
+  font-weight: 620;
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+.task-meta .st > span::first-letter { text-transform: uppercase }
+.task-meta .st::before { margin: 0; border-radius: 50% }
+.task-meta .ic { width: 15px; height: 15px }
+.task-page .page-head.page-heading {
+  padding: 20px;
+  border: 1px solid var(--bg3);
+}
+.task-page .task-body, .task-edit, .task-page .sect {
+  border-radius: 15px;
+  border: 1px solid var(--bg3);
+  padding: 20px 22px;
   color: var(--grey2);
+  background: var(--bg0);
+  line-height: 1.65;
+  margin-bottom: 18px;
+  box-shadow: var(--lift);
 }
-
-.task-page .task-body .fold {
-  max-height: 6lh;
-  overflow: hidden;
-}
-
-/* A mask fades the text itself, so it suits any background behind it; only the gradient's alpha counts. */
+.task-body .md h2 { font-size: 16px }
+.task-body .md h3 { font-size: 15px }
+.task-page .sect { padding-block: 12px }
+.task-page .task-body .fold { max-height: 6lh; overflow: hidden }
 .task-page .task-body .cut {
-  mask-image: linear-gradient(to bottom, var(--fg) calc(100% - 2lh), transparent);
+  mask-image: linear-gradient(to bottom, var(--fg) calc(100% - 1.2lh), transparent);
 }
-
-.task-page .task-body .btn.link {
-  padding-left: 0;
-  margin-top: 4px;
-}
+.task-page .task-body .btn.link { padding: 4px 0; margin-top: 6px }
+.task-page .task-edit .field:last-child { margin-bottom: 0 }
+.task-page .task-edit textarea { display: block }
 
 .task-page .title-field {
   flex: 1 1 320px;
@@ -85,16 +92,6 @@
   font-size: 22px;
   font-weight: 600;
   letter-spacing: -0.02em;
-}
-
-.task-page .task-edit {
-  max-width: 74ch;
-  margin: 0 0 18px;
-}
-
-.task-page .task-edit textarea {
-  display: block;
-  resize: vertical;
 }
 
 .task-page .waitline {
@@ -156,26 +153,29 @@
   white-space: nowrap;
 }
 
-.task-page .task-grid {
+
+.task-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(290px, 32%);
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 36%);
   gap: 22px;
   align-items: start;
 }
-
-.task-grid > .rail:not(:empty) {
-  background: var(--bg0);
-  border-radius: 10px;
-  border: 1px solid var(--bg3);
-  padding: 16px;
-}
-
+.task-grid > * { min-width: 0 }
 .task-page h2.sec {
-  font-size: 14px;
-  font-weight: 600;
-  margin: 6px 0 10px;
+  font-size: 18px;
+  font-weight: 630;
+  line-height: 1.3;
+  margin: 23px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
 }
-
+.task-page h2.sec .ic { color: var(--accent); width: 19px; height: 19px }
+.task-grid h2.sec:first-child { margin-top: 0 }
+.usage-scroll { overflow: auto }
+@media (min-width: 721px) and (max-width: 960px) {
+  .task-grid { grid-template-columns: minmax(0, 1fr) 40%; gap: 14px }
+}
 .task-page .small {
   color: var(--grey2);
   font-size: 12.5px;
@@ -261,21 +261,31 @@
 }
 
 @media (max-width: 720px) {
-  .task-page .crumb {
-    margin-bottom: 4px;
-  }
 
-  .task-page .task-meta {
-    gap: 6px 12px;
-    font-size: 11.5px;
-    margin: 10px 0 14px;
+  .task-page .sky-head { min-height: 108px; padding: 17px }
+  .task-page .sky-head .page-heading { max-width: 100% }
+  .task-page .sky-head::after { background: linear-gradient(90deg,var(--sky-left), var(--sky-middle) 59%, transparent 89%) }
+  .task-page .sky-head .horizon {
+    right: min(12%, 74px);
+    top: -12px;
+    opacity: .84;
+    mask-image:
+      linear-gradient(to right, transparent, var(--fg) 36%),
+      linear-gradient(to bottom, var(--fg) 42%, transparent 62%);
   }
-
-  .task-page .task-body {
-    font-size: 13px;
-    margin-bottom: 14px;
+  /* A long project name can reach the brightest point of the map. */
+  .task-page .sky-head .crumb {
+    text-shadow: 0 0 1px var(--sky-left), 0 0 2px var(--sky-left), 0 0 3px var(--sky-left), 0 0 6px var(--sky-left);
   }
-
+  .task-page .eyebrow { font-size: 11px; gap: 5px; margin-bottom: 8px }
+  .task-page .page-heading h1 { font-size: 23px; text-wrap: pretty }
+  .task-page .page-head { margin-bottom: 14px }
+  .task-toolbar { padding: 12px 14px }
+  .task-meta { font-size: 12px; gap: 7px 12px }
+  .task-meta .ic { width: 13px; height: 13px }
+  .task-meta .st { padding: 4px 7px }
+  .task-page .task-body, .task-page .sect, .task-edit { padding: 15px; margin-bottom: 14px }
+  .task-page .sect { padding-block: 4px }
   .task-page .title-field input {
     font-size: 20px !important;
   }
@@ -288,15 +298,4 @@
   .task-page .batch-bar .here {
     font-size: 12.5px;
   }
-}
-
-/* The images under the body, as wide as the body. */
-.task-page > .sect {
-  max-width: 74ch;
-  margin: -4px 0 18px;
-}
-
-.task-meta .issue-mark .ic {
-  margin-right: 5px;
-  vertical-align: -3px;
 }

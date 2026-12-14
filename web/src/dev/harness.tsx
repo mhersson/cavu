@@ -189,9 +189,10 @@ class LiveEventSource {
 }
 window.EventSource = LiveEventSource as unknown as typeof EventSource
 
+const palette = query.get('palette')
 const look: Look = {
   theme: ['dark', 'light'].includes(query.get('theme') ?? '') ? (query.get('theme') as Look['theme']) : 'system',
-  palette: query.get('palette') === 'catppuccin' ? 'catppuccin' : 'copper',
+  palette: palette === 'catppuccin' || palette === 'copper' ? palette : 'stratus',
 }
 
 export function Apply() {

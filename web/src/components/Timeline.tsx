@@ -1,3 +1,4 @@
+import { SymbolIcon } from './icons.tsx'
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import type { PrepareFailed, SessionEnded, TaskEvent, VerifyEnded } from '../api/types.ts'
 import { Markdown, MarkdownInline } from './Markdown.tsx'
@@ -127,10 +128,20 @@ function Account({ p }: { p: SessionEnded }) {
 
 function Row({ e }: { e: TaskEvent }) {
   const mark = e.type === 'stopped' ? ' stopped' : e.actor === 'agent' ? ' agent' : e.actor === 'user' ? ' user' : ''
+  const failed = e.type === 'stopped' || e.type === 'prepare_failed' ||
+    (e.type === 'verify_ended' && ['failed', 'timeout'].includes((e.payload as VerifyEnded).result))
+  const kind = failed ? 'warning'
+    : e.type.startsWith('agent_') ? 'terminal'
+    : e.type.startsWith('review_') ? 'review'
+    : e.type.startsWith('session_') ? 'code'
+    : e.type.startsWith('pr_') ? 'pull'
+    : e.type === 'prepared' || (e.type === 'verify_ended' && (e.payload as VerifyEnded).result === 'passed') ? 'check'
+    : e.type.endsWith('_started') ? 'play' : 'box'
   return (
-    <div className={'ev' + mark}>
+    <div className={'ev' + mark} data-kind={kind}>
+      <span className="event-icon"><SymbolIcon name={kind} /></span>
       <span className="t">{time(e.at)}</span>
-      <span className="ty">{e.type}</span>
+      <span className="ty" title={e.type}>{e.type.replaceAll('_', ' ')}</span>
       <div className="tx">
         {e.type === 'agent_text' ? <Markdown text={e.text} /> : e.text}
         {e.type === 'prepare_failed' && <Prepare p={e.payload as PrepareFailed} />}
