@@ -31,7 +31,7 @@ export default function Login() {
         <span>{version}</span>
       </div>
       <form className="login" onSubmit={(e) => void submit(e)}>
-        <Horizon />
+        <div className="login-sky"><Horizon /></div>
         <h1>Sign in</h1>
         <div className="field">
           <label htmlFor="login-name">Name</label>

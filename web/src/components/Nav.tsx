@@ -13,7 +13,6 @@ export default function Nav({ count, live, version }: Props) {
   return (
     <nav className="nav">
       <Brand />
-      <span className="eyebrow">Workspace</span>
       <NavLink to="/" end className={item}>
         <InboxIcon />
         Needs you
@@ -39,8 +38,9 @@ export default function Nav({ count, live, version }: Props) {
         <span className="live" role="status" data-live={live}>
           {live ? 'live' : 'offline'}
         </span>
-        <span>{version}</span>
+        <span className="version">{version}</span>
         <button className="btn link signout" onClick={() => void signOut()}>
+          <Icon><path d="M7 2H2v12h5m-1-6h8m-3-3 3 3-3 3" /></Icon>
           Sign out
         </button>
       </div>

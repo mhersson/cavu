@@ -1,3 +1,8 @@
+.batch-page .task-meta a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .batch-page .task-meta code {
   color: var(--grey2);
 }
@@ -22,7 +27,8 @@
   padding: 0;
   list-style: none;
   border: 1px solid var(--bg3);
-  border-radius: 10px;
+  border-radius: 15px;
+  box-shadow: var(--lift);
   background: var(--bg0);
 }
 
@@ -32,7 +38,7 @@
   grid-template-areas: "grip pos mark title fact tools";
   align-items: center;
   column-gap: 12px;
-  padding: 11px 8px;
+  padding: 15px 12px;
   border-bottom: 1px solid var(--bg2);
 }
 
@@ -143,6 +149,7 @@
 .batch-list li.now {
   border-radius: 0 6px 6px 0;
   background: var(--bg1);
+  background: color-mix(in srgb, var(--s, var(--grey0)) 7%, var(--bg0));
   box-shadow: inset 3px 0 var(--s, var(--grey0));
 }
 
@@ -211,7 +218,7 @@
 .batch-page .rename {
   flex-wrap: wrap;
   align-items: center;
-  padding-bottom: 14px;
+  padding-bottom: 20px;
 }
 
 .batch-page .rename .title-field {
@@ -231,4 +238,13 @@
 
 .batch-list .st > span::first-letter {
   text-transform: uppercase;
+}
+
+.batch-page .sec .dim { font-size: 13px; letter-spacing: -.01em }
+.batch-page .batch-list li:first-child { border-top-left-radius: 15px; border-top-right-radius: 15px }
+.batch-page .batch-list li:last-child { border-bottom-left-radius: 15px; border-bottom-right-radius: 15px }
+.batch-page .batch-list:empty { display: none }
+.batch-page .batch-list .tools :is(a,button), .batch-page .batch-list .grip button { min-height: 30px; min-width: 25px; align-items: center }
+@media (max-width: 720px) {
+  .batch-page .batch-list .tools :is(a,button) { min-height: 40px }
 }

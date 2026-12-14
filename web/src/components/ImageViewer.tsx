@@ -15,7 +15,7 @@ export default function ImageViewer({ name, size: bytes, src, download, onClose 
     </a>
   )
   return (
-    <Dialog title={name} className="viewer" onClose={onClose}>
+    <Dialog kind="image" title={name} className="viewer" onClose={onClose}>
       <div className="vbar">
         <span className="t2">
           <span>{ext(name)}</span>

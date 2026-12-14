@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/needs-you-dark.png">
-  <img src="docs/images/needs-you-light.png" alt="Needs you lists five tasks. The selected footer task shows two questions, the proposed answers and a field for a reply.">
+  <img src="docs/images/needs-you-light.png" alt="Needs you lists tasks and a batch awaiting review. The selected task shows a question about search results, a suggested answer and a field for a reply.">
 </picture>
 
 CAVU stands for "Containerized Agents, Verified, Unattended", and is pronounced "KAV-oo". In aviation the same letters mean "ceiling and visibility unlimited".
@@ -143,14 +143,14 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
-      <img src="docs/images/board-light.png" width="720" alt="The Board groups ten open tasks by status. Search and project filters sit above the list, and the Blocked group is collapsed.">
+      <img src="docs/images/board-light.png" width="720" alt="The Board groups tasks and batches by status. A search field and project filter sit above the running, queued and blocked groups.">
     </picture>
 
 On a phone, use the bottom bar to open **Needs you**, **Status**, **New task**, **Projects** or **More**. See [Running the server](docs/running.md) to connect your phone to CAVU.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-needs-you-and-task-page-dark.png">
-  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two phone screens show the Needs you queue and a running task with attachments and a timeline. Both have New task in the bottom bar.">
+  <img src="docs/images/phone-needs-you-and-task-page-light.png" width="402" alt="Two phone screens show the Needs you queue and a task ready for review. Both have New task in the bottom bar.">
 </picture>
 
 ### With the command line

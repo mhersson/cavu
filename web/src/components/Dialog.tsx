@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { AddIcon, SymbolIcon } from './icons.tsx'
 import './Dialog.css'
 
-type Props = { title: string; onClose: () => void; className?: string; children: ReactNode }
+type Props = { title: string; kind?: 'add' | 'warning' | 'image'; onClose: () => void; className?: string; children: ReactNode }
 
 const focusable = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
 
@@ -18,7 +19,7 @@ function tabbable(root: HTMLElement): HTMLElement[] {
 
 // The scrim ignores clicks: a stray one must not lose a typed task. The page behind stays in the DOM, so the dialog takes
 // the focus, keeps Tab inside it and gives the focus back to what had it when it closes.
-export default function Dialog({ title, onClose, className, children }: Props) {
+export default function Dialog({ title, kind = 'add', onClose, className, children }: Props) {
   const titleId = useId()
   const box = useRef<HTMLDivElement>(null)
   // Read as the dialog first renders, before a field in it takes the focus.
@@ -66,7 +67,10 @@ export default function Dialog({ title, onClose, className, children }: Props) {
   return (
     <div className="scrim">
       <div ref={box} tabIndex={-1} className={className ? `dialog ${className}` : 'dialog'} role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <h2 id={titleId}>{title}</h2>
+        <h2 id={titleId}>
+          {kind !== 'image' && (kind === 'warning' ? <SymbolIcon name="warning" /> : <AddIcon />)}
+          {title}
+        </h2>
         {children}
       </div>
     </div>

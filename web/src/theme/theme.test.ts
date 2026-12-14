@@ -26,7 +26,7 @@ test('the look follows the system until the switch is used', async () => {
   const setSystem = fakeSystem(true)
   const { useLook } = await load()
   expect(root.dataset.theme).toBe('dark')
-  expect(root.dataset.palette).toBe('copper')
+  expect(root.dataset.palette).toBe('stratus')
 
   act(() => setSystem(false))
   expect(root.dataset.theme).toBe('light')
@@ -62,11 +62,46 @@ test('a chosen look is kept and wins', async () => {
   expect(localStorage.getItem('theme')).toBeNull()
 })
 
+test.each(['copper', 'catppuccin', 'stratus', 'exlibris', 'relay'])('the saved %s palette follows system changes', async (palette) => {
+  const setSystem = fakeSystem(true)
+  localStorage.setItem('palette', palette)
+  localStorage.removeItem('theme')
+  const { useLook } = await load()
+  const { result } = renderHook(() => useLook())
+  expect(result.current[0]).toEqual({ theme: 'system', palette })
+  expect(root.dataset.palette).toBe(palette)
+  expect(root.dataset.theme).toBe('dark')
+
+  act(() => setSystem(false))
+  expect(root.dataset.theme).toBe('light')
+  expect(root.dataset.palette).toBe(palette)
+  expect(localStorage.getItem('theme')).toBeNull()
+  expect(localStorage.getItem('palette')).toBe(palette)
+})
+
+test('blocked storage leaves the local controls usable', async () => {
+  const setSystem = fakeSystem(false)
+  const blocked = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+    throw new DOMException('Storage blocked', 'SecurityError')
+  })
+  try {
+    const { useLook } = await load()
+    const { result } = renderHook(() => useLook())
+    expect(result.current[0]).toEqual({ theme: 'system', palette: 'stratus' })
+    act(() => result.current[1]({ theme: 'dark', palette: 'relay' }))
+    act(() => setSystem(false))
+    expect(root.dataset.theme).toBe('dark')
+    expect(root.dataset.palette).toBe('relay')
+  } finally {
+    blocked.mockRestore()
+  }
+})
+
 test('a stored value that is not a look counts as absent', async () => {
   fakeSystem(true)
   localStorage.setItem('theme', 'purple')
   localStorage.setItem('palette', 'everforest')
   const { useLook } = await load()
-  expect(renderHook(() => useLook()).result.current[0]).toEqual({ theme: 'system', palette: 'copper' })
+  expect(renderHook(() => useLook()).result.current[0]).toEqual({ theme: 'system', palette: 'stratus' })
   expect(root.dataset.theme).toBe('dark')
 })

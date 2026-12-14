@@ -1,9 +1,10 @@
+import { NeedIcon } from '../../components/NeedIcon.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { api, listBatches } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { BatchRow, Needs, Row, Status, Task } from '../../api/types.ts'
-import { GitHubIcon, ListIcon } from '../../components/icons.tsx'
+import { AddIcon, GitHubIcon, ListIcon } from '../../components/icons.tsx'
 import NeedsBox from '../../components/NeedsBox.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import PageHead from '../../components/PageHead.tsx'
@@ -132,7 +133,7 @@ export default function NeedsYou() {
     <div className="page needs-you">
       <PageHead group="Review queue" title="Needs you" summary={sub}>
         <button className="btn primary" onClick={() => setCreating(true)}>
-          New task
+          <AddIcon /> New task
         </button>
       </PageHead>
       {empty && (
@@ -199,7 +200,7 @@ export default function NeedsYou() {
                   setHeld(0)
                 }}
               >
-                <i className="mk" />
+                <NeedIcon kind={r.needs} />
                 <span>
                   <span className="t1">
                     {r.issue && <GitHubIcon label={`From GitHub issue ${r.issue.number}`} />}

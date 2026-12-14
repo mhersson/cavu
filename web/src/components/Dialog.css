@@ -2,76 +2,71 @@
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: color-mix(in oklab, var(--bg-dim) 78%, transparent);
+  background: var(--shade);
+  backdrop-filter: blur(5px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: clamp(16px, 7dvh, 74px) 12px max(20px, env(safe-area-inset-bottom));
+  padding: clamp(16px, 5dvh, 54px) 12px max(20px, env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 .dialog {
-  width: min(540px, 100%);
+  width: min(580px, 100%);
+  margin-block: auto;
   min-width: 0;
   overflow-wrap: anywhere;
   background: var(--bg0);
-  border: 1px solid var(--bg4);
-  border-radius: 10px;
-  padding: clamp(16px, 3vw, 22px);
-  box-shadow: 0 14px 48px color-mix(in oklab, var(--bg-dim) 65%, transparent);
+  color: var(--fg);
+  border: 1px solid var(--bg3);
+  border-radius: 20px;
+  padding: clamp(18px, 3vw, 26px);
+  box-shadow: var(--raised);
+  line-height: 1.5;
 }
 
 .dialog:not(.viewer) > h2 {
-  font-size: 22px;
-  font-weight: 630;
+  font-size: 23px;
+  font-weight: 640;
   line-height: 1.25;
-  letter-spacing: -.035em;
-  margin: 0 0 18px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--bg3);
+  letter-spacing: -.036em;
+  margin: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
-
-.dialog:has(.btn.danger) {
-  width: min(450px, 100%);
-  margin-block: auto;
+.dialog:not(.viewer) > h2 .ic {
+  width: 38px;
+  height: 38px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--bg-aqua);
+  color: var(--accent);
 }
-
-.dialog:has(.btn.danger) > h2 {
-  border-color: color-mix(in oklab, var(--red) 45%, transparent);
-}
-
-.dialog .btn.danger {
-  background: var(--bg-red);
-  color: var(--red);
-}
-
+.dialog:has(.btn.danger) { width: min(470px, 100%) }
+.dialog:has(.btn.danger) > h2 .ic { color: var(--red); background: var(--bg-red) }
+.dialog .btn.danger { background: var(--red); color: var(--bg0) }
+.dialog .btn.danger:hover:not(:disabled) { background: var(--bg-red); color: var(--red) }
 .dialog .acts {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   justify-content: flex-end;
-  margin-top: 16px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--bg3);
 }
-
-.dialog .acts .btn {
-  min-height: 36px;
-  padding-inline: 16px;
+.dialog .acts .btn { min-height: 38px; padding-inline: 18px }
+.dialog:focus { outline: none }
+@media (max-width: 520px) {
+  .scrim { padding-top: 12px }
+  .dialog .acts .btn { flex: 1 1 105px; min-height: 44px; padding-inline: 10px }
+  .dialog:not(.viewer) > h2 { font-size: 20px }
 }
-
-@media (max-width: 480px) {
-  .scrim {
-    padding-top: 16px;
+@media (prefers-reduced-motion: no-preference) {
+  .dialog { animation: enter .16s ease-out }
+  @keyframes enter {
+    from { opacity: .3; transform: translateY(8px) }
   }
-
-  .dialog .acts .btn {
-    flex: 1 1 105px;
-    min-height: 44px;
-    padding-inline: 10px;
-  }
-}
-
-/* Focus starts on the container when no field asks for it. */
-.dialog:focus {
-  outline: none;
 }

@@ -26,3 +26,14 @@ it('an empty list renders nothing', () => {
   const { container } = render(<DiffStat lines={[]} />)
   expect(container).toBeEmptyDOMElement()
 })
+
+it('the balance bar uses the exact totals, distinct from the shortened per-file marks', () => {
+  const { container, rerender } = render(<DiffStat lines={lines} />)
+  const bar = container.querySelector('.change-balance')
+  expect(bar).toHaveAttribute('viewBox', '0 0 6 1')
+  expect(bar?.firstChild).toHaveAttribute('width', '4')
+  expect(bar?.lastChild).toHaveAttribute('x', '4')
+  expect(bar?.lastChild).toHaveAttribute('width', '2')
+  rerender(<DiffStat lines={[' 1 file changed']} />)
+  expect(container.querySelector('.change-balance')).toBeNull()
+})

@@ -77,7 +77,7 @@
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: var(--bg4) transparent;
+  scrollbar-color: var(--bg5) transparent;
 }
 
 html {
@@ -91,7 +91,7 @@ body {
   color: var(--fg);
   line-height: 1.5;
   font-feature-settings: "ss01", "ss02", "cv11"; /* Geist stylistic sets */
-  letter-spacing: -0.005em;
+  letter-spacing: -0.01em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -155,101 +155,131 @@ code,
   background: var(--bg4);
 }
 
+.ic {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   color: var(--fg);
-  font: 650 18px var(--font-sans);
-  letter-spacing: .04em;
+  font: 700 21px var(--font-sans);
+  letter-spacing: -.045em;
 }
 
-.brand svg {
-  width: 30px;
-  color: var(--accent);
+.brand img {
+  width: 34px;
+  aspect-ratio: 10 / 9;
+  object-fit: contain;
 }
 
-.btn {
-  border: 1px solid var(--bg4);
-  background: var(--bg1);
-  color: var(--fg);
-  border-radius: 8px;
-  padding: 5px 12px;
-  font-size: 13px;
-  font-weight: 500;
+h1, h2, h3 {
+  letter-spacing: -.035em;
+  line-height: 1.25;
+  text-wrap: pretty;
+}
+
+.btn,
+.seg button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
   max-width: 100%;
+  border: 1px solid var(--bg4);
+  background: var(--bg0);
+  color: var(--fg);
+  box-shadow: var(--lift);
+  border-radius: 9px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 570;
   text-align: center;
-  display: inline-block;
+  line-height: 1.45;
 }
 
-.btn:where(:hover:not(:disabled)) {
-  background: var(--bg2);
+.btn:hover:not(:disabled), .seg button:hover {
   text-decoration: none;
+  border-color: var(--bg5);
+  background: var(--bg1);
 }
 
 .btn.primary {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: transparent;
   color: var(--bg0);
-  font-weight: 600;
+  font-weight: 610;
+  box-shadow: 0 2px 5px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-.btn.primary:where(:hover:not(:disabled)) {
-  background: color-mix(in oklab, var(--accent) 88%, var(--fg));
+.btn.primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 84%, var(--fg));
 }
 
 .btn.danger {
-  background: transparent;
-  border-color: color-mix(in oklab, var(--red) 50%, transparent);
-  color: var(--fg);
+  border-color: color-mix(in srgb, var(--red) 37%, transparent);
+  color: var(--red);
 }
 
 .btn.danger:hover:not(:disabled) {
   border-color: var(--red);
   background: var(--bg-red);
-  color: var(--red);
 }
 
-.btn:disabled,
-input:disabled,
-select:disabled,
-textarea:disabled {
-  opacity: .58;
+:is(button, input, select, textarea):disabled {
+  opacity: .68;
   cursor: not-allowed;
 }
 
-input {
-  accent-color: var(--accent);
+.btn.primary:disabled {
+  background: var(--bg2);
+  color: var(--grey1);
+  opacity: 1;
+  box-shadow: none;
 }
 
 .btn.link {
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
   color: var(--accent);
-  padding-left: 2px;
-  padding-right: 2px;
+  padding-inline: 4px;
 }
 
-.field {
-  margin-bottom: 14px;
+.btn.link:hover:not(:disabled) {
+  background: var(--bg-aqua);
+  border-color: transparent;
 }
 
+input { accent-color: var(--accent) }
+input:is([type=checkbox],[type=radio]) { width: 16px; height: 16px; flex-shrink: 0; cursor: pointer }
+.field { margin-bottom: 16px }
 .field label {
   display: block;
-  font-size: 12.5px;
-  color: var(--grey2);
-  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--fg);
+  margin-bottom: 6px;
 }
 
 .field :is(input, select, textarea),
 .in,
 .drafts input[type=search],
 .needs textarea {
-  background: var(--bg0);
+  background: var(--bg1);
   color: var(--fg);
-  border: 1px solid var(--bg3);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border: 1px solid var(--bg4);
+  border-radius: 9px;
+  padding: 9px 12px;
   min-width: 0;
   max-width: 100%;
   width: 100%;
@@ -257,53 +287,47 @@ input {
 
 :is(.field, .dialog, .set, .detail, .needs, .acc) :is(input, select, textarea):focus {
   border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 3px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  outline-offset: 0;
 }
 
-.field input::placeholder,
-.field textarea::placeholder {
-  color: var(--grey0);
-}
-
+textarea { resize: vertical }
+::placeholder { color: var(--grey0); opacity: 1 }
 .seg {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
-}
-
-.seg button {
-  border: 1px solid var(--bg3);
+  gap: 3px;
   background: var(--bg1);
+  padding: 4px;
+  border: 1px solid var(--bg3);
+  border-radius: 12px;
+  justify-self: start;
+}
+.seg button {
   color: var(--grey2);
-  border-radius: 8px;
-  padding: 4px 9px;
-  font-size: 12.5px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 6px 12px;
+  font-size: 13px;
 }
-
 .seg button.on {
-  background: var(--bg-aqua);
-  border-color: var(--accent);
-  color: var(--fg);
+  background: var(--bg0);
+  border-color: var(--bg3);
+  box-shadow: var(--lift);
+  color: var(--accent);
+  font-weight: 650;
 }
+summary { cursor: pointer }
+[role="alert"]:not(:empty) { overflow-wrap: anywhere }
 
 @media (prefers-reduced-motion: no-preference) {
-  .btn,
-  .seg button {
-    transition: background-color 0.12s;
+  .btn, .seg button, .nav-item, .board-row, .pitem {
+    transition: background-color .15s, color .15s, border-color .15s;
   }
 }
 
-/* Safari on iOS zooms into a field whose text is under 16 px; the floor must win over the class rules that set smaller text. */
 @media (max-width: 720px) {
-  .btn,
-  .seg button {
-    min-height: 40px;
-  }
-
-  input,
-  select,
-  textarea {
-    font-size: 16px !important;
-  }
+  .btn, .seg button { min-height: 42px }
+  input, select, textarea { font-size: 16px !important }
 }

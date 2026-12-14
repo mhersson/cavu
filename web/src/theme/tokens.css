@@ -1,10 +1,102 @@
-/* The only file that writes a colour out. Selector order matters: the palette
-   blocks share a specificity with the theme block, so a later one wins. */
+/* Stratus is the default. The artwork uses its own ramp so that every
+   palette can keep pale text and buttons over the map in both modes. */
+:root {
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --paper: #fff;
+  --flight: #163687;
+  --shade: #080f2575;
+  --lift: 0 1px 2px #03173909, 0 5px 14px #03173904;
+  --raised: 0 5px 15px #03173912, 0 20px 64px #03173926;
+  --sky-left: #112969;
+  --sky-middle: #1647bb;
+  --map-base: #0855cc;
+  --map-edge: #0e79dc;
+  --mesh: #85ddff;
+  --signal: #79fffb;
+  --fold: #b6dbff;
+  --accent: var(--aqua);
+  --wait-yellow: var(--yellow);
+
+  color-scheme: light;
+  --bg-dim: #f2f5fa;
+  --bg0: #fff;
+  --bg1: #f6f8fc;
+  --bg2: #e9eef6;
+  --bg3: #dae2ef;
+  --bg4: #c2cddd;
+  --bg5: #8a9ab1;
+  --fg: #132341;
+  --grey0: #586b87;
+  --grey1: #506481;
+  --grey2: #3f5370;
+  --red: #b82b47;
+  --orange: #a04417;
+  --yellow: #8c5300;
+  --green: #067454;
+  --aqua: #184fd6;
+  --blue: #1854cc;
+  --purple: #6a40c9;
+  --bg-red: #ffedf1;
+  --bg-yellow: #fff3d9;
+  --bg-green: #e3f8f1;
+  --bg-blue: #e8f1ff;
+  --bg-purple: #f1edff;
+  --bg-orange: #ffefde;
+  --bg-aqua: #eaf1ff;
+  --bg-visual: #d5e5ff;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sky-left: #0c1b38;
+  --sky-middle: #10285d;
+  --map-base: #082454;
+  --map-edge: #0e2d6d;
+  --mesh: #57adff;
+  --signal: #45faff;
+  --bg-dim: #0b1221;
+  --bg0: #131e32;
+  --bg1: #18263d;
+  --bg2: #20304a;
+  --bg3: #293b58;
+  --bg4: #435572;
+  --bg5: #6f829f;
+  --fg: #edf3ff;
+  --grey0: #a7b7d1;
+  --grey1: #adbed7;
+  --grey2: #c0cfea;
+  --red: #ff95a7;
+  --orange: #ffb984;
+  --yellow: #f9c777;
+  --green: #55dfb9;
+  --aqua: #8fbaff;
+  --blue: #84b7ff;
+  --purple: #baabff;
+  --bg-red: #3c2034;
+  --bg-yellow: #382f23;
+  --bg-green: #103537;
+  --bg-blue: #1d3459;
+  --bg-purple: #2c2851;
+  --bg-aqua: #1a3054;
+  --bg-orange: #392b20;
+  --bg-visual: #284171;
+}
 
 /* Copper - dark palette. Cool neutral greys with a copper accent; the state
    colors (red, yellow, green, blue, purple) keep their usual meaning. */
-:root {
-  /* Native form controls render dark; overridden for the light theme. */
+[data-palette="copper"] {
+  --flight: #753017;
+  --fold: #ffdfc6;
+  --shade: #180f1f75;
+  --lift: 0 1px 2px #26152e09, 0 5px 14px #26152e04;
+  --raised: 0 5px 15px #26152e12, 0 20px 64px #26152e26;
+  --sky-left: #211b29;
+  --sky-middle: #4c2930;
+  --map-base: #60352d;
+  --map-edge: #783c25;
+  --mesh: #ff996c;
+  --signal: #ffdc9c;
   color-scheme: dark;
 
   /* Backgrounds */
@@ -40,24 +132,16 @@
   --aqua: #f2a17e;
   --blue: #b3c4ff;
   --purple: #d2b9ed;
-
-  /* Fonts - self-hosted via @font-face declarations in base.css; woff2
-     binaries under public/fonts/<family>/. System font stacks are retained
-     as fallbacks. */
-  --font-sans:
-    "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, sans-serif;
-  --font-mono:
-    "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Consolas,
-    monospace;
-
-  /* Waiting for you: yellow-tinted band above Work; the badge is shared with row, tab and project signals. */
-  --wait-yellow: var(--yellow);
-  --accent: var(--aqua);
 }
 
 /* Copper - light palette */
-[data-theme="light"] {
+[data-palette="copper"][data-theme="light"] {
+  --sky-left: #452233;
+  --sky-middle: #8f3618;
+  --map-base: #ab461a;
+  --map-edge: #cb6427;
+  --mesh: #ffc694;
+  --signal: #fff2bb;
   color-scheme: light;
 
   /* Backgrounds */
@@ -93,19 +177,27 @@
   --aqua: #a83d17;
   --blue: #3452a3;
   --purple: #725096;
-
-  /* Light palettes' yellows are too pale for text (about 2:1 in three of them); deepened toward
-     black, the signal's text and --bg0 text on the badge clear 4.5:1 on --bg0 to --bg2. */
-  --wait-yellow: color-mix(in oklab, var(--yellow) 65%, black);
 }
 
 /* Catppuccin Mocha - dark palette with high contrast pastels */
 [data-palette="catppuccin"] {
+  --flight: #492f78;
+  --fold: #ece0ff;
+  --shade: #11111b80;
+  --lift: 0 1px 2px #1e1e2e09, 0 5px 14px #1e1e2e04;
+  --raised: 0 5px 15px #1e1e2e12, 0 20px 64px #1e1e2e26;
+  --sky-left: #1b192e;
+  --sky-middle: #372851;
+  --map-base: #433260;
+  --map-edge: #483e75;
+  --mesh: #cba6f7;
+  --signal: #94e2d5;
+
   /* Backgrounds - Mantle/Base/Surface/Overlay scale */
   --bg-dim: #181825; /* mantle - deepest background */
   --bg0: #1e1e2e; /* base - default background */
   --bg1: #313244; /* surface0 - raised surfaces: cards, panels */
-  --bg2: #45475a; /* surface1 - popups, modals, dropdowns */
+  --bg2: #393b4d; /* surface1 - popups, modals, dropdowns */
   --bg3: #585b70; /* surface2 - borders, dividers */
   --bg4: #6c7086; /* overlay0 - subtle UI elements, disabled states */
   --bg5: #7f849c; /* overlay1 - hover states on muted elements */
@@ -122,7 +214,7 @@
 
   /* Foreground - Text and Subtext scale */
   --fg: #cdd6f4; /* text - primary */
-  --grey0: #9399b2; /* overlay2 - muted/placeholder */
+  --grey0: #a2a8c1; /* overlay2 - muted/placeholder */
   --grey1: #a6adc8; /* subtext0 - secondary */
   --grey2: #bac2de; /* subtext1 - tertiary */
 
@@ -138,11 +230,18 @@
 
 /* Catppuccin Latte - light palette */
 [data-palette="catppuccin"][data-theme="light"] {
+  --sky-left: #32265e;
+  --sky-middle: #60389e;
+  --map-base: #6e41af;
+  --map-edge: #8b5aca;
+  --mesh: #ebceff;
+  --signal: #a9ffef;
+
   /* Backgrounds */
   --bg-dim: #dce0e8; /* crust - deepest/page background */
   --bg0: #eff1f5; /* base - default background */
   --bg1: #e6e9ef; /* mantle - raised surfaces: cards, panels */
-  --bg2: #ccd0da; /* surface0 - popups, modals, dropdowns */
+  --bg2: #dce0e8; /* surface0 - popups, modals, dropdowns */
   --bg3: #bcc0cc; /* surface1 - borders, dividers */
   --bg4: #acb0be; /* surface2 - subtle UI elements, disabled states */
   --bg5: #9ca0b0; /* overlay0 - hover states on muted elements */
@@ -159,17 +258,172 @@
 
   /* Foreground */
   --fg: #4c4f69; /* text - primary */
-  --grey0: #7c7f93; /* overlay2 - muted/placeholder */
-  --grey1: #6c6f85; /* subtext0 - secondary */
+  --grey0: #585c74; /* overlay2 - muted/placeholder */
+  --grey1: #565a71; /* subtext0 - secondary */
   --grey2: #5c5f77; /* subtext1 - tertiary */
 
   /* Accent colors */
-  --red: #d20f39; /* red */
-  --orange: #fe640b; /* peach */
-  --yellow: #df8e1d; /* yellow */
-  --green: #40a02b; /* green */
-  --accent: #106a70;
-  --aqua: #179299; /* teal */
-  --blue: #1e66f5; /* blue */
-  --purple: #8839ef; /* mauve */
+  --red: #b60d36; /* red */
+  --orange: #a94310; /* peach */
+  --yellow: #865105; /* yellow */
+  --green: #287021; /* green */
+  --aqua: #106a70; /* teal */
+  --blue: #1b54c6; /* blue */
+  --purple: #7831cf; /* mauve */
+}
+
+/* Ex Libris. Lilac and ink with a warm signal on the map. */
+[data-palette="exlibris"] {
+  --flight: #422b8a;
+  --fold: #ffe1c7;
+  --shade: #090c2275;
+  --lift: 0 1px 2px #19153609, 0 5px 14px #19153604;
+  --raised: 0 5px 15px #19153612, 0 20px 64px #19153626;
+  --sky-left: #171735;
+  --sky-middle: #302456;
+  --map-base: #432c70;
+  --map-edge: #693963;
+  --mesh: #ca83d0;
+  --signal: #ffac72;
+
+  --bg-dim: #10121e;
+  --bg0: #191c2c;
+  --bg1: #22263b;
+  --bg2: #2d314a;
+  --bg3: #393e59;
+  --bg4: #4a506f;
+  --bg5: #676d8b;
+  --bg-red: #402637;
+  --bg-yellow: #3c3228;
+  --bg-green: #1b3736;
+  --bg-blue: #203455;
+  --bg-purple: #35294e;
+  --bg-aqua: #302d52;
+  --bg-visual: #2c3155;
+  --bg-orange: #412e2c;
+  --fg: #f4f3ff;
+  --grey0: #9ea4c1;
+  --grey1: #afb5d0;
+  --grey2: #c8cce2;
+  --red: #ff97ac;
+  --orange: #ffa789;
+  --yellow: #ffca80;
+  --green: #72dfc1;
+  --aqua: #bba5ff;
+  --blue: #93c6ff;
+  --purple: #ecaae7;
+}
+
+[data-palette="exlibris"][data-theme="light"] {
+  --sky-left: #23204f;
+  --sky-middle: #5534a1;
+  --map-base: #7657c3;
+  --map-edge: #b0538d;
+  --mesh: #ffd7c0;
+  --signal: #ffcc8c;
+
+  --bg-dim: #f5f5fb;
+  --bg0: #ffffff;
+  --bg1: #f1f0fb;
+  --bg2: #e6e6f2;
+  --bg3: #dcdced;
+  --bg4: #c6c6dd;
+  --bg5: #acabc4;
+  --bg-red: #ffeaee;
+  --bg-yellow: #fff1d9;
+  --bg-green: #e1f5ef;
+  --bg-blue: #e8f1ff;
+  --bg-purple: #fceafb;
+  --bg-aqua: #eee9ff;
+  --bg-visual: #ebeafe;
+  --bg-orange: #ffede5;
+  --fg: #1c1b32;
+  --grey0: #60617b;
+  --grey1: #575a73;
+  --grey2: #454762;
+  --red: #ab254b;
+  --orange: #963f23;
+  --yellow: #88520d;
+  --green: #106550;
+  --aqua: #6342be;
+  --blue: #2b57a2;
+  --purple: #903583;
+}
+
+/* Relay. Indigo with a cool green signal. */
+[data-palette="relay"] {
+  --flight: #2d287c;
+  --fold: #ddd8ff;
+  --shade: #080b2075;
+  --lift: 0 1px 2px #10153b09, 0 5px 14px #10153b04;
+  --raised: 0 5px 15px #10153b12, 0 20px 64px #10153b26;
+  --sky-left: #131934;
+  --sky-middle: #25205e;
+  --map-base: #32288a;
+  --map-edge: #293b90;
+  --mesh: #b6a3ff;
+  --signal: #55e6b4;
+
+  --bg-dim: #0d1020;
+  --bg0: #171b32;
+  --bg1: #1d223c;
+  --bg2: #282d4c;
+  --bg3: #363b5d;
+  --bg4: #4d5272;
+  --bg5: #777e9c;
+  --bg-red: #40243b;
+  --bg-yellow: #3c3029;
+  --bg-green: #123b3b;
+  --bg-blue: #1e325c;
+  --bg-purple: #382952;
+  --bg-aqua: #2c2851;
+  --bg-visual: #2c2851;
+  --bg-orange: #3d2b31;
+  --fg: #f4f4ff;
+  --grey0: #aab4d4;
+  --grey1: #b7bfdd;
+  --grey2: #c9cfea;
+  --red: #ff8ba8;
+  --orange: #ffac8a;
+  --yellow: #ffc578;
+  --green: #55e6b4;
+  --aqua: #b6a3ff;
+  --blue: #99c2ff;
+  --purple: #d5a7ff;
+}
+
+[data-palette="relay"][data-theme="light"] {
+  --sky-left: #211c62;
+  --sky-middle: #4434b8;
+  --map-base: #5940c9;
+  --map-edge: #395ada;
+  --mesh: #c9c2ff;
+  --signal: #83ffda;
+
+  --bg-dim: #f4f5fb;
+  --bg0: #fff;
+  --bg1: #f7f8fd;
+  --bg2: #eaedf8;
+  --bg3: #dddff1;
+  --bg4: #c3c8e0;
+  --bg5: #949ebb;
+  --bg-red: #ffebf1;
+  --bg-yellow: #fff2dd;
+  --bg-green: #e6f8f1;
+  --bg-blue: #eaf1ff;
+  --bg-purple: #f5ecff;
+  --bg-aqua: #efedff;
+  --bg-visual: #efedff;
+  --bg-orange: #ffede8;
+  --fg: #1a203e;
+  --grey0: #596481;
+  --grey1: #505b7b;
+  --grey2: #414969;
+  --red: #b12750;
+  --orange: #99402c;
+  --yellow: #8c5002;
+  --green: #057453;
+  --aqua: #5940c9;
+  --blue: #2a54b0;
+  --purple: #7433ab;
 }

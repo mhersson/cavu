@@ -1,3 +1,4 @@
+import { SymbolIcon } from './icons.tsx'
 import type { ReactNode } from 'react'
 import type { Change, Finding, PullRequest, Review } from '../api/types.ts'
 import DiffStat from './DiffStat.tsx'
@@ -9,7 +10,7 @@ export function PullRequestFacts({ pr, state, holds, children }: { pr: PullReque
   if (!pr) return null
   return (
     <section>
-      <h3>Pull request</h3>
+      <h3><SymbolIcon name="pull" />Pull request</h3>
       <dl className="kv">
         <dt>Number</dt>
         <dd>
@@ -19,7 +20,7 @@ export function PullRequestFacts({ pr, state, holds, children }: { pr: PullReque
           , {state ?? pr.state}
         </dd>
         <dt>Checks</dt>
-        <dd>
+        <dd data-checks={pr.checks}>
           {pr.checks || 'not read yet'}
           {pr.failed_checks.length > 0 && ': ' + pr.failed_checks.join(', ')}
         </dd>
@@ -52,7 +53,7 @@ export function ChangeFacts({ change }: { change: Change | null }) {
   const { workflows, instructions, large } = change.flagged
   return (
     <section>
-      <h3>Change</h3>
+      <h3><SymbolIcon name="diff" />Change</h3>
       <div>
         {change.files_changed} {change.files_changed === 1 ? 'file' : 'files'} changed, head <code>{change.head_commit.slice(0, 12)}</code>
       </div>
@@ -69,7 +70,7 @@ export function ChangeFacts({ change }: { change: Change | null }) {
 function FindingLine({ f }: { f: Finding }) {
   return (
     <p className="finding">
-      <span className="sev">{f.severity}</span> <code>{f.where}</code>
+      <span className="sev" data-severity={f.severity}>{f.severity}</span> <code>{f.where}</code>
       <br />
       {f.what} <span className="why">{f.why}</span>
     </p>
@@ -80,7 +81,7 @@ export function ReviewFacts({ review }: { review: Review | null }) {
   if (!review) return null
   return (
     <section>
-      <h3>Review</h3>
+      <h3><SymbolIcon name="review" />Review</h3>
       <div>
         {review.rounds} fix {review.rounds === 1 ? 'round' : 'rounds'}. {review.open.length} open,{' '}
         {review.minor.length} minor.

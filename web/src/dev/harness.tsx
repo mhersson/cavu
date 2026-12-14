@@ -6,7 +6,7 @@ import '../theme/tokens.css'
 import '../theme/base.css'
 import App from '../App.tsx'
 import { api } from '../api/client.ts'
-import { useLook } from '../theme/theme.ts'
+import { paletteFor, useLook } from '../theme/theme.ts'
 import type { Look } from '../theme/theme.ts'
 import type { Batch, Task } from '../api/types.ts'
 import { BATCHES, batch as makeBatch, EVENTS, HEALTH, PROJECTS, ROWS, SETTINGS, SETUP, VIEWS, type Member } from './fixtures.ts'
@@ -191,7 +191,7 @@ window.EventSource = LiveEventSource as unknown as typeof EventSource
 
 const look: Look = {
   theme: ['dark', 'light'].includes(query.get('theme') ?? '') ? (query.get('theme') as Look['theme']) : 'system',
-  palette: query.get('palette') === 'catppuccin' ? 'catppuccin' : 'copper',
+  palette: paletteFor(query.get('palette')),
 }
 
 export function Apply() {

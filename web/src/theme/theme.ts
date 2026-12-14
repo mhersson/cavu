@@ -1,6 +1,19 @@
 import { useSyncExternalStore } from 'react'
 
-export type Look = { theme: 'system' | 'dark' | 'light'; palette: 'copper' | 'catppuccin' }
+// The pre-paint script in public/look.js understands the same IDs and fallback.
+export const palettes = [
+  ['copper', 'Copper'],
+  ['catppuccin', 'Catppuccin'],
+  ['stratus', 'Stratus'],
+  ['exlibris', 'Ex Libris'],
+  ['relay', 'Relay'],
+] as const
+
+export type Look = { theme: 'system' | 'dark' | 'light'; palette: typeof palettes[number][0] }
+
+export function paletteFor(value: string | null): Look['palette'] {
+  return palettes.find(([id]) => id === value)?.[0] ?? 'stratus'
+}
 
 const dark = window.matchMedia('(prefers-color-scheme: dark)')
 const listeners = new Set<() => void>()
@@ -27,7 +40,7 @@ function load(): Look {
   const theme = read('theme')
   return {
     theme: theme === 'dark' || theme === 'light' ? theme : 'system',
-    palette: read('palette') === 'catppuccin' ? 'catppuccin' : 'copper',
+    palette: paletteFor(read('palette')),
   }
 }
 

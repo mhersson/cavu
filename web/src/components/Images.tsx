@@ -196,7 +196,7 @@ export default function Images({ task, up, onTask }: Props) {
         />
       )}
       {asking && (
-        <Dialog title={`Remove ${asking.name}?`} onClose={() => setAsking(undefined)}>
+        <Dialog kind="warning" title={`Remove ${asking.name}?`} onClose={() => setAsking(undefined)}>
           <p className="note">The image is removed from the task for good. This cannot be undone.</p>
           <div className="acts">
             <button className="btn" onClick={() => setAsking(undefined)}>
