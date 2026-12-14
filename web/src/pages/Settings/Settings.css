@@ -215,3 +215,11 @@
 .set .addcred { border: 1px solid var(--bg3); border-radius: 13px; padding: 18px }
 
 .set summary .ic { color: var(--accent); width: 18px; height: 18px }
+
+@media (max-width: 480px) {
+  .set-page :is(#look-palette, #look-theme) + .seg { justify-self: stretch }
+  .set-page :is(#look-palette, #look-theme) + .seg button {
+    flex: 1 0 30%;
+    padding-inline: 4px;
+  }
+}

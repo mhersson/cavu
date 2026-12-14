@@ -3,7 +3,7 @@ import Segments from '../../components/Segments.tsx'
 export default function Choice<T extends string>({ id, label, options, value, onChange }: {
   id: string
   label: string
-  options: [T, string][]
+  options: readonly (readonly [T, string])[]
   value: T
   onChange: (v: T) => void
 }) {

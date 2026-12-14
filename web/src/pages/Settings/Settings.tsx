@@ -4,7 +4,7 @@ import type { Settings as Saved } from '../../api/types.ts'
 import { GitHubIcon, SymbolIcon } from '../../components/icons.tsx'
 import PageHead from '../../components/PageHead.tsx'
 import { useNarrow } from '../../components/useNarrow.ts'
-import { useLook } from '../../theme/theme.ts'
+import { palettes, useLook } from '../../theme/theme.ts'
 import type { Look } from '../../theme/theme.ts'
 import Choice from './Choice.tsx'
 import Credentials from './Credentials.tsx'
@@ -21,16 +21,10 @@ const icons: Record<string, ReactNode> = {
   browser: <SymbolIcon name="screen" />,
 }
 
-const palettes: [Look['palette'], string][] = [
-  ['stratus', 'Stratus'],
-  ['catppuccin', 'Catppuccin'],
-  ['copper', 'Copper'],
-]
-
 const themes: [Look['theme'], string][] = [
-  ['system', 'As the system'],
-  ['dark', 'Dark'],
   ['light', 'Light'],
+  ['dark', 'Dark'],
+  ['system', 'System'],
 ]
 
 // keys is one key, or a model and its effort; a secret row's keys are secrets.

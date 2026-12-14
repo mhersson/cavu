@@ -328,25 +328,28 @@ test('choosing a palette and a theme sets the root and the stored keys', async (
   const root = document.documentElement
 
   const radios = (g: HTMLElement) => within(g).getAllByRole('radio')
-  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+  const ids = ['copper', 'catppuccin', 'stratus', 'exlibris', 'relay']
+  expect(radios(palette)).toHaveLength(ids.length)
+  expect(radios(palette)[2]).toHaveAttribute('aria-checked', 'true')
+  for (const [i, id] of ids.entries()) {
+    await user.click(radios(palette)[i])
+    expect(root.dataset.palette).toBe(id)
+    expect(localStorage.getItem('palette')).toBe(id)
+    expect(within(palette).getByRole('radio', { checked: true })).toBe(radios(palette)[i])
+  }
 
-  await user.click(radios(palette)[1])
-  expect(root.dataset.palette).toBe('catppuccin')
-  expect(localStorage.getItem('palette')).toBe('catppuccin')
-  expect(radios(palette).map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false'])
-
-  await user.click(radios(theme)[2])
+  await user.click(radios(theme)[0])
   expect(root.dataset.theme).toBe('light')
   expect(localStorage.getItem('theme')).toBe('light')
-  expect(radios(theme).map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true'])
+  expect(radios(theme)[0]).toHaveAttribute('aria-checked', 'true')
 
   await user.click(radios(theme)[1])
   expect(root.dataset.theme).toBe('dark')
   expect(localStorage.getItem('theme')).toBe('dark')
 
-  await user.click(radios(theme)[0])
+  await user.click(radios(theme)[2])
   expect(localStorage.getItem('theme')).toBeNull()
-  expect(localStorage.getItem('palette')).toBe('catppuccin')
+  expect(localStorage.getItem('palette')).toBe('relay')
 })
 
 // The notifications row: the only button in "This browser", since its palette and theme are radios.

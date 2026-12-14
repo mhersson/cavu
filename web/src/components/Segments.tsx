@@ -2,7 +2,7 @@ import type { KeyboardEvent } from 'react'
 
 type Props<T extends string> = {
   label: string
-  options: [T, string][]
+  options: readonly (readonly [T, string])[]
   value: T
   onChange: (value: T) => void
 }

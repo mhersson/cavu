@@ -14,5 +14,5 @@
   }
   var root = document.documentElement
   root.dataset.theme = theme
-  root.dataset.palette = palette === 'catppuccin' || palette === 'copper' ? palette : 'stratus'
+  root.dataset.palette = ['copper', 'catppuccin', 'stratus', 'exlibris', 'relay'].includes(palette) ? palette : 'stratus'
 })()
