@@ -510,16 +510,21 @@ function Page({ id }: { id: number }) {
           {step(pos + 1, `Task ${pos + 1} ›`)}
         </nav>
       )}
-      {narrow ? (
-        <>
+      {/* A change of width must keep the overview mounted so open dialogs and draft answers keep their focus. */}
+      <div className={narrow ? undefined : 'task-grid'}>
+        <div>
           {overview}
-          {fold('Pull request', task.pull_request, prFacts)}
-          {fold('Change', task.change, <ChangeFacts change={task.change} />)}
-          {fold('Review', task.review, <ReviewFacts review={task.review} />)}
-          {fold('Cost and use', true, <Cost task={task} />)}
+          {narrow && (
+            <>
+              {fold('Pull request', task.pull_request, prFacts)}
+              {fold('Change', task.change, <ChangeFacts change={task.change} />)}
+              {fold('Review', task.review, <ReviewFacts review={task.review} />)}
+              {fold('Cost and use', true, <Cost task={task} />)}
+            </>
+          )}
           <h2 className="sec"><SymbolIcon name="clock" />What happened</h2>
           {timeline}
-          {(edit || draft || taskAction) && (
+          {narrow && (edit || draft || taskAction) && (
             <div className="foot-acts">
               {edit ? (
                 <>
@@ -537,14 +542,8 @@ function Page({ id }: { id: number }) {
               )}
             </div>
           )}
-        </>
-      ) : (
-        <div className="task-grid">
-          <div>
-            {overview}
-            <h2 className="sec"><SymbolIcon name="clock" />What happened</h2>
-            {timeline}
-          </div>
+        </div>
+        {!narrow && (
           <aside className="rail">
             {prFacts}
             <ChangeFacts change={task.change} />
@@ -562,8 +561,8 @@ function Page({ id }: { id: number }) {
               </section>
             )}
           </aside>
-        </div>
-      )}
+        )}
+      </div>
       {adding === 'pick' && (
         <AddToBatch
           task={task.id}

@@ -1186,12 +1186,12 @@ test('the chooser opened from the keyboard keeps Tab inside it, so the page behi
   expect(document.activeElement).toBe(button('Add to batch'))
 })
 
-test("an imported issue links to GitHub, and its draft offers Start only once the issue passed its screen or was approved", async () => {
-  const issue = (screen: NonNullable<Task['issue']>['screen']): Task['issue'] => ({
-    number: 212, url: 'https://github.com/acme/web/issues/212', screen, screening: false, trigger: 'A raw IP address.', failures: 0, failure: '',
-  })
-  const imported: Task = { ...draft, dependencies: [], requester: 'github' }
+const issue = (screen: NonNullable<Task['issue']>['screen']): Task['issue'] => ({
+  number: 212, url: 'https://github.com/acme/web/issues/212', screen, screening: false, trigger: 'A raw IP address.', failures: 0, failure: '',
+})
+const imported: Task = { ...draft, dependencies: [], requester: 'github' }
 
+test("an imported issue links to GitHub, and its draft offers Start only once the issue passed its screen or was approved", async () => {
   for (const [state, buttons] of [
     ['screening', ['Cancel task']],
     ['flagged', ['Cancel task']],
@@ -1207,4 +1207,40 @@ test("an imported issue links to GitHub, and its draft offers Start only once th
     expect(screen.queryByRole('button', { name: /Attach an image/ }) === null, state).toBe(state === 'screening' || state === 'flagged')
     cleanup()
   }
+})
+
+test('an issue dismissal keeps the same focused dialog across layout changes', async () => {
+  const media = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', () => media)
+  const flagged: Task = { ...imported, needs_you: true, needs: 'flagged', issue: issue('flagged') }
+  const calls = serve(flagged, (c) => c.method === 'POST' ? json({ ...cancelled, issue: issue('dismissed') }) : undefined)
+  await show()
+  const dismiss = screen.getByRole('button', { name: 'Dismiss' })
+  const posts = () => calls.filter((c) => c.method === 'POST')
+
+  for (const phone of [true, false]) {
+    dismiss.focus()
+    fireEvent.click(dismiss)
+    const dialog = screen.getByRole('dialog')
+    const [keep, confirm] = within(dialog).getAllByRole('button')
+    keep.focus()
+    act(() => {
+      media.matches = phone
+      media.dispatchEvent(new Event('change'))
+    })
+    expect(screen.queryByRole('complementary') === null).toBe(phone)
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(keep).toHaveFocus()
+    expect(posts()).toHaveLength(0)
+
+    if (phone) {
+      fireEvent.keyDown(keep, { key: 'Escape' })
+      expect(dismiss).toHaveFocus()
+    } else {
+      fireEvent.click(confirm)
+      await settle()
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+  }
+  expect(posts().map((c) => c.body)).toEqual([{ action: 'dismiss' }])
 })
