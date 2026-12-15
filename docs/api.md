@@ -489,6 +489,8 @@ Removes the device and answers 204 with no body; an id that names no device is 4
 
 `POST /mcp` serves twelve tools to an MCP client over the streamable HTTP transport. It takes only an API token, as `Authorization: Bearer <token>`: a request without a token the server knows is 401 with the JSON error above, whatever cookie it carries, and no request there needs `X-CAVU-CSRF`. The server is stateless: it keeps no session between requests and sets no `Mcp-Session-Id`. It advertises the tools and nothing else: no `listChanged`, no logging, no resources or prompts, so a client has no reason to open a stream and the server holds none. It answers each call with one JSON message, and any method but `POST` with 405.
 
+`tools/list` gives each input a single type so clients that cannot read a list of types can load all twelve tools. Omit optional arguments when you have no value to give. In `edit_task`, omitting `depends_on` keeps the dependencies and `[]` removes them all. The server still accepts `null` where it means omission, but a client checking the advertised schema may reject it. `create_batch` always requires a nonempty `tasks` array.
+
 A tool that does what a REST route does calls that route's code, so it refuses what the route refuses, and every tool gives a task as [the task](#the-task) shows it and a batch as [the batch](#the-batch) does:
 
 | Tool | Input | What it does |
