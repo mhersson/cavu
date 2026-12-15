@@ -97,6 +97,55 @@ func TestMCPTools(t *testing.T) {
 	}, names)
 }
 
+func TestMCPListsSingleInputTypes(t *testing.T) {
+	list, err := newServer(t).client(t).ListTools(t.Context(), nil)
+	require.NoError(t, err)
+
+	// A client with a string for type must be able to decode every input in one go.
+	type input struct {
+		Type       string
+		Required   []string
+		Properties map[string]input
+		Items      *input
+	}
+
+	var tools []struct {
+		Name         string
+		InputSchema  input
+		OutputSchema map[string]any
+	}
+
+	b, err := json.Marshal(list.Tools)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &tools))
+
+	schemas := map[string]input{}
+
+	for _, tool := range tools {
+		assert.Equal(t, "object", tool.InputSchema.Type, tool.Name)
+		schemas[tool.Name] = tool.InputSchema
+
+		if tool.Name == "create_batch" {
+			props := tool.OutputSchema["properties"].(map[string]any)
+			assert.ElementsMatch(t, []string{"null", "array"}, props["tasks"].(map[string]any)["type"])
+		}
+	}
+
+	ids := input{Type: "array", Items: &input{Type: "integer"}}
+
+	assert.ElementsMatch(t, []string{"project", "name", "tasks"}, schemas["create_batch"].Required)
+	assert.Equal(t, ids, schemas["create_batch"].Properties["tasks"])
+	assert.ElementsMatch(t, []string{"project", "title"}, schemas["create_task"].Required)
+	assert.Equal(t, ids, schemas["create_task"].Properties["depends_on"])
+
+	edit := schemas["edit_task"]
+	assert.Equal(t, []string{"id"}, edit.Required)
+	assert.Equal(t, ids, edit.Properties["depends_on"])
+	assert.Equal(t, ids, edit.Properties["remove_images"])
+	assert.Equal(t, "string", edit.Properties["title"].Type)
+	assert.Equal(t, "string", edit.Properties["body"].Type)
+}
+
 // depIDs lists the ids of a task's dependencies.
 func depIDs(task map[string]any) []int64 {
 	ids := []int64{}
@@ -111,10 +160,16 @@ func TestMCPEditTask(t *testing.T) {
 	f := newServer(t)
 	f.addProject(t, site)
 
-	other := f.task(t, `{"project": "site", "title": "Other"}`)
+	cs := f.client(t)
+	_, err := cs.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+
+	first := tool(t, cs, "create_task", map[string]any{"project": "site", "title": "Other", "depends_on": nil, "start": false})
+	assert.Equal(t, "draft", first["status"])
+
+	other := int64(first["id"].(float64))
 	another := f.task(t, `{"project": "site", "title": "Another"}`)
 	id := f.task(t, fmt.Sprintf(`{"project": "site", "title": "Draft", "body": "Original", "depends_on": [%d]}`, other))
-	cs := f.client(t)
 
 	edit := func(args map[string]any) map[string]any {
 		t.Helper()
@@ -126,12 +181,12 @@ func TestMCPEditTask(t *testing.T) {
 		return got
 	}
 
-	got := edit(map[string]any{"title": "Renamed"})
+	got := edit(map[string]any{"title": "Renamed", "body": nil})
 	assert.Equal(t, "Renamed", got["title"])
 	assert.Equal(t, "Original", got["body"])
 	assert.Equal(t, []int64{other}, depIDs(got))
 
-	got = edit(map[string]any{"body": "New body"})
+	got = edit(map[string]any{"title": nil, "body": "New body", "depends_on": nil, "remove_images": nil})
 	assert.Equal(t, "Renamed", got["title"])
 	assert.Equal(t, "New body", got["body"])
 	assert.Equal(t, []int64{other}, depIDs(got))
@@ -144,6 +199,9 @@ func TestMCPEditTask(t *testing.T) {
 	got = edit(map[string]any{"depends_on": []int64{another}})
 	assert.Equal(t, "Renamed", got["title"])
 	assert.Equal(t, []int64{another}, depIDs(got))
+
+	refused(t, call(t, cs, "edit_task", map[string]any{"id": id, "depends_on": []any{nil}}))
+	assert.Equal(t, got, f.view(t, id))
 
 	got = edit(map[string]any{"depends_on": []int64{}})
 	assert.Equal(t, "Renamed", got["title"])
@@ -487,7 +545,10 @@ func TestMCPCreateBatch(t *testing.T) {
 		for _, args := range []map[string]any{
 			{"project": "nope", "name": "New", "tasks": []int64{first}},
 			{"project": "site", "name": "New", "tasks": []int64{first}},
+			{"project": "site", "name": "New"},
+			{"project": "site", "name": "New", "tasks": nil},
 			{"project": "site", "name": "New", "tasks": []int64{}},
+			{"project": "site", "name": "New", "tasks": []any{nil}},
 		} {
 			before := f.written(t)
 

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mhersson/cavu/internal/engine"
@@ -59,6 +61,8 @@ func (s *server) tools() http.Handler {
 	// client open a stream that lasts its whole connection. The list never changes.
 	srv := mcp.NewServer(&mcp.Implementation{Name: "cavu", Version: s.Version},
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
+
+	srv.AddReceivingMiddleware(listInputTypes)
 
 	addTool(srv, "create_task", "Create a draft task in a project; with start, start it as well. The agent starts from the project's base branch, or in a batch from the commit the task before it verified, never from the caller's working tree or unpushed commits. The title and body appear in the pull request CAVU opens; a batch's pull request holds the title alone.",
 		func(ctx context.Context, in newTask) (engine.View, error) {
@@ -119,6 +123,54 @@ func (s *server) tools() http.Handler {
 		// refuse a TLS proxy on this host, which forwards its public Host to 127.0.0.1.
 		DisableLocalhostProtection: true,
 	})
+}
+
+// A type list can prevent a client from loading any tool. Change only the
+// listing because the SDK uses the registered schemas to validate calls.
+func listInputTypes(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		res, err := next(ctx, method, req)
+
+		list, ok := res.(*mcp.ListToolsResult)
+		if err != nil || !ok {
+			return res, err
+		}
+
+		// The SDK gives each list its own slice but shares the tools across requests.
+		for i, tool := range list.Tools {
+			if schema, ok := tool.InputSchema.(*jsonschema.Schema); ok {
+				input := schema.CloneSchemas()
+				dropNull(input)
+
+				listed := *tool
+				listed.InputSchema = input
+				list.Tools[i] = &listed
+			}
+		}
+
+		return list, nil
+	}
+}
+
+// The SDK infers a pair of null and one concrete type for pointers and slices.
+// CloneSchemas shares the Types slice, so never edit its elements in place.
+func dropNull(s *jsonschema.Schema) {
+	if s == nil {
+		return
+	}
+
+	if len(s.Types) == 2 {
+		if i := slices.Index(s.Types, "null"); i >= 0 {
+			s.Type, s.Types = s.Types[1-i], nil
+		}
+	}
+
+	for _, p := range s.Properties {
+		dropNull(p)
+	}
+
+	dropNull(s.Items)
+	dropNull(s.AdditionalProperties)
 }
 
 // addTool adds the tool that do serves. The SDK gives do's error to the client
