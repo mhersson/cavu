@@ -72,13 +72,13 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
    It prints `cavu` and its version.
 
-2. **Build the sandbox image.** Every sandbox starts from this image: a Debian Linux system with Claude Code, a headless Chromium, the tools a build needs, and `cavu` itself. Its Chromium is set up to make no requests of its own, which the sandbox would refuse. On a network that inspects encrypted connections with a certificate authority of its own, first give CAVU that authority's certificates, a PEM file: `cavu settings set ca_bundle_path /path/to/ca.pem`. Then, with a release's `cavu`:
+2. **Build the sandbox image.** Every sandbox starts from a Debian Linux image with Claude Code, Codex, a headless Chromium, the tools a build needs, and `cavu` itself. Tasks use Claude Code. Only the integration tests run Codex sessions. Its Chromium is set up to make no requests of its own, which the sandbox would refuse. On a network that inspects encrypted connections with a certificate authority of its own, first give CAVU that authority's certificates, a PEM file: `cavu settings set ca_bundle_path /path/to/ca.pem`. Then, with a release's `cavu`:
 
    ```
    cavu image build
    ```
 
-   From source, on Linux and on macOS alike, run `make image` instead: it builds the web app and `bin/cavu` again and a Linux `cavu` for the image, then the image. Both build the image on Docker or Podman. The first build downloads Claude Code and the rest from the internet and takes a while. The runtime's steps scroll past, and the last line is `built cavu-sandbox:VERSION`, with the version `cavu version` printed. When `cavu` changes, [Upgrading](docs/running.md#upgrading) says what to run.
+   From source, on Linux and on macOS alike, run `make image` instead: it builds the web app and `bin/cavu` again and a Linux `cavu` for the image, then the image. Both build the image on Docker or Podman. The first build downloads both pinned agents and their dependencies and takes a while. The build checks each agent's SHA-512 digest and version. The runtime's steps scroll past, and the last line is `built cavu-sandbox:VERSION`, with the version `cavu version` printed. When `cavu` changes, [Upgrading](docs/running.md#upgrading) says what to run.
 
 3. **Make your user.** CAVU has one user: the name and password you sign in with. The password needs at least 12 characters. `cavu user set` reads it from a file (or a pipe), not from what you type in the terminal: with any text editor, write the password on the first line of a new file, `password.txt`, save it, and run this with your name for `NAME`:
 
@@ -172,7 +172,7 @@ Every step above can be done with commands instead, for those who prefer a termi
 - [Configuration](docs/configuration.md): building from source, settings and secrets, projects, the doctor, skills, Go and Python projects and replaying.
 - [Security](docs/security.md): what stays outside the sandbox, who may steer the agent, and what a pull request and the network reveal.
 - [API](docs/api.md): the HTTP API and the MCP tools.
-- [Assumptions](docs/assumptions.md): what CAVU assumes of today's models and of the pinned Claude Code, and the test that tells when to change or delete each part.
+- [Assumptions](docs/assumptions.md): what CAVU assumes of today's models and of the pinned agents, and the test that tells when to change or delete each part.
 
 ## Licence
 

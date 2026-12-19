@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/proc"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/mhersson/cavu/internal/testkit/sandboxtest"
@@ -102,7 +103,9 @@ func TestImageRebuildIsCached(t *testing.T) {
 		CavuBinary:   sandboxtest.CavuBinary(t),
 		CavuVersion:  "test-" + sandboxtest.RunID + "-cached",
 		AgentVersion: claudecode.Version,
+		CodexVersion: codex.Version,
 		AgentSHA512:  claudecode.SHA512,
+		CodexSHA512:  codex.SHA512,
 	}
 	name := sandbox.ImageName(o.CavuVersion)
 
@@ -177,6 +180,7 @@ func TestImageBuilds(t *testing.T) {
 	assert.Equal(t, sandbox.ImageLabels{
 		CavuVersion:  strings.TrimPrefix(image, "cavu-sandbox:"),
 		AgentVersion: claudecode.Version,
+		CodexVersion: codex.Version,
 		CABundle:     hex.EncodeToString(sum[:]),
 	}, labels)
 
@@ -198,7 +202,13 @@ func TestImageBuilds(t *testing.T) {
 
 	c := startContainer(t, r, image, mounts)
 
-	assert.Contains(t, run(t, c, "claude", "--version").Output, claudecode.Version)
+	v, err := claudecode.New().Probe(t.Context(), c)
+	require.NoError(t, err)
+	assert.Equal(t, claudecode.Version, v)
+
+	v, err = codex.Probe(t.Context(), c)
+	require.NoError(t, err)
+	assert.Equal(t, codex.Version, v)
 
 	for _, tool := range [][]string{{"git", "--version"}, {"mise", "--version"}, {"curl", "--version"}, {"cavu", "version"}} {
 		assert.Equal(t, 0, run(t, c, tool...).ExitCode, tool[0])

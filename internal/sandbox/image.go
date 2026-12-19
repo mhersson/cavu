@@ -45,13 +45,15 @@ func ImageName(cavuVersion string) string {
 }
 
 // BuildOptions are the only inputs of the image: the Dockerfile sets no
-// default for the agent, so a build cannot quietly pick another release.
+// default for either agent, so a build cannot quietly pick another release.
 type BuildOptions struct {
 	CavuBinary   string // a Linux executable for the image's architecture
 	CavuVersion  string
 	AgentVersion string
 	AgentSHA512  map[string]string // hex sha512 of the agent's release by GOARCH: amd64 and arm64
-	CABundle     []byte            // PEM certificates for a network that inspects TLS; empty for none
+	CodexVersion string
+	CodexSHA512  map[string]string
+	CABundle     []byte // PEM certificates for a network that inspects TLS; empty for none
 }
 
 // BuildImage builds ImageName(o.CavuVersion) from the embedded Dockerfile.
@@ -79,6 +81,9 @@ func (r Runtime) BuildImage(ctx context.Context, o BuildOptions, out io.Writer) 
 		"--build-arg=AGENT_VERSION=" + o.AgentVersion,
 		"--build-arg=AGENT_SHA512_AMD64=" + o.AgentSHA512["amd64"],
 		"--build-arg=AGENT_SHA512_ARM64=" + o.AgentSHA512["arm64"],
+		"--build-arg=CODEX_VERSION=" + o.CodexVersion,
+		"--build-arg=CODEX_SHA512_AMD64=" + o.CodexSHA512["amd64"],
+		"--build-arg=CODEX_SHA512_ARM64=" + o.CodexSHA512["arm64"],
 		"--build-arg=CA_BUNDLE_SHA256=" + bundleSum,
 		"-",
 	}
@@ -188,6 +193,7 @@ func buildContext(bin, bundle []byte) ([]byte, error) {
 type ImageLabels struct {
 	CavuVersion  string // cavu.version
 	AgentVersion string // cavu.claude_code
+	CodexVersion string // cavu.codex
 	CABundle     string // cavu.ca_bundle: the sha256 of the bundle built in, empty for none
 }
 
@@ -219,6 +225,7 @@ func (r Runtime) ImageInfo(ctx context.Context, name string) (ImageLabels, bool,
 	return ImageLabels{
 		CavuVersion:  labels["cavu.version"],
 		AgentVersion: labels["cavu.claude_code"],
+		CodexVersion: labels["cavu.codex"],
 		CABundle:     labels["cavu.ca_bundle"],
 	}, true, nil
 }

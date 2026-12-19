@@ -41,8 +41,10 @@ type Check struct {
 
 // Deps is everything Run needs; the caller reads the store and the vault.
 type Deps struct {
-	Version      string            // this binary's; its image is sandbox.ImageName(Version)
-	AgentVersion string            // the pinned agent release
+	Version      string // this binary's; its image is sandbox.ImageName(Version)
+	AgentVersion string // the pinned Claude Code release
+	CodexVersion string
+	CodexProbe   func(context.Context, proc.Target) (string, error)
 	Settings     map[string]string // the settings table; runtime names the runtime to use
 	Credential   string            // the secret endpoint_credential
 	CABundle     []byte            // the configured CA bundle the image must carry, empty for none
@@ -124,7 +126,8 @@ func Run(ctx context.Context, d Deps) []Check {
 
 	r.step(ctx, "no_network", r.noNetwork, "runtime")
 	r.step(ctx, "image", r.imageCheck, "runtime")
-	r.step(ctx, "claude_code", r.claudeCode, "image")
+	r.step(ctx, "claude_code", r.probe(r.Driver.Probe, r.AgentVersion), "image")
+	r.step(ctx, "codex", r.probe(r.CodexProbe, r.CodexVersion), "image")
 	r.step(ctx, "sandbox", r.sandbox, "image", "settings")
 	r.checks = append(r.checks, settings)
 	r.step(ctx, "endpoint", r.endpoint, "claude_code", "sandbox")
@@ -251,7 +254,7 @@ func (r *doctor) imageCheck(ctx context.Context) Check {
 		return failed(r.err, "")
 	}
 
-	c := CheckImage(r.labels, r.found, r.Version, r.AgentVersion, r.CABundle)
+	c := CheckImage(r.labels, r.found, r.Version, r.AgentVersion, r.CodexVersion, r.CABundle)
 	if !c.OK {
 		return c
 	}
@@ -264,10 +267,10 @@ func (r *doctor) imageCheck(ctx context.Context) Check {
 }
 
 // CheckImage checks the labels of version's image, found or not: the image
-// must be built by that version, hold agentVersion of Claude Code and carry
+// must be built by that version, hold both pinned agents and carry
 // the configured CA bundle, empty for none. A run starts only on an image it
 // passes.
-func CheckImage(labels sandbox.ImageLabels, found bool, version, agentVersion string, caBundle []byte) Check {
+func CheckImage(labels sandbox.ImageLabels, found bool, version, agentVersion, codexVersion string, caBundle []byte) Check {
 	image := sandbox.ImageName(version)
 	fail := func(detail string) Check { return Check{Detail: detail, Fix: buildFix} }
 	bundleSum, err := sandbox.BundleSum(caBundle)
@@ -279,6 +282,8 @@ func CheckImage(labels sandbox.ImageLabels, found bool, version, agentVersion st
 		return fail(fmt.Sprintf("image %s is from cavu %s, this is %s", image, labels.CavuVersion, version))
 	case labels.AgentVersion != agentVersion:
 		return fail(fmt.Sprintf("image %s has Claude Code %s, this cavu pins %s", image, labels.AgentVersion, agentVersion))
+	case labels.CodexVersion != codexVersion:
+		return fail(fmt.Sprintf("image %s has Codex %q, this cavu pins %s", image, labels.CodexVersion, codexVersion))
 	case err != nil:
 		return failed(err, "set ca_bundle_path to a PEM file of CA certificates")
 	case labels.CABundle != bundleSum:
@@ -288,20 +293,22 @@ func CheckImage(labels sandbox.ImageLabels, found bool, version, agentVersion st
 	return Check{OK: true, Detail: image}
 }
 
-func (r *doctor) claudeCode(ctx context.Context) Check {
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
+func (r *doctor) probe(read func(context.Context, proc.Target) (string, error), pin string) func(context.Context) Check {
+	return func(ctx context.Context) Check {
+		ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+		defer cancel()
 
-	v, err := r.Driver.Probe(ctx, r.scratch)
+		v, err := read(ctx, r.scratch)
 
-	switch {
-	case err != nil:
-		return failed(err, buildFix)
-	case v != r.AgentVersion:
-		return Check{Detail: "the image has " + v + ", this cavu pins " + r.AgentVersion, Fix: buildFix}
+		switch {
+		case err != nil:
+			return failed(err, buildFix)
+		case v != pin:
+			return Check{Detail: "the image has " + v + ", this cavu pins " + pin, Fix: buildFix}
+		}
+
+		return Check{OK: true, Detail: v}
 	}
-
-	return Check{OK: true, Detail: v}
 }
 
 // settings reads the settings as a run reads them, and wants the credential.

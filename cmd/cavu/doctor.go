@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 )
 
@@ -71,6 +72,8 @@ func (a *app) doctorDeps(ctx context.Context) (doctor.Deps, error) {
 	d := doctor.Deps{
 		Version:      version,
 		AgentVersion: claudecode.Version,
+		CodexVersion: codex.Version,
+		CodexProbe:   codex.Probe,
 		Settings:     settings,
 		CABundle:     bundle,
 		Forge:        f,

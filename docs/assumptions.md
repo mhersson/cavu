@@ -2,7 +2,7 @@
 
 This file lists the removable parts of CAVU: code that makes up for a weakness of today's models and sits behind a switch, so it can be deleted when models no longer need it. Every removable part has an entry here, landed with its code, naming its switch, what the switch turns on, the assumption the part rests on, and the replay comparison that would retire it. `cavu replay --name NAME` runs the comparisons: it re-runs the tasks marked with `cavu task mark` under a configuration and prints each against the previous replay.
 
-It also lists what the Claude Code adapter assumes of the pinned Claude Code version. Those entries have no switch: they change when the pinned version changes, and name the check against a new release that would change or retire them, run by the conformance suite (`make test-integration`).
+It also lists the behavior CAVU checks against the pinned Claude Code and Codex releases. Those entries have no switch: they change when the pinned version changes, and name the check against a new release that would change or retire them, run by the conformance suite (`make test-integration`).
 
 ## continuations
 
@@ -95,3 +95,16 @@ CAVU_LIVE_SUBSCRIPTION_TOKEN=... go test -tags integration,live -count=1 -run 'T
 | The usage-limit `result` line on 2.1.325 itself (the weekly one is recorded on 2.1.326 only), the other windows, a `rejected` event on an account with overage, and whether the newer texts end a run | a subscription run at an exhausted window; no live check reaches one on purpose |
 | Cache reads through a real gateway | `TestLiveGatewayCacheReads`: the sidecar's meter must count cache reads on the second of two turns |
 | A tail of stderr cut inside the token, or a form of it, keeps a fragment no mask can recognise | not reachable: no check saw a token on stderr in any form |
+
+## Codex app-server
+
+The sandbox image includes [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0). Only integration tests start a Codex session. The pin and the Linux amd64 and arm64 SHA-512 digests live in `internal/driver/codex/version.go`. Each digest is the decoded npm `dist.integrity` for the corresponding `@openai/codex` archive. For a pin change, verify the npm signatures and the Sigstore provenance for both archives against the release tag and the `openai/codex` release workflow. The build keeps the CLI, code mode host, ripgrep and bubblewrap together. The doctor checks the executable independently of the image label.
+
+The tests in `internal/driver/codex` use the stdio protocol described by the pinned executable's `codex app-server generate-json-schema --out /tmp/schema`. They run in CAVU's ordinary isolated containers with an external sandbox policy. The only allowed destination through the bridge is a scripted HTTP server. It accepts a dummy bearer and streams replies to `POST /v1/responses`. No ChatGPT credentials are involved.
+
+- `TestResume` checks a shell read through the namespaced code tool, a structured answer, clean exit, and resume from the task home in a fresh writable container. The subsequent request carries the prior tool call and the new output schema. The ordinary verify gate fails on the claimed fix and passes after the edit.
+- `TestRequestLimit` checks that one turn can make several requests. The fake endpoint allows two and refuses the third. `TestScreenRefusesShell` checks that disabling the shell prevents a command from writing even to the writable home. Code mode and messaging tools are still advertised. A tool-free screen needs a separate restriction.
+- `TestInterrupt` interrupts a held stream. `TestMissingTranscript` checks that resuming an absent thread returns a JSON-RPC error without calling the endpoint. The error code is shared with other invalid requests.
+- `TestCompaction` checks that listing models needs no request, manual compaction uses the same streaming endpoint, and the next request includes the summary. `TestAutoCompaction` supplies a usage count above a configured threshold during a tool loop and checks that the following request includes the summary. Every request is checked for streaming, disabled storage and the allowed fields and tool namespaces against the [ChatGPT plan API restrictions](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+
+Run `go test -tags integration -count=1 ./internal/driver/codex` on Docker and with `CAVU_TEST_RUNTIME=podman` on Podman. The fixture model is `gpt-6.2-sol`. The local catalog and scripted replies cannot establish account access, live request compatibility, or automatic compaction at a real context limit.

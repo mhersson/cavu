@@ -11,6 +11,7 @@ import (
 
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/stretchr/testify/assert"
@@ -98,6 +99,8 @@ func TestDoctorVerb(t *testing.T) {
 
 			assert.Equal(t, version, got.Version)
 			assert.Equal(t, claudecode.Version, got.AgentVersion)
+			assert.Equal(t, codex.Version, got.CodexVersion)
+			assert.NotNil(t, got.CodexProbe)
 			assert.Equal(t, "cred", got.Credential)
 
 			for _, p := range got.Projects {

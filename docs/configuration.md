@@ -53,6 +53,8 @@ cavu project check web
 
 ## The doctor
 
+The image check compares the labels for CAVU, Claude Code, Codex and the configured CA bundle. The `claude_code` and `codex` checks also run each executable in a scratch container and compare the reported version with its pin. A missing label or a version mismatch calls for `cavu image build`. The endpoint check uses Claude Code. The Codex check needs no account.
+
 Check the setup once a project exists, so that the forge check has a project to read. Each line is a check; `skipped` follows from an earlier failure, or for the forge check from having no project, and `warning` passes. The forge check has a line for each project, in name order, which is skipped when the project has no credential for GitHub: it names none, and neither `forge_token` nor `forge_app_id` is set. It clones each with the credential the project names, or the default, as a run's clone does, and with the project's switch `publish` on it also reads over GitHub's API the repository and the checks of the base branch's head commit, the way CAVU reads the checks of a pull request it watches; when it reads them as GitHub Actions jobs, its line says so and names what is not seen. It pushes nothing and opens no pull request, so it does not show whether the credential may. The exit code is 1 when a check failed.
 
 ```

@@ -37,7 +37,7 @@ const (
 	baseCommit = "3f1c9a7e5b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a"
 )
 
-var order = []string{"runtime", "no_network", "image", "claude_code", "sandbox", "settings", "endpoint", "forge"}
+var order = []string{"runtime", "no_network", "image", "claude_code", "codex", "sandbox", "settings", "endpoint", "forge"}
 
 // fakeHost answers from its fields and records what the doctor asks of it.
 // It runs nothing.
@@ -152,7 +152,7 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 	t.Helper()
 
 	bundle, _, _ := sandboxtest.CA(t)
-	h := &fakeHost{labels: sandbox.ImageLabels{CavuVersion: version, AgentVersion: pinned, CABundle: sum(bundle)}, found: true}
+	h := &fakeHost{labels: sandbox.ImageLabels{CavuVersion: version, AgentVersion: pinned, CodexVersion: "0.2.0", CABundle: sum(bundle)}, found: true}
 	done := driver.Result{Reason: driver.ReasonDone, Structured: json.RawMessage(`{"status":"done"}`)}
 	cached := done
 	cached.Usage = []driver.Usage{{Model: "model-a", CacheRead: 4096}}
@@ -161,6 +161,8 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 	return Deps{
 		Version:      version,
 		AgentVersion: pinned,
+		CodexVersion: "0.2.0",
+		CodexProbe:   func(context.Context, proc.Target) (string, error) { return "0.2.0", nil },
 		Settings: map[string]string{
 			"instance_id": "0123456789abcdef", "endpoint_mode": mode, "endpoint_url": "https://gateway.example",
 			"endpoint_auth_header": "bearer", "model_work": "model-a", "effort_work": "low",
@@ -264,6 +266,18 @@ func TestDoctorCABundleChanged(t *testing.T) {
 	})
 }
 
+func TestDoctorCodexProbeMismatch(t *testing.T) {
+	d, _, _ := green(t, "key")
+	d.CodexProbe = func(context.Context, proc.Target) (string, error) { return "0.1.0", nil }
+
+	checks := Run(t.Context(), d)
+	m := byName(t, checks)
+	assert.True(t, m["image"].OK)
+	assert.False(t, m["codex"].OK)
+	assert.Equal(t, buildFix, m["codex"].Fix)
+	assert.Equal(t, 1, ExitCode(checks))
+}
+
 func TestDoctorImageVersionMismatch(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -271,6 +285,7 @@ func TestDoctorImageVersionMismatch(t *testing.T) {
 		names  []string // what the detail names
 	}{
 		{"another cavu", func(l *sandbox.ImageLabels) { l.CavuVersion = "1.3.0" }, []string{"1.3.0", version}},
+		{"another Codex", func(l *sandbox.ImageLabels) { l.CodexVersion = "0.1.0" }, []string{"0.1.0", "0.2.0"}},
 		{"another Claude Code", func(l *sandbox.ImageLabels) { l.AgentVersion = "0.0.1" }, []string{"0.0.1", pinned}},
 	}
 
@@ -288,7 +303,7 @@ func TestDoctorImageVersionMismatch(t *testing.T) {
 				assert.Contains(t, m["image"].Detail, v)
 			}
 
-			for _, name := range []string{"claude_code", "sandbox", "endpoint"} {
+			for _, name := range []string{"claude_code", "codex", "sandbox", "endpoint"} {
 				assert.True(t, m[name].Skipped, name)
 				assert.NotEmpty(t, m[name].Detail, "a skip gives its reason")
 			}

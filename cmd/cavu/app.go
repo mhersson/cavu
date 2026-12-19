@@ -20,6 +20,7 @@ import (
 	"github.com/mhersson/cavu/internal/auth"
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/push"
@@ -379,7 +380,7 @@ func (a *app) checkImage(ctx context.Context, rt containerRuntime) error {
 		return err
 	}
 
-	if c := doctor.CheckImage(labels, found, version, claudecode.Version, bundle); !c.OK {
+	if c := doctor.CheckImage(labels, found, version, claudecode.Version, codex.Version, bundle); !c.OK {
 		return fmt.Errorf("%s; fix: %s", c.Detail, c.Fix)
 	}
 

@@ -57,6 +57,8 @@ func buildOptions(t *testing.T, bin string) BuildOptions {
 		CavuBinary:   path,
 		CavuVersion:  "v1",
 		AgentVersion: "1.2.3",
+		CodexVersion: "0.3.4",
+		CodexSHA512:  map[string]string{"amd64": strings.Repeat("c", 128), "arm64": strings.Repeat("d", 128)},
 		AgentSHA512:  map[string]string{"amd64": strings.Repeat("a", 128), "arm64": strings.Repeat("b", 128)},
 	}
 }
@@ -135,6 +137,9 @@ func TestBuildContext(t *testing.T) {
 			assert.Equal(t, "1.2.3", args["AGENT_VERSION"])
 			assert.Equal(t, strings.Repeat("a", 128), args["AGENT_SHA512_AMD64"])
 			assert.Equal(t, strings.Repeat("b", 128), args["AGENT_SHA512_ARM64"])
+			assert.Equal(t, "0.3.4", args["CODEX_VERSION"])
+			assert.Equal(t, strings.Repeat("c", 128), args["CODEX_SHA512_AMD64"])
+			assert.Equal(t, strings.Repeat("d", 128), args["CODEX_SHA512_ARM64"])
 			assert.Equal(t, tc.wantSum, args["CA_BUNDLE_SHA256"])
 
 			entries := tarEntries(t, c.stdin)
@@ -265,13 +270,13 @@ func TestImageInfo(t *testing.T) {
 	t.Run("found", func(t *testing.T) {
 		r, f := fakeRuntime(t, "docker")
 		f.outFor(t, "sha256:abc", "image", "ls", "--quiet", "--filter=reference="+name)
-		f.outFor(t, `{"cavu.version":"v1","cavu.claude_code":"1.2.3","cavu.ca_bundle":"ab12"}`,
+		f.outFor(t, `{"cavu.version":"v1","cavu.claude_code":"1.2.3","cavu.codex":"0.3.4","cavu.ca_bundle":"ab12"}`,
 			"image", "inspect", "--format={{json .Config.Labels}}", name)
 
 		labels, found, err := r.ImageInfo(t.Context(), name)
 		require.NoError(t, err)
 		assert.True(t, found)
-		assert.Equal(t, ImageLabels{CavuVersion: "v1", AgentVersion: "1.2.3", CABundle: "ab12"}, labels)
+		assert.Equal(t, ImageLabels{CavuVersion: "v1", AgentVersion: "1.2.3", CodexVersion: "0.3.4", CABundle: "ab12"}, labels)
 	})
 
 	t.Run("absent", func(t *testing.T) {

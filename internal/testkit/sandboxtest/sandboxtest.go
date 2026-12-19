@@ -2,8 +2,7 @@
 // share: the runtime under test, unique labelled names, the sandbox image built
 // once per test binary, the removal of a test instance's containers and
 // volumes, the host address a container can reach, and a test CA with a TLS
-// server that CA signs for. It names no agent: the caller passes
-// the agent version and checksums the image installs.
+// server that CA signs for.
 package sandboxtest
 
 import (
@@ -32,6 +31,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/sandbox"
 )
 
@@ -158,15 +158,17 @@ func CavuBinary(t *testing.T) string {
 }
 
 // Image builds the sandbox image through BuildImage, trusting ca when it is not
-// empty, and returns its name. Each distinct bundle is built once per test
+// empty, and returns its name. Each set of pins and bundle is built once per test
 // binary under a name unique to it, and Cleanup removes it. A rebuild with the
 // same inputs comes from the layer cache.
 func Image(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, ca []byte) string {
 	t.Helper()
 
 	bin := CavuBinary(t)
-	sum := sha256.Sum256(ca)
-	key := hex.EncodeToString(sum[:])[:8]
+	h := sha256.New()
+	fmt.Fprintf(h, "%s %v %s %v\n", agentVersion, agentSHA512, codex.Version, codex.SHA512)
+	h.Write(ca)
+	key := hex.EncodeToString(h.Sum(nil))[:8]
 
 	built.mu.Lock()
 
@@ -188,6 +190,8 @@ func Image(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map
 			CavuVersion:  "test-" + RunID + "-" + key,
 			AgentVersion: agentVersion,
 			AgentSHA512:  agentSHA512,
+			CodexVersion: codex.Version,
+			CodexSHA512:  codex.SHA512,
 			CABundle:     ca,
 		}
 

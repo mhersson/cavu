@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/testkit/mockapi"
 	"github.com/mhersson/cavu/internal/testkit/sandboxtest"
 )
@@ -39,6 +40,8 @@ func TestDoctorAgainstMock(t *testing.T) {
 	checks := Run(t.Context(), Deps{
 		Version:      strings.TrimPrefix(image, "cavu-sandbox:"),
 		AgentVersion: claudecode.Version,
+		CodexVersion: codex.Version,
+		CodexProbe:   codex.Probe,
 		Settings: map[string]string{
 			"runtime": r.Kind, "instance_id": instance, "endpoint_mode": "key", "endpoint_url": mock.HostURL(),
 			"endpoint_auth_header": "bearer", "model_work": "claude-haiku-5-5", "commit_name": "CAVU", "commit_email": "cavu@example.com",
