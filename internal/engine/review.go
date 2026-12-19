@@ -131,8 +131,14 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 	// Decide reviews only after an ended session, so Session is set.
 	f := v.Facts
 	r := ReviewRequest{
-		SessionID: NewSessionID(), Head: f.Session.HeadCommit, Answers: f.Answers, Assumptions: f.Assumptions,
+		Head: f.Session.HeadCommit, Answers: f.Answers, Assumptions: f.Assumptions,
 		Summary: f.Session.Summary,
+	}
+
+	if f.pendingReview() {
+		r.SessionID = f.pending.claim.SessionID
+	} else {
+		r.SessionID = NewSessionID()
 	}
 
 	if a.Scoped {
@@ -141,7 +147,7 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 
 	o.cfg.Agent.MaxTurns, o.cfg.Agent.Timeout = left(v.Snapshot)
 
-	o.cfg.claimInference(RoleReview)
+	o.cfg.claimInference(f, RoleReview, r.SessionID)
 
 	if err := p.claim(ctx, v, o, draft{ReviewStarted, actorEngine, ReviewStartedPayload{
 		Claim:     o.cfg.Claim,

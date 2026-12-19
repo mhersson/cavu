@@ -11,6 +11,10 @@ import (
 // networked runner will receive it over the wire.
 type RunConfig struct {
 	Claim                    InferenceClaim
+	ThreadID, MessageID      string // bound thread and logical prompt, independent of an attempt's claim
+	Recover, RecoverAdmitted bool   // interrupted prompt, and whether any attempt was admitted
+	RecoverReplacement       bool   // the interrupted prompt already replaced its missing thread
+	PriorAnswers             []string
 	WithoutModel             bool   // verify, export and publish need no model route or credentials
 	Harness, Connection      string // selected harness and opaque account reference, never a credential
 	TaskID, RunID, ProjectID int64
@@ -143,10 +147,8 @@ type Runner interface {
 	Prepare(ctx context.Context, c RunConfig) (PrepareResult, error)
 	// Work returns how the session ended as a result, endpoint failures and
 	// usage limits included; an error means the sandbox itself failed, and
-	// comes with the session's Usage and Turns so far. A resumed session that
-	// does not exist is started under its id with the task's opening prompt,
-	// whatever the mode: the process died, ctx ended or the sandbox failed
-	// between the claim and the start. progress is never called after Work returns.
+	// comes with the session's Usage and Turns so far. A missing session can
+	// be started under its id. Progress is never called after Work returns.
 	Work(ctx context.Context, c RunConfig, w WorkRequest, progress func(Progress)) (WorkResult, error)
 	Verify(ctx context.Context, c RunConfig) (VerifyResult, error)
 	// Review runs one read-only review session on the frozen head and changes
@@ -219,9 +221,9 @@ type WorkRequest struct {
 	Comments        []Comment // comments: the reviewers' open requests
 }
 
-// ReviewRequest starts a review session, which never resumes.
+// ReviewRequest starts a separate session for each review.
 type ReviewRequest struct {
-	SessionID            string    // new
+	SessionID            string
 	Head                 string    // the frozen commit under review
 	FixBase              string    // scoped: the commit the previous review saw
 	Findings             []Finding // scoped: the open findings to rule on

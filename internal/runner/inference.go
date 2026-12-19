@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -17,7 +18,8 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 	st, claim := s.st, s.c.Claim
 	if s.c.WithoutModel || st.r.OpenInference == nil || claim.ID == "" || claim.Connection != s.c.Connection ||
 		claim.Model != spec.Model || claim.Screen != spec.NoTools || claim.Limit != spec.MaxTurns ||
-		(!claim.Screen && (claim.TaskID != s.c.TaskID || claim.RunID != s.c.RunID)) {
+		(!claim.Screen && (claim.TaskID != s.c.TaskID || claim.RunID != s.c.RunID ||
+			claim.MessageID == "" || claim.MessageID != spec.MessageID || claim.SessionID != cmp.Or(spec.SessionID, spec.Resume))) {
 		return driver.Result{}, errors.New("runner: missing or mismatched inference grant")
 	}
 

@@ -385,6 +385,21 @@ func decide(s Snapshot) Action {
 			fmt.Sprintf("Preparing the workspace failed at step %q.", f.PrepareFailure.Step))
 	}
 
+	// The interrupted attempt already counted toward automatic round caps.
+	if q := f.pending; q != nil && q.request.Role != RoleReview {
+		a := work(q.request.Mode, "The previous session has no recorded result.")
+		switch a.WorkMode {
+		case ModeFixReview:
+			a.Fresh = q.request.Role == RoleStrong && !q.request.Resume
+		case ModeAnswer:
+			a.Detail = q.request.Detail
+		case ModeComments:
+			a.Requests = f.RunRequests
+		}
+
+		return a
+	}
+
 	if f.resumedFrom(StopQuestion) && f.Resumed.Answer != "" {
 		a := work(ModeAnswer, "A person answered the agent's question.")
 		a.Detail = f.Resumed.Answer
@@ -441,6 +456,11 @@ func decide(s Snapshot) Action {
 	if sess.Outcome == OutcomeBlocked {
 		return halt(StopQuestion, ClearAnswer, "The agent asked a question.",
 			lineOr(first(sess.Questions), "The agent is blocked and needs an answer."))
+	}
+
+	if sess.Outcome == OutcomeRecovery {
+		return halt(StopAgentError, ClearRetry, "The saved turn could not be confirmed.",
+			withDetail("Retry checks the same turn. Inspect the workspace first. If the transcript is lost, cancel and restore the task when eligible", sess.Detail))
 	}
 
 	if sess.Outcome == OutcomeFailed {

@@ -16,7 +16,7 @@ const (
 // of, at most maxFlagged of each kind.
 type Flagged struct {
 	Workflows    []string `json:"workflows"`    // under .github/workflows/
-	Instructions []string `json:"instructions"` // AGENTS.md or CLAUDE.md, or under a .claude/ directory, in any directory
+	Instructions []string `json:"instructions"` // agent instructions, settings and skills, in any directory
 	Large        []string `json:"large"`        // added, and over 1 MiB
 }
 
@@ -36,7 +36,9 @@ func Flag(files []ChangedFile) Flagged {
 			add(&f.Workflows, c.Path)
 		}
 
-		if name := path.Base(c.Path); name == "AGENTS.md" || name == "CLAUDE.md" || strings.Contains("/"+c.Path, "/.claude/") {
+		p := "/" + c.Path
+		if name := path.Base(c.Path); name == "AGENTS.md" || name == "AGENTS.override.md" || name == "CLAUDE.md" ||
+			strings.Contains(p, "/.claude/") || strings.Contains(p, "/.codex/") || strings.Contains(p, "/.agents/skills/") {
 			add(&f.Instructions, c.Path)
 		}
 

@@ -173,6 +173,7 @@ type session struct {
 	progress func(engine.Progress)
 	version  string
 	admitted int
+	deadline time.Time
 	failure  string
 	proxied  map[string]store.Usage       // the proxy's sums per model
 	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
@@ -187,7 +188,7 @@ type session struct {
 // findings first gets the diff the review read; logs are what a fix of failed
 // checks opens with.
 func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
-	if w.Mode == engine.ModeFixReview && !w.Resume {
+	if w.Mode == engine.ModeFixReview && !w.Resume && !s.c.RecoverReplacement {
 		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
 		if err != nil || problem != "" {
 			problem = s.mask(problem)
@@ -196,25 +197,30 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 		}
 	}
 
-	spec, err := s.spec(w, logs)
+	var (
+		spec driver.Spec
+		err  error
+	)
+	if s.c.RecoverReplacement || (s.c.Harness == engine.HarnessCodex && w.Resume && s.c.ThreadID == "") {
+		spec, err = s.freshSpec(ctx, w, logs)
+	} else {
+		spec, err = s.spec(w, logs)
+	}
+
 	if err != nil {
 		return engine.WorkResult{}, nil, err
 	}
 
 	dr, limit, err := s.drive(ctx, spec)
-	if err == nil && dr.Reason == driver.ReasonResumeRefused {
-		if s.c.Harness == engine.HarnessCodex {
-			if err := s.st.replaceAgent(ctx); err != nil {
-				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
-			}
+	if err == nil && limit == nil && dr.Reason == driver.ReasonResumeRefused {
+		if s.c.Harness == engine.HarnessCodex && (s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0) {
+			dr.Reason, dr.CostMissing = driver.ReasonRecovery, true
+			dr.Detail = "CAVU could not safely resume the saved thread. Inspect the workspace before retrying."
 
-			if err := copyImages(ctx, s.st, s.c); err != nil {
-				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
-			}
+			return s.result(dr, w.Mode), dr.Usage, nil
 		}
 
-		// A new session under the engine's id, which every later step resumes.
-		if spec, err = s.spec(engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}, ""); err == nil {
+		if spec, err = s.freshSpec(ctx, w, logs); err == nil {
 			dr, limit, err = s.drive(ctx, spec)
 		}
 	}
@@ -241,12 +247,85 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 	return res, dr.Usage, nil
 }
 
+// A missing thread cannot supply the task, previous answers or fix context.
+// Keep those inputs on the one permitted restart, within the original deadline.
+func (s *session) freshSpec(ctx context.Context, w engine.WorkRequest, logs string) (driver.Spec, error) {
+	open := engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}
+	if s.c.Harness != engine.HarnessCodex {
+		return s.spec(open, "")
+	}
+
+	if !s.c.RecoverReplacement {
+		if err := s.st.replaceAgent(ctx); err != nil {
+			return driver.Spec{}, err
+		}
+
+		if err := copyImages(ctx, s.st, s.c); err != nil {
+			return driver.Spec{}, err
+		}
+	}
+
+	w.Resume = false
+	if w.Mode == engine.ModeFixReview {
+		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		if problem != "" {
+			return driver.Spec{}, errors.New(s.mask(problem))
+		}
+	}
+
+	spec, err := s.spec(w, logs)
+	if err != nil {
+		return driver.Spec{}, err
+	}
+
+	if !s.c.RecoverReplacement {
+		spec.ThreadID, spec.Recover = "", false
+	}
+
+	var parts []string
+
+	if w.Mode != engine.ModeStart && w.Mode != engine.ModeReadiness && w.Mode != engine.ModeFixReview {
+		task, err := prompt(s.c, open, "")
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		parts = append(parts, task)
+	}
+
+	answers := s.c.PriorAnswers
+	if n := len(answers); w.Mode == engine.ModeAnswer && n > 0 && answers[n-1] == w.Detail {
+		answers = answers[:n-1]
+	}
+
+	for _, answer := range answers {
+		text, err := prompt(s.c, engine.WorkRequest{Mode: engine.ModeAnswer, Detail: answer}, "")
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		parts = append(parts, text)
+	}
+
+	spec.Prompt = strings.Join(append(parts, spec.Prompt), "\n\n")
+
+	return spec, nil
+}
+
 // drive runs one session of spec under the agent's time limit, until the
 // proxy's budget line if one comes, and returns the limit that ended it, or
 // nil. An error is the sandbox's or the call's; when ctx ended, the result is
 // what the interrupted driver reported.
 func (s *session) drive(ctx context.Context, spec driver.Spec) (dr driver.Result, limit, err error) {
-	sctx, cancel := context.WithTimeoutCause(ctx, s.c.Agent.Timeout, errSessionTimeout)
+	if s.deadline.IsZero() || s.c.Harness != engine.HarnessCodex {
+		s.deadline = time.Now().Add(s.c.Agent.Timeout)
+	}
+
+	sctx, cancel := context.WithDeadlineCause(ctx, s.deadline, errSessionTimeout)
 	defer cancel()
 
 	sctx, cut := context.WithCancelCause(sctx)
@@ -313,6 +392,11 @@ func (s *session) spec(w engine.WorkRequest, logs string) (driver.Spec, error) {
 
 	if w.Resume {
 		spec.Resume = w.SessionID
+		if s.c.Harness == engine.HarnessCodex {
+			// The thread already carries these attachments. The staged files
+			// remain available for inspection even after compaction.
+			spec.Images = nil
+		}
 	} else {
 		spec.SessionID = w.SessionID
 	}
@@ -328,6 +412,21 @@ func (s *session) newSpec(text, role string) (driver.Spec, error) {
 	}
 
 	spec.Prompt = text
+	if s.c.Harness == engine.HarnessCodex {
+		spec.BaseSource = s.st.baseSource
+
+		spec.ThreadID, spec.MessageID = s.c.ThreadID, s.c.MessageID
+		if s.c.RecoverAdmitted && s.c.ThreadID == "" {
+			return driver.Spec{}, errors.New("runner: missing saved thread for a previously admitted request")
+		}
+
+		spec.Recover, spec.RecoverAdmitted = s.c.Recover && s.c.ThreadID != "", s.c.RecoverAdmitted
+		if s.st.r.BindThread != nil {
+			spec.BindThread = func(ctx context.Context, id string) error {
+				return s.st.r.BindThread(ctx, s.c.Claim, s.c.ThreadID, id)
+			}
+		}
+	}
 
 	switch role {
 	case engine.RoleReview:
@@ -424,8 +523,17 @@ func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string, d driv
 		Model: c.Agent.Model, Effort: c.Agent.Effort, MaxTurns: c.Agent.MaxTurns,
 		Instructions: instructions, OutputSchema: prompts.ResultSchema(),
 		Dir: workspace, BaseCommit: c.Repo.BaseCommit, Home: home, ConfigDir: d.ConfigDir(home),
-		Env: withProjectVars(sessionEnv(ecosystems, c.Repo.BaseCommit), c), WebTools: c.Agent.WebTools,
+		Env: sessionEnv(ecosystems, c.Repo.BaseCommit), WebTools: c.Agent.WebTools,
 		InstanceInstructions: c.Agent.Instance.Instructions,
+	}
+
+	if c.Harness == engine.HarnessCodex {
+		spec.ProjectEnv = maps.Clone(c.Setup.Env)
+		for _, img := range c.Task.Images {
+			spec.Images = append(spec.Images, driver.Image{Type: img.Type, Data: img.Data})
+		}
+	} else {
+		spec.Env = withProjectVars(spec.Env, c)
 	}
 
 	if c.Agent.Instance.Skills != nil {
@@ -575,6 +683,8 @@ func (s *session) result(dr driver.Result, mode string) engine.WorkResult {
 	}
 
 	switch dr.Reason {
+	case driver.ReasonRecovery:
+		res.Outcome, res.Summary = engine.OutcomeRecovery, res.Detail
 	case driver.ReasonDone:
 		if mode == engine.ModeReadiness {
 			s.readiness(dr.Structured, &res)
@@ -589,7 +699,8 @@ func (s *session) result(dr driver.Result, mode string) engine.WorkResult {
 		}
 
 		if json.Unmarshal(dr.Structured, &out) != nil ||
-			!slices.Contains([]string{engine.OutcomeDone, engine.OutcomeBlocked, engine.OutcomeFailed}, out.Status) {
+			!slices.Contains([]string{engine.OutcomeDone, engine.OutcomeBlocked, engine.OutcomeFailed}, out.Status) ||
+			out.Status == engine.OutcomeBlocked && (len(out.Questions) == 0 || slices.ContainsFunc(out.Questions, func(q string) bool { return strings.TrimSpace(q) == "" })) {
 			res.Outcome = engine.OutcomeUnfinished
 
 			break
@@ -627,6 +738,12 @@ func (s *session) readiness(structured json.RawMessage, res *engine.WorkResult) 
 	case out.Status == engine.OutcomeReady:
 		res.Outcome = engine.OutcomeReady
 	case out.Status == engine.OutcomeBlocked && len(out.Questions) > 0:
+		for _, q := range out.Questions {
+			if strings.TrimSpace(q.Question) == "" || s.c.Harness == engine.HarnessCodex && strings.TrimSpace(q.SuggestedAnswer) == "" {
+				return
+			}
+		}
+
 		res.Outcome = engine.OutcomeBlocked
 
 		for _, q := range out.Questions {

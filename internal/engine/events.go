@@ -18,6 +18,7 @@ const (
 	PrepareStarted  = "prepare_started"  // engine
 	Prepared        = "prepared"         // runner
 	PrepareFailed   = "prepare_failed"   // runner
+	ThreadBound     = "thread_bound"     // engine
 	TurnReserved    = "turn_reserved"    // engine
 	SessionStarted  = "session_started"  // engine
 	AgentStarted    = "agent_started"    // runner
@@ -67,6 +68,7 @@ const (
 	OutcomeFailed         = "failed"
 	OutcomeUnfinished     = "unfinished"
 	OutcomeCrashed        = "crashed"
+	OutcomeRecovery       = "recovery_failed"
 	OutcomeMaxTurns       = "max_turns"
 	OutcomeTimeout        = "timeout"
 	OutcomeUsageLimit     = "usage_limit"
@@ -166,6 +168,14 @@ type (
 	PrepareFailedPayload struct {
 		Step   string `json:"step"`
 		Output string `json:"output"`
+	}
+
+	ThreadBoundPayload struct {
+		ClaimID   string `json:"claim_id"`
+		Harness   string `json:"harness"`
+		SessionID string `json:"session_id"`
+		ThreadID  string `json:"thread_id"`
+		Missing   string `json:"missing,omitempty"` // the confirmed missing thread this one replaces
 	}
 
 	TurnReservedPayload struct {

@@ -131,6 +131,32 @@ func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.R
 	readOnly(&spec, schema)
 
 	dr, limit, err := s.drive(ctx, spec)
+	if err == nil && limit == nil && dr.Reason == driver.ReasonResumeRefused && s.c.Harness == engine.HarnessCodex {
+		if spec.ThreadID == "" || spec.BindThread == nil || s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0 {
+			dr.Reason, dr.CostMissing = driver.ReasonRecovery, true
+			dr.Detail = "CAVU could not safely resume the saved review. Inspect the change before merging."
+
+			return s.reviewResult(dr, rq), dr.Usage, nil
+		}
+
+		// The replacement's tmpfs is empty. Restore the frozen diffs and
+		// images before granting the new invocation access to the model.
+		if err := s.st.replaceAgent(ctx); err != nil {
+			return engine.ReviewResult{}, dr.Usage, err
+		}
+
+		if problem, err := s.st.reviewDiffs(ctx, s.c, rq); err != nil || problem != "" {
+			return engine.ReviewResult{Outcome: engine.ReviewFailed, Detail: s.mask(problem)}, dr.Usage, err
+		}
+
+		if err := copyImages(ctx, s.st, s.c); err != nil {
+			return engine.ReviewResult{}, dr.Usage, err
+		}
+
+		spec.ThreadID, spec.Recover = "", false
+		dr, limit, err = s.drive(ctx, spec)
+	}
+
 	if err != nil {
 		return engine.ReviewResult{Turns: dr.Turns}, dr.Usage, err
 	}

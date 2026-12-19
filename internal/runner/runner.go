@@ -65,6 +65,7 @@ var noProxyEnv = []string{"NO_PROXY=" + loopback, "no_proxy=" + loopback}
 type Runner struct {
 	// OpenInference issues an invocation-scoped grant for the trusted proxy.
 	OpenInference func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error)
+	BindThread    func(context.Context, engine.InferenceClaim, string, string) error
 	rt            sandbox.Runtime
 	drivers       Drivers
 	forge         *forge.Client

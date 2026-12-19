@@ -402,6 +402,7 @@ func (a *app) loop(rt containerRuntime) *engine.Loop {
 	l.Runner = rt.Runner()
 	if r, ok := l.Runner.(*runner.Runner); ok {
 		r.OpenInference = a.openInference
+		r.BindThread = l.BindThread
 	}
 
 	return l

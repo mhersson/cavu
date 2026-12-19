@@ -836,36 +836,32 @@ func (p *pass) setBatchBase(ctx context.Context, id int64, commit string) error 
 	return fmt.Errorf("task %d: batch %d's base commit: %w", p.taskID, id, ErrConflictCap)
 }
 
-// work starts or resumes the task's session, which every later work action
-// resumes in its role; a fresh action starts a new one in role strong instead.
+// work starts or resumes the task's session. A fresh action uses role strong.
 func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
+	f := v.Facts
 	w := WorkRequest{
-		Mode: a.WorkMode, SessionID: v.Facts.SessionID, Resume: v.Facts.SessionID != "" && !a.Fresh,
-		Role: cmp.Or(v.Facts.Role, RoleWork),
+		Mode: a.WorkMode, SessionID: f.SessionID, Resume: f.SessionID != "" && !a.Fresh,
+		Role: cmp.Or(f.Role, RoleWork),
 	}
 
-	if a.Fresh {
-		w.Role = RoleStrong
-	}
+	if q := f.pending; q != nil && q.request.Role != RoleReview {
+		w = q.request
+	} else if f.unbound != nil && w.Mode == ModeContinue && w.SessionID == f.unbound.SessionID {
+		w = *f.unbound
+	} else {
+		if a.Fresh {
+			w.Role = RoleStrong
+		}
 
-	if !w.Resume {
-		w.SessionID = NewSessionID()
+		if !w.Resume {
+			w.SessionID = NewSessionID()
+		}
+
+		w = f.withInput(w)
 	}
 
 	o.cfg.Agent.MaxTurns, o.cfg.Agent.Timeout = left(v.Snapshot)
-
-	switch a.WorkMode {
-	case ModeFixVerify:
-		w.Detail = v.Facts.LastVerifyOutput
-	case ModeAnswer:
-		w.Detail = a.Detail
-	case ModeFixReview:
-		w.Findings = v.Facts.Review.Open
-	case ModeComments:
-		w.Comments = requested(v.Facts.PR.Seen, a.Requests)
-	}
-
-	o.cfg.claimInference(w.Role)
+	o.cfg.claimInference(f, w.Role, w.SessionID)
 
 	if err := p.claim(ctx, v, o, draft{SessionStarted, actorEngine, SessionStartedPayload{
 		Claim: o.cfg.Claim,
@@ -899,6 +895,27 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 		Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing, ResetsAt: res.ResetsAt,
 		Detail: res.Detail, HeadCommit: res.HeadCommit,
 	}})
+}
+
+// Capture the inputs as of the first claim, before another PR observation
+// can change the set or contents of the comments.
+func (f Facts) withInput(w WorkRequest) WorkRequest {
+	switch w.Mode {
+	case ModeFixVerify:
+		w.Detail = f.LastVerifyOutput
+	case ModeAnswer:
+		if f.Resumed != nil {
+			w.Detail = f.Resumed.Answer
+		}
+	case ModeFixReview:
+		w.Findings = f.Review.Open
+	case ModeComments:
+		if f.PR != nil && f.PR.Seen != nil {
+			w.Comments = requested(f.PR.Seen, f.RunRequests)
+		}
+	}
+
+	return w
 }
 
 // requested is the requests seen holds that ids name, in seen's order, from

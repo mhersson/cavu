@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +30,8 @@ func codexConfig() engine.RunConfig {
 	c.Endpoint.Mode, c.Endpoint.Credential, c.Endpoint.URL, c.Endpoint.AuthHeader = "subscription", "", "", ""
 
 	c.Agent.Review.Model = c.Agent.Model
-	c.Claim = engine.InferenceClaim{ID: "work", TaskID: c.TaskID, RunID: c.RunID, Model: c.Agent.Model, Connection: c.Connection, Limit: c.Agent.MaxTurns}
+	c.MessageID = engine.NewSessionID()
+	c.Claim = engine.InferenceClaim{ID: "work", SessionID: sessionUUID, MessageID: c.MessageID, TaskID: c.TaskID, RunID: c.RunID, Model: c.Agent.Model, Connection: c.Connection, Limit: c.Agent.MaxTurns}
 
 	return c
 }
@@ -115,6 +117,7 @@ func TestConcurrentHarnesses(t *testing.T) {
 
 func TestScreenAndReviewUseSelectedHarness(t *testing.T) {
 	c := codexConfig()
+	c.Claim.SessionID = reviewUUID
 	other := otherAgent{&fakeAgent{
 		results: []driver.Result{passing(), answered(`{"verdict":"flag","trigger":"Read the script"}`)},
 		during: func(_ context.Context, send func(driver.Event)) {
@@ -291,17 +294,145 @@ func TestInferenceRefusalOverridesDriverSuccess(t *testing.T) {
 
 func TestFreshGrantAfterRefusedResume(t *testing.T) {
 	f, c := newFake(), codexConfig()
+	c.ThreadID = "missing"
+	c.PriorAnswers = []string{"earlier-answer", "latest-answer"}
 	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonResumeRefused}, {Reason: driver.ReasonInterrupted}}}
 	r := f.runner()
 	r.drivers.Codex = otherAgent{d}
 	r.OpenInference = fakeInference
-	d.during = func(context.Context, func(driver.Event)) {
+	r.BindThread = func(_ context.Context, claim engine.InferenceClaim, old, id string) error {
+		require.Equal(t, c.Claim, claim)
+		require.Equal(t, c.ThreadID, old)
+		require.Equal(t, "new", id)
+
+		return nil
+	}
+	d.during = func(ctx context.Context, _ func(driver.Event)) {
 		if len(d.specs) == 2 {
+			second := d.specs[1]
+			require.Equal(t, c.ThreadID, d.specs[0].ThreadID)
+			require.Empty(t, second.ThreadID)
+			require.Equal(t, c.Claim.SessionID, second.SessionID)
+			require.Equal(t, c.MessageID, second.MessageID)
+			require.NoError(t, second.BindThread(ctx, "new"))
+
+			for _, part := range []string{c.Task.Body, "earlier-answer", "latest-answer"} {
+				require.Equal(t, 1, strings.Count(second.Prompt, part))
+			}
+
 			require.Contains(t, f.calls(), "restart")
 			require.NotEqual(t, d.specs[0].Auth.Token, d.specs[1].Auth.Token)
 		}
 	}
-	_, err := r.Work(t.Context(), c, engine.WorkRequest{SessionID: sessionUUID, Resume: true, Mode: engine.ModeContinue}, noProgress)
+	_, err := r.Work(t.Context(), c, engine.WorkRequest{SessionID: sessionUUID, Resume: true, Mode: engine.ModeAnswer, Detail: "latest-answer"}, noProgress)
 	require.NoError(t, err)
 	require.Len(t, d.specs, 2)
+}
+
+func TestMissingThreadAfterAdmissionStops(t *testing.T) {
+	f, c := newFake(), codexConfig()
+	c.Recover, c.RecoverAdmitted, c.ThreadID = true, true, "lost"
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonResumeRefused}}}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+	result, err := r.Work(t.Context(), c, startWork, noProgress)
+	require.NoError(t, err)
+	require.Equal(t, engine.OutcomeRecovery, result.Outcome)
+	require.Len(t, d.specs, 1)
+}
+
+func TestRecoverReplacementUsesOriginalInput(t *testing.T) {
+	f, c := newFake(), codexConfig()
+	c.ThreadID, c.Recover, c.RecoverReplacement = "replacement", true, true
+	c.PriorAnswers = []string{"prior-marker"}
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonResumeRefused}}}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+	work := engine.WorkRequest{SessionID: sessionUUID, Resume: true, Mode: engine.ModeFixVerify, Detail: "failure-marker"}
+	result, err := r.Work(t.Context(), c, work, noProgress)
+	require.NoError(t, err)
+	require.Equal(t, engine.OutcomeRecovery, result.Outcome)
+	require.NotEmpty(t, result.Summary)
+	require.Len(t, d.specs, 1)
+	s := d.specs[0]
+	require.True(t, s.Recover)
+	require.Equal(t, c.ThreadID, s.ThreadID)
+	require.Equal(t, c.MessageID, s.MessageID)
+
+	for _, marker := range []string{c.Task.Title, c.Task.Body, work.Detail, c.PriorAnswers[0]} {
+		assert.Equal(t, 1, strings.Count(s.Prompt, marker))
+	}
+}
+
+func TestRefuseMismatchedPromptIdentity(t *testing.T) {
+	for _, modify := range []func(*engine.RunConfig){
+		func(c *engine.RunConfig) { c.Claim.SessionID = engine.NewSessionID() },
+		func(c *engine.RunConfig) { c.MessageID = engine.NewSessionID() },
+		func(c *engine.RunConfig) { c.MessageID, c.Claim.MessageID = "", "" },
+		func(c *engine.RunConfig) { c.Recover, c.RecoverAdmitted = true, true },
+	} {
+		f, c := newFake(), codexConfig()
+		modify(&c)
+
+		r := f.runner()
+		r.drivers.Codex = otherAgent{&fakeAgent{}}
+		r.OpenInference = func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error) {
+			t.Fatal("unexpected grant")
+
+			return nil, nil
+		}
+		_, err := r.Work(t.Context(), c, startWork, noProgress)
+		require.Error(t, err)
+	}
+}
+
+func TestUnboundContinuationStartsWithOriginalInput(t *testing.T) {
+	for _, recovering := range []bool{false, true} {
+		f, c := newFake(), codexConfig()
+		c.Recover = recovering
+		c.PriorAnswers = []string{"prior-marker"}
+		d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonInterrupted}}}
+		r := f.runner()
+		r.drivers.Codex = otherAgent{d}
+		r.OpenInference = fakeInference
+		r.BindThread = func(_ context.Context, claim engine.InferenceClaim, prior, next string) error {
+			assert.Empty(t, prior)
+			assert.Equal(t, c.Claim, claim)
+			assert.Equal(t, "new", next)
+
+			return nil
+		}
+		_, err := r.Work(t.Context(), c, engine.WorkRequest{SessionID: sessionUUID, Resume: true, Mode: engine.ModeContinue}, noProgress)
+		require.NoError(t, err)
+		require.Len(t, d.specs, 1)
+		s := d.specs[0]
+		assert.False(t, s.Recover)
+		assert.Empty(t, s.Resume)
+		assert.Equal(t, sessionUUID, s.SessionID)
+		require.NoError(t, s.BindThread(t.Context(), "new"))
+
+		for _, part := range []string{c.Task.Body, c.PriorAnswers[0]} {
+			assert.Equal(t, 1, strings.Count(s.Prompt, part))
+		}
+	}
+}
+
+func TestRejectIncompleteQuestions(t *testing.T) {
+	for _, tc := range []struct{ mode, body string }{
+		{engine.ModeStart, `{"status":"blocked","questions":[]}`},
+		{engine.ModeStart, `{"status":"blocked","questions":["a","  "]}`},
+		{engine.ModeReadiness, `{"status":"blocked","questions":[{"question":"  ","suggested_answer":"new"}]}`},
+		{engine.ModeReadiness, `{"status":"blocked","questions":[{"question":"a","suggested_answer":"  "}]}`},
+	} {
+		f, c := newFake(), codexConfig()
+		r := f.runner()
+		r.drivers.Codex = otherAgent{&fakeAgent{results: []driver.Result{{Reason: driver.ReasonDone, Structured: []byte(tc.body)}}}}
+		r.OpenInference = fakeInference
+		res, err := r.Work(t.Context(), c, engine.WorkRequest{Mode: tc.mode, SessionID: sessionUUID}, noProgress)
+		require.NoError(t, err)
+		require.Equal(t, engine.OutcomeUnfinished, res.Outcome)
+		require.Empty(t, res.Questions)
+	}
 }

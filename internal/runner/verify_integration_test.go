@@ -42,6 +42,7 @@ func TestVerificationProcessCannotReachNextGrant(t *testing.T) {
 	setup := codexConfig()
 	c.Harness, c.Connection, c.Agent, c.Claim = setup.Harness, setup.Connection, setup.Agent, setup.Claim
 	c.Claim.TaskID, c.Claim.RunID = c.TaskID, c.RunID
+	c.MessageID = c.Claim.MessageID
 	c.Verify.Waived = true
 	done := driver.Result{Reason: driver.ReasonDone, Structured: structured(map[string]any{"status": "done", "title": "notes", "summary": "changed notes"})}
 	d := &fakeAgent{results: []driver.Result{done, done}}

@@ -44,6 +44,19 @@ func importCommand(script string, args ...string) proc.Command {
 	}
 }
 
+// The agent can replace even a Git object at a known ID in the workspace.
+// Supply base instructions from the project mirror in a separate container.
+func (st *run) baseSource(ctx context.Context, read func(proc.Target) error) (err error) {
+	imp, err := st.sb.Importer(ctx)
+	defer func() { err = errors.Join(err, st.sb.RemoveImporter(ctx)) }()
+
+	if err != nil {
+		return err
+	}
+
+	return read(imp)
+}
+
 // imported copies bundle into a fresh import container and takes it into the
 // project's mirror as the task's newest head, head, which must descend from
 // prev; then it runs read there. A bundle the import refuses is a problem, and

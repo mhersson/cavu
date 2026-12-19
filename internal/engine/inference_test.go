@@ -37,6 +37,7 @@ func TestInferenceOneTurnLeft(t *testing.T) {
 		require.Equal(t, c.cfg.Connection, claim.Connection)
 		require.Equal(t, claim, payloadOf[engine.SessionStartedPayload](t, h.eventsOf(engine.SessionStarted)[0]).Claim)
 		h.add(c.runID, engine.AgentText, "agent", "{}")
+		require.NoError(t, h.loop.BindThread(ctx, claim, "", "work-thread"))
 
 		done := make(chan error, 2)
 
@@ -81,6 +82,7 @@ func TestInferenceChecksBindingAndSequence(t *testing.T) {
 		case "work":
 			worker = claim
 			require.Equal(t, 3, claim.Limit)
+			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 1), engine.ErrInferenceStale)
 
 			for _, change := range []func(*engine.InferenceClaim){
 				func(x *engine.InferenceClaim) { x.Connection = "other" },
@@ -89,17 +91,22 @@ func TestInferenceChecksBindingAndSequence(t *testing.T) {
 				func(x *engine.InferenceClaim) { x.TaskID++ },
 				func(x *engine.InferenceClaim) { x.Limit++ },
 				func(x *engine.InferenceClaim) { x.ID += "x" },
+				func(x *engine.InferenceClaim) { x.MessageID += "x" },
+				func(x *engine.InferenceClaim) { x.SessionID += "x" },
 				func(x *engine.InferenceClaim) { x.Screen = true },
 			} {
 				bad := claim
 				change(&bad)
+				require.ErrorIs(t, h.loop.BindThread(ctx, bad, "", "work-thread"), engine.ErrInferenceStale)
 				require.ErrorIs(t, h.loop.ReserveInference(ctx, bad, 1), engine.ErrInferenceStale)
 			}
 
 			old := h.loop.CodexConnection
 			h.loop.CodexConnection = func(context.Context) (string, error) { return "other", nil }
+			require.ErrorIs(t, h.loop.BindThread(ctx, claim, "", "work-thread"), engine.ErrInferenceStale)
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 1), engine.ErrInferenceStale)
 			h.loop.CodexConnection = old
+			require.NoError(t, h.loop.BindThread(ctx, claim, "", "work-thread"))
 
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 0), engine.ErrInferenceStale)
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 2), engine.ErrInferenceStale)
@@ -111,6 +118,9 @@ func TestInferenceChecksBindingAndSequence(t *testing.T) {
 			require.Equal(t, "review-model", claim.Model)
 			require.Equal(t, 1, claim.Limit)
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, worker, 3), engine.ErrInferenceStale)
+			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 1), engine.ErrInferenceStale)
+			require.ErrorIs(t, h.loop.BindThread(ctx, claim, "", "work-thread"), engine.ErrInferenceStale)
+			require.NoError(t, h.loop.BindThread(ctx, claim, "", "review-thread"))
 			require.NoError(t, h.loop.ReserveInference(ctx, claim, 1))
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 2), engine.ErrInferenceLimit)
 		default:
@@ -144,10 +154,17 @@ func TestInferenceAcrossResumes(t *testing.T) {
 
 		if last.ID != "" {
 			require.True(t, c.work.Resume)
+			require.Equal(t, "work-thread", c.cfg.ThreadID)
+			require.NotEqual(t, last.MessageID, c.cfg.MessageID)
+			require.Equal(t, []string{"8080"}, c.cfg.PriorAnswers)
 			require.NotEqual(t, last.ID, c.cfg.Claim.ID)
 			require.ErrorIs(t, h.loop.ReserveInference(ctx, last, 2), engine.ErrInferenceStale)
+		} else {
+			require.Empty(t, c.cfg.ThreadID)
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "work-thread"))
 		}
 
+		require.False(t, c.cfg.Recover)
 		last = c.cfg.Claim
 		h.add(c.runID, engine.AgentStarted, "runner", "{}")
 
@@ -180,6 +197,8 @@ func TestInferenceDuplicateRace(t *testing.T) {
 		if c.method != "work" {
 			return
 		}
+
+		require.NoError(t, h.loop.BindThread(t.Context(), c.cfg.Claim, "", "work-thread"))
 
 		ready := make(chan struct{})
 		arrived := make(chan struct{}, 2)
@@ -240,6 +259,7 @@ func TestInferenceCancellationWinsAppend(t *testing.T) {
 			return
 		}
 
+		require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "work-thread"))
 		h.spy.rival = func(_ int) (store.Event, bool) {
 			h.spy.rival = nil
 
@@ -270,6 +290,7 @@ func TestInferenceChargeSurvivesRestart(t *testing.T) {
 	}
 	h.runner.onCall = func(c call) {
 		if c.method == "work" {
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "work-thread"))
 			require.NoError(t, h.loop.ReserveInference(ctx, c.cfg.Claim, 1))
 		}
 	}
@@ -302,6 +323,10 @@ func TestInferenceChargeSurvivesRestart(t *testing.T) {
 	h.runner.onCall = func(c call) {
 		if c.method == "work" {
 			require.NotEqual(t, old.ID, c.cfg.Claim.ID)
+			require.Equal(t, old.MessageID, c.cfg.MessageID)
+			require.Equal(t, "work-thread", c.cfg.ThreadID)
+			require.True(t, c.cfg.Recover)
+			require.True(t, c.cfg.RecoverAdmitted)
 			require.ErrorIs(t, restarted.ReserveInference(ctx, old, 2), engine.ErrInferenceStale)
 			require.NoError(t, restarted.ReserveInference(ctx, c.cfg.Claim, 1))
 		}
@@ -326,6 +351,7 @@ func TestInferenceCutWithoutUsage(t *testing.T) {
 	h.selectCodex()
 	h.runner.gate = func(_ context.Context, c call) error {
 		if c.method == "work" {
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "work-thread"))
 			require.NoError(t, h.loop.ReserveInference(ctx, c.cfg.Claim, 1))
 			cancel()
 
@@ -364,6 +390,7 @@ func TestInferenceScreenHasSeparateTurn(t *testing.T) {
 		assert.Equal(t, 1, claim.Limit)
 		assert.Equal(t, "screen-model", claim.Model)
 		assert.Equal(t, task.ID, claim.TaskID)
+		require.ErrorIs(t, h.loop.BindThread(t.Context(), claim, "", "screen-thread"), engine.ErrInferenceStale)
 		require.NoError(t, h.loop.ReserveInference(t.Context(), claim, 1))
 		require.ErrorIs(t, h.loop.ReserveInference(t.Context(), claim, 2), engine.ErrInferenceLimit)
 	}

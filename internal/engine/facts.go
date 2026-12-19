@@ -59,6 +59,21 @@ type Facts struct {
 	inBatch bool // the task joined a batch it has not left
 
 	started time.Time // of the newest session or review that has not ended, zero when none
+
+	threads     map[string]string // Codex thread by engine session
+	worker      string            // the worker a PR follow-up returns to, even after a fresh strong fix
+	pending     *pendingPrompt
+	unconfirmed *pendingPrompt
+	unbound     *WorkRequest // retry a failed start in its original phase until a thread exists
+}
+
+// An interrupted prompt keeps its input and identity through successive claims.
+// A new claim has a fresh request sequence and the remaining task allowance.
+type pendingPrompt struct {
+	claim    InferenceClaim
+	request  WorkRequest
+	admitted bool
+	replaced bool
 }
 
 // StopFact is the open stop.
@@ -199,11 +214,15 @@ func (f *Facts) apply(e store.Event) {
 		// stop came after the export: none is the work session's result, so the
 		// retry is no resume and keeps the session, and Decide redoes what came
 		// after it.
-		if f.OpenStop != nil && keepsSession[f.OpenStop.Reason] || f.Review.Halt != nil {
+		if f.OpenStop != nil && keepsSession[f.OpenStop.Reason] || f.Review.Halt != nil || f.pendingReview() {
 			f.clearStop(e)
 		} else {
 			f.resume("")
 			f.humanAction(e)
+
+			if f.unconfirmed != nil {
+				f.pending, f.unconfirmed = f.unconfirmed, nil
+			}
 		}
 	case HumanCancelled:
 		f.Cancelled, f.Cancel = true, decode[HumanCancelledPayload](e.Payload)
@@ -225,6 +244,7 @@ func (f *Facts) apply(e store.Event) {
 
 		if p.Head == "" {
 			f.SessionID, f.Role, f.Review = "", "", ReviewFact{}
+			f.worker, f.threads, f.unbound, f.unconfirmed = "", nil, nil, nil
 		}
 
 		if f.LastRun == 0 {
@@ -247,8 +267,23 @@ func (f *Facts) apply(e store.Event) {
 		f.Home = false
 	case BatchJoined, BatchLeft:
 		f.inBatch = e.Type == BatchJoined
-	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved, TurnReserved:
+	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved:
 		f.imported(e)
+	case TurnReserved:
+		f.imported(e)
+
+		if q := f.pending; q != nil && q.claim.ID == decode[TurnReservedPayload](e.Payload).ClaimID {
+			q.admitted = true
+		}
+	case ThreadBound:
+		p := decode[ThreadBoundPayload](e.Payload)
+		if q := f.pending; q != nil && q.claim.ID == p.ClaimID && q.claim.SessionID == p.SessionID && p.Harness == HarnessCodex {
+			if f.threads == nil {
+				f.threads = make(map[string]string)
+			}
+
+			f.threads[p.SessionID], q.replaced = p.ThreadID, p.Missing != ""
+		}
 	case IssueDismissed:
 		f.imported(e)
 		f.Cancelled = true
@@ -279,6 +314,14 @@ func (f *Facts) apply(e store.Event) {
 		f.started = e.At
 	case SessionEnded:
 		p := decode[SessionEndedPayload](e.Payload)
+		if q := f.pending; q != nil && !q.admitted && !q.request.Resume && f.threads[q.request.SessionID] == "" && (p.Outcome == OutcomeCrashed || p.Outcome == OutcomeTimeout) {
+			f.unbound = &q.request
+		}
+
+		if p.Outcome == OutcomeRecovery {
+			f.unconfirmed = f.pending
+		}
+
 		f.sessionEnded(e.At, p.CostMissing)
 
 		f.Resumed = nil
@@ -305,6 +348,8 @@ func (f *Facts) apply(e store.Event) {
 	case ReviewStarted:
 		f.claimed()
 		f.started = e.At
+		p := decode[ReviewStartedPayload](e.Payload)
+		f.startPrompt(p.Claim, WorkRequest{SessionID: p.SessionID, Role: RoleReview})
 	case ReviewEnded:
 		p := decode[ReviewEndedPayload](e.Payload)
 		f.sessionEnded(e.At, p.CostMissing)
@@ -369,6 +414,8 @@ func (f *Facts) clearStop(e store.Event) {
 }
 
 func (f *Facts) sessionEnded(end time.Time, costMissing bool) {
+	f.pending = nil
+
 	if !f.started.IsZero() {
 		f.SessionTime += end.Sub(f.started)
 	}
@@ -396,14 +443,22 @@ func (f *Facts) resume(answer string) {
 
 func (f *Facts) sessionStarted(p SessionStartedPayload) {
 	f.claimed()
+	restart := f.unbound != nil && f.unbound.SessionID == p.SessionID
+	f.startPrompt(p.Claim, WorkRequest{SessionID: p.SessionID, Role: p.Role, Resume: p.Resume, Mode: p.Mode})
+
+	if restart && f.pending != nil {
+		f.pending.request = *f.unbound
+	}
+
+	f.unbound = nil
 
 	if p.Automatic {
-		switch p.Mode {
-		case ModeContinue:
+		switch {
+		case restart || p.Mode == ModeContinue:
 			f.Continuations++
-		case ModeFixVerify:
+		case p.Mode == ModeFixVerify:
 			f.VerifyFixes++
-		case ModeFixReview:
+		case p.Mode == ModeFixReview:
 			f.ReviewFixes++
 		}
 	}
@@ -418,6 +473,31 @@ func (f *Facts) sessionStarted(p SessionStartedPayload) {
 			f.Review.FixRan = true
 		}
 	}
+}
+
+func (f *Facts) startPrompt(c InferenceClaim, w WorkRequest) {
+	if f.Selection == nil || f.Selection.Harness != HarnessCodex || f.Selection.Connection != c.Connection ||
+		c.ID == "" || c.SessionID == "" || c.SessionID != w.SessionID || c.MessageID == "" {
+		f.pending = nil
+
+		return
+	}
+
+	if w.Role == RoleWork && f.worker == "" {
+		f.worker = w.SessionID
+	}
+
+	if q := f.pending; q != nil && q.claim.MessageID == c.MessageID && q.claim.SessionID == c.SessionID {
+		q.claim = c
+
+		return
+	}
+
+	f.pending = &pendingPrompt{claim: c, request: f.withInput(w)}
+}
+
+func (f *Facts) pendingReview() bool {
+	return f.pending != nil && f.pending.request.Role == RoleReview
 }
 
 // keepsSession are the stops whose retry is no resume.
@@ -487,6 +567,11 @@ func (f *Facts) fixRunStarted(p RunStartedPayload) {
 // goes on with all three. A run that is no fix run forgets them as it starts.
 // The run's reason and requests outlive it too, for the run that replaces it.
 func (f *Facts) resetRun() {
+	f.pending = nil
+	if f.worker != "" {
+		f.SessionID, f.Role = f.worker, RoleWork
+	}
+
 	f.Prepared, f.PrepareFailure, f.Ecosystems = false, nil, nil
 	f.Session, f.Verify, f.LastVerifyOutput, f.VerifyCommand = nil, "", "", ""
 	f.Assumptions, f.RunHead, f.Replied = nil, "", false

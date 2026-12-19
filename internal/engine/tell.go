@@ -82,6 +82,12 @@ func EventText(e store.Event) string {
 		p := decode[AgentToolPayload](e.Payload)
 
 		return p.Name + " " + p.Summary
+	case ThreadBound:
+		if decode[ThreadBoundPayload](e.Payload).Missing != "" {
+			return "the session started a new thread because its saved thread was missing"
+		}
+
+		return "the session saved its thread for resumption"
 	case TurnReserved:
 		return fmt.Sprintf("Admitted model request %d", decode[TurnReservedPayload](e.Payload).Sequence)
 	case SessionStarted:

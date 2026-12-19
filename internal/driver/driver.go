@@ -30,6 +30,7 @@ const (
 	ReasonEndpoint       = "endpoint"        // the model endpoint refused the session's requests
 	ReasonEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
 	ReasonResumeRefused  = "resume_refused"
+	ReasonRecovery       = "recovery_failed" // cannot safely repeat an interrupted turn
 	ReasonInterrupted    = "interrupted"
 	ReasonCrashed        = "crashed"
 )
@@ -62,18 +63,25 @@ type Spec struct {
 	MaxTurns      int
 	SessionID     string // new session with this id
 	Resume        string // or continue this one
-	Prompt        string // the user message; never in argv
-	Instructions  string // appended to the system prompt; never in argv
-	OutputSchema  json.RawMessage
-	Dir           string
-	BaseCommit    string // the commit the repository's instruction files are taken from; empty takes none
-	Home          string
-	ConfigDir     string
-	Env           []string // extra environment: proxy variables, CA path, toolchain paths
-	WebTools      bool
-	ReadOnly      bool    // the workspace is read-only: the agent gets no editing tool
-	NoTools       bool    // the agent gets no tool at all, so it can only answer
-	Images        []Image // shown with the prompt, before its text, in their order
+	// Drivers that allocate their own thread persist it before sending a
+	// turn. MessageID identifies a prompt across interrupted attempts.
+	ThreadID, MessageID      string
+	Recover, RecoverAdmitted bool
+	BaseSource               func(context.Context, func(proc.Target) error) error `json:"-"`
+	BindThread               func(context.Context, string) error                  `json:"-"`
+	Prompt                   string                                               // the user message; never in argv
+	Instructions             string                                               // appended to the system prompt; never in argv
+	OutputSchema             json.RawMessage
+	Dir                      string
+	BaseCommit               string // the commit the repository's instruction files are taken from; empty takes none
+	Home                     string
+	ConfigDir                string
+	Env                      []string          // extra environment: proxy variables, CA path, toolchain paths
+	ProjectEnv               map[string]string // plain project values for tools only
+	WebTools                 bool
+	ReadOnly                 bool    // the workspace is read-only: the agent gets no editing tool
+	NoTools                  bool    // the agent gets no tool at all, so it can only answer
+	Images                   []Image // shown with the prompt, before its text, in their order
 	// The instance's instruction file and its skills, by their path under the
 	// skills directory, for every session, a read-only one too.
 	InstanceInstructions string
