@@ -199,6 +199,10 @@ func (l *Loop) ValidateReplay(ctx context.Context, overrides map[string]string) 
 		return err
 	}
 
+	if l.UncheckedImage && values["harness"] == HarnessCodex {
+		return refuse("replay Codex tasks on the checked image, without --image")
+	}
+
 	_, err = ReadSettings(values)
 
 	return err

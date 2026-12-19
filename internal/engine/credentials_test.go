@@ -41,7 +41,7 @@ func TestCredentialRemovalSeesConcurrentWrites(t *testing.T) {
 			}}
 			before, err := h.store.Settings(ctx)
 			require.NoError(t, err)
-			err = engine.ChangeSettings(ctx, s, h.vault, map[string]string{"model_work": "new"}, nil, remove)
+			err = (&engine.Loop{Store: s, Vault: h.vault}).ChangeSettings(ctx, map[string]string{"model_work": "new"}, nil, remove)
 			require.ErrorIs(t, err, engine.ErrRefused)
 			after, err := h.store.Settings(ctx)
 			require.NoError(t, err)

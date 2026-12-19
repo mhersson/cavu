@@ -1,13 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '../../api/client.ts'
 import type { Settings as Saved } from '../../api/types.ts'
+import ChatGPT from '../../components/ChatGPT.tsx'
 import { GitHubIcon, SymbolIcon } from '../../components/icons.tsx'
 import PageHead from '../../components/PageHead.tsx'
+import { useChatGPT } from '../../components/useChatGPT.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
 import { palettes, useLook } from '../../theme/theme.ts'
 import type { Look } from '../../theme/theme.ts'
 import Choice from './Choice.tsx'
 import Credentials from './Credentials.tsx'
+import { canKeepCredential, claudeMode, claudeReady, harnesses, modes } from './harness.ts'
 import Notifications from './Notifications.tsx'
 import './Settings.css'
 
@@ -28,36 +31,33 @@ const themes: [Look['theme'], string][] = [
 ]
 
 // keys is one key, or a model and its effort; a secret row's keys are secrets.
-// A keyOnly row is dimmed unless the mode is a key and an endpoint.
+// A keyOnly row is dimmed for a Claude subscription and hidden for Codex.
 type Row = { label: string; keys: string[]; mono?: boolean; keyOnly?: boolean; options?: [string, string][]; secret?: boolean }
 
-// head draws "Model" and "Effort" over the pairs; rest takes every key no section places;
-// credentials is the GitHub table, which has no Save.
-type Section = { id: string; title: string; rows: Row[]; head?: boolean; notes?: ReactNode[]; rest?: boolean; credentials?: boolean }
+type Section = { id: string; title: string; rows: Row[]; notes?: ReactNode[]; rest?: boolean; credentials?: boolean }
 
 type Patch = { settings?: Record<string, string | null>; secrets?: Record<string, string> }
+
+const roles: Row[] = [
+  { label: 'Work', keys: ['model_work', 'effort_work'] },
+  { label: 'Review', keys: ['model_review', 'effort_review'] },
+  { label: 'Late fix rounds', keys: ['model_strong', 'effort_strong'] },
+]
+const roleKeys = new Set(roles.flatMap((r) => r.keys))
 
 const layout: Section[] = [
   {
     id: 'endpoint',
     title: 'Model endpoint',
     rows: [
-      { label: 'Mode', keys: ['endpoint_mode'], options: [['subscription', 'A subscription'], ['key', 'A key and an endpoint']] },
+      { label: 'Harness', keys: ['harness'], options: harnesses },
+      { label: 'Mode', keys: ['endpoint_mode'], options: modes },
       { label: 'Endpoint address', keys: ['endpoint_url'], mono: true, keyOnly: true },
       { label: 'Auth header', keys: ['endpoint_auth_header'], mono: true, keyOnly: true },
       { label: 'Credential', keys: ['endpoint_credential'], secret: true },
     ],
   },
-  {
-    id: 'models',
-    title: 'Models',
-    head: true,
-    rows: [
-      { label: 'Work', keys: ['model_work', 'effort_work'] },
-      { label: 'Review', keys: ['model_review', 'effort_review'] },
-      { label: 'Late fix rounds', keys: ['model_strong', 'effort_strong'] },
-    ],
-  },
+  { id: 'models', title: 'Models', rows: roles },
   {
     id: 'limits',
     title: 'Limits',
@@ -71,7 +71,6 @@ const layout: Section[] = [
       { label: 'A day, dollars', keys: ['daily_budget_usd'], keyOnly: true },
       { label: 'Model prices', keys: ['model_prices'], mono: true, keyOnly: true },
     ],
-    notes: ['The three limits in dollars hold only with a key and an endpoint.'],
   },
   { id: 'github', title: 'GitHub', rows: [], credentials: true },
   {
@@ -109,10 +108,6 @@ const hints: Record<string, string> = {
   commit_email: 'required',
   endpoint_url: 'required',
   endpoint_auth_header: 'required',
-  model_review: 'as Work',
-  effort_review: 'as Work',
-  model_strong: 'as Work',
-  effort_strong: 'as Work',
   effort_work: "the agent's default",
   runtime: 'docker, else podman',
   task_budget_usd: 'no cap',
@@ -126,12 +121,19 @@ const hints: Record<string, string> = {
 // forge_app_id is the GitHub section's.
 const placed = new Set(['forge_app_id', ...layout.flatMap((s) => s.rows.flatMap((r) => r.keys))])
 
-function sections(defaults: Record<string, string>): Section[] {
+function sections(defaults: Record<string, string>, codex: boolean, switching: boolean): Section[] {
   const rest = Object.keys(defaults)
     .filter((k) => !placed.has(k))
     .sort()
     .map((k) => ({ label: k, keys: [k], mono: true }))
-  return layout.map((s) => (s.rest ? { ...s, rows: [...s.rows, ...rest] } : s))
+  return layout.filter((s) => !(switching && s.id === 'models')).map((s) => {
+    if (s.rest) return { ...s, rows: [...s.rows, ...rest] }
+    if (s.id === 'endpoint') return { ...s, rows: codex ? s.rows.filter((r) => r.keys[0] === 'harness') : s.rows }
+    if (s.id === 'limits') return codex
+      ? { ...s, rows: s.rows.filter((r) => !r.keyOnly) }
+      : { ...s, notes: ['The three limits in dollars hold only with a key and an endpoint.'] }
+    return s
+  })
 }
 
 const line = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -144,30 +146,77 @@ export default function Settings() {
   const [typed, setTyped] = useState<Record<string, string>>({})
   const [refused, setRefused] = useState<Record<string, string>>({})
   const [sending, setSending] = useState<Record<string, boolean>>({})
+  const chat = useChatGPT(saved?.chatgpt, (chatgpt) => setSaved((s) => s && { ...s, chatgpt }))
 
   useEffect(() => {
     api<Saved>('GET', '/settings').then(setSaved, (e: unknown) => setFailed(line(e)))
   }, [])
 
-  const type = (k: string, v: string) => setTyped((t) => ({ ...t, [k]: v }))
   const was = (k: string) => {
     const v = saved?.settings[k]
     return v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v)
   }
-  const mode = typed.endpoint_mode ?? was('endpoint_mode')
+  const current = was('harness') || 'claude-code'
+  const harness = typed.harness ?? current
+  const switching = harness !== current
+  const codex = harness === 'codex'
+  const mode = codex ? 'subscription' : typed.endpoint_mode ?? claudeMode(saved)
   const off = (r: Row) => !!r.keyOnly && mode !== 'key'
+
+  // Keep the two harnesses' model drafts separate until a switch is saved.
+  const draft = (k: string) => switching && roleKeys.has(k) ? 'new-' + k : k
+  const value = (k: string) => {
+    if (k === 'harness') return harness
+    if (k === 'endpoint_mode') return mode
+    return typed[draft(k)] ?? (switching && roleKeys.has(k) ? '' : was(k))
+  }
+  function type(k: string, v: string) {
+    setTyped((t) => {
+      const next = { ...t, [draft(k)]: v }
+      if (k === 'endpoint_mode' && mode !== v) delete next.endpoint_credential
+      // An unrelated save can refresh the defaults while the owner types.
+      if (k === 'endpoint_credential' && !(k in t)) {
+        next.endpoint_mode = mode
+        if (mode === 'key') {
+          next.endpoint_url = value('endpoint_url')
+          next.endpoint_auth_header = value('endpoint_auth_header')
+        }
+      }
+      return next
+    })
+  }
+
+  const switchingHere = (s: Section) => s.id === 'endpoint' && switching
+
+  // A slower response from another section must not restore a cancelled attempt.
+  function updated(next: Saved) {
+    setSaved((s) => s?.chatgpt === saved?.chatgpt ? next : { ...next, chatgpt: s?.chatgpt })
+  }
 
   // A dimmed row sends nothing, so going back to a subscription sends the mode alone.
   function patch(s: Section): Patch {
     const settings: Record<string, string | null> = {}
     const secrets: Record<string, string> = {}
-    for (const r of s.rows) {
+    for (const r of switchingHere(s) ? [...s.rows, ...roles] : s.rows) {
       if (off(r)) continue
       for (const k of r.keys) {
-        const t = typed[k]
+        const t = typed[draft(k)]
         if (r.secret) {
           if (t) secrets[k] = t
+        } else if (k === 'harness') {
+          if (switching) settings.harness = harness
+        } else if (switching && roleKeys.has(k)) {
+          if (t) settings[k] = t
         } else if (t !== undefined && t !== was(k)) settings[k] = t || null
+      }
+    }
+    if (switchingHere(s)) settings.endpoint_mode = mode
+    if (secrets.endpoint_credential) {
+      settings.harness = harness
+      settings.endpoint_mode = mode
+      if (mode === 'key') {
+        settings.endpoint_url = value('endpoint_url')
+        settings.endpoint_auth_header = value('endpoint_auth_header')
       }
     }
     const p: Patch = {}
@@ -180,8 +229,10 @@ export default function Settings() {
     setSending((b) => ({ ...b, [s.id]: true }))
     setRefused((r) => ({ ...r, [s.id]: '' }))
     try {
-      setSaved(await api<Saved>('PATCH', '/settings', p))
-      const mine = new Set(s.rows.flatMap((r) => r.keys))
+      updated(await api<Saved>('PATCH', '/settings', p))
+      const rows = switchingHere(s) ? layout.filter((part) => part.id === 'endpoint' || part.id === 'models').flatMap((part) => part.rows) : s.rows
+      const mine = new Set(rows.flatMap((r) => r.keys))
+      if (switchingHere(s)) for (const k of roleKeys) mine.add(draft(k))
       setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !mine.has(k))))
     } catch (e) {
       setRefused((r) => ({ ...r, [s.id]: line(e) }))
@@ -196,7 +247,7 @@ export default function Settings() {
     ) : (
       <div className="secret">
         <span>{d.secrets[k] ? 'Set. Its value is never shown.' : 'Not set.'}</span>
-        <button className="btn" onClick={() => type(k, '')}>
+        <button className="btn" disabled={k === 'endpoint_credential' && !mode} onClick={() => type(k, '')}>
           {d.secrets[k] ? 'Replace' : 'Set'}
         </button>
       </div>
@@ -204,6 +255,11 @@ export default function Settings() {
   }
 
   function fields(d: Saved, r: Row, keys: string[], id: string, dim: boolean) {
+    const hint = (k: string) => {
+      if (k === 'model_review' || k === 'model_strong') return value('model_work') || 'as Work'
+      if (k === 'effort_review' || k === 'effort_strong') return value('effort_work') || hints.effort_work
+      return d.defaults[k] || hints[k]
+    }
     const inputs = keys.map((k, i) => (
       <input
         key={k}
@@ -212,10 +268,11 @@ export default function Settings() {
         type="text"
         className={r.mono ? 'in mono' : 'in'}
         autoComplete="off"
+        list={codex && d.chatgpt?.models?.length && roleKeys.has(k) && !i ? 'chatgpt-models' : undefined}
         spellCheck={r.mono ? false : undefined}
         disabled={dim}
-        placeholder={dim ? undefined : d.defaults[k] || hints[k]}
-        value={(dim ? undefined : typed[k]) ?? was(k)}
+        placeholder={dim ? undefined : hint(k)}
+        value={dim ? was(k) : value(k)}
         onChange={(e) => type(k, e.target.value)}
       />
     ))
@@ -227,7 +284,7 @@ export default function Settings() {
     if (keys.length === 0) return null
     const id = 'set-' + keys[0]
     if (r.options) {
-      return <Choice key={id} id={id} label={r.label} options={r.options} value={typed[keys[0]] ?? was(keys[0])} onChange={(v) => type(keys[0], v)} />
+      return <Choice key={id} id={id} label={r.label} options={r.options} value={value(keys[0])} onChange={(v) => type(keys[0], v)} />
     }
     const dim = off(r)
     return (
@@ -240,18 +297,35 @@ export default function Settings() {
 
   function body(d: Saved, s: Section) {
     const p = patch(s)
+    const endpoint = s.id === 'endpoint'
+    const credential = canKeepCredential(d, mode) || !!typed.endpoint_credential
+    const mismatch = !codex && !!mode && d.secrets.endpoint_credential && !credential
+    const ready = codex ? chat.ready : claudeReady(mode, credential, value('endpoint_url'), value('endpoint_auth_header'))
+    const blocked = endpoint && (chat.busy || !!d.chatgpt?.attempt || mismatch || (p.secrets?.endpoint_credential && !ready) || (switching && (!ready || !value('model_work').trim())))
     return (
       <>
-        {s.head && (
-          <div className="frow">
-            <span />
-            <div className="pair small">
-              <span>Model</span>
-              <span>Effort</span>
-            </div>
-          </div>
+        {s.id !== 'models' && s.rows.map((r) => row(d, r))}
+        {endpoint && (codex || d.chatgpt?.attempt) && (
+          <>
+            <ChatGPT {...chat} />
+            <p className="note">To verify access, stop <code>cavu serve</code> and run <code>cavu doctor</code> on the server. The test counts toward model usage.</p>
+          </>
         )}
-        {s.rows.map((r) => row(d, r))}
+        {endpoint && mismatch && <p className="note">Replace the credential with one for the selected mode.</p>}
+        {switchingHere(s) && <p className="note">Choose a work model. Saving the new harness replaces all model and effort settings together.</p>}
+        {(s.id === 'models' || switchingHere(s)) && (
+          <>
+            <div className="frow">
+              <span />
+              <div className="pair small">
+                <span>Model</span>
+                <span>Effort</span>
+              </div>
+            </div>
+            {roles.map((r) => row(d, r))}
+            <p className="note">Blank review and late fix fields use the work model and effort.</p>
+          </>
+        )}
         {s.notes?.map((n, i) => (
           <p key={i} className="note">
             {n}
@@ -262,7 +336,7 @@ export default function Settings() {
             {refused[s.id]}
           </p>
         )}
-        <button className="btn primary save" disabled={sending[s.id] || Object.keys(p).length === 0} onClick={() => void save(s, p)}>
+        <button className="btn primary save" disabled={blocked || sending[s.id] || Object.keys(p).length === 0} onClick={() => void save(s, p)}>
           Save
         </button>
       </>
@@ -271,10 +345,10 @@ export default function Settings() {
 
   const parts = [
     ...(saved
-      ? sections(saved.defaults).map((s) => ({
+      ? sections(saved.defaults, codex, switching).map((s) => ({
           id: s.id,
           title: s.title,
-          body: s.credentials ? <Credentials saved={saved} onSaved={setSaved} /> : body(saved, s),
+          body: s.credentials ? <Credentials saved={saved} onSaved={updated} /> : body(saved, s),
         }))
       : []),
     {

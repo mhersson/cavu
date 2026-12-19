@@ -8,7 +8,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 // Every settable key and its default, as the server serves them.
 const DEFAULTS: Record<string, string> = {
-  runtime: '', ca_bundle_path: '', endpoint_mode: '', endpoint_url: '', endpoint_auth_header: '',
+  runtime: '', ca_bundle_path: '', harness: 'claude-code', endpoint_mode: '', endpoint_url: '', endpoint_auth_header: '',
   model_work: '', effort_work: '', model_review: '', effort_review: '', model_strong: '', effort_strong: '',
   task_timeout_minutes: '300', task_max_turns: '1000', task_budget_usd: '', daily_budget_usd: '', model_prices: '',
   verify_timeout_minutes: '10', commit_name: '', commit_email: '', concurrency: '3', listen_address: '127.0.0.1:7117',
@@ -58,19 +58,120 @@ const send = (name: string) => screen.getAllByRole('button', { name }).at(-1)!
 test('every settable key the server lists has a field', async () => {
   const defaults = { ...DEFAULTS, queue_depth: '' }
   const settings: Saved['settings'] = Object.fromEntries(Object.keys(defaults).map((k) => [k, 'v-' + k]))
+  settings.harness = 'claude-code'
   settings.endpoint_mode = 'key'
   settings.model_prices = { opus: { input: 15 } }
   settings.forge_app_id = '482913'
   open({ ...saved(settings), defaults })
   await section('The server')
   for (const k of Object.keys(defaults)) {
-    if (!['endpoint_mode', 'forge_app_id', 'model_prices'].includes(k)) expect(screen.getByDisplayValue('v-' + k)).toBeEnabled()
+    if (!['harness', 'endpoint_mode', 'forge_app_id', 'model_prices'].includes(k)) expect(screen.getByDisplayValue('v-' + k)).toBeEnabled()
   }
   expect(screen.getByDisplayValue('{"opus":{"input":15}}')).toBeEnabled()
   expect(screen.getByLabelText('queue_depth')).toHaveValue('v-queue_depth')
   expect(within((await creds())[0]).getByText('482913')).toBeInTheDocument()
   expect(screen.queryByDisplayValue('482913')).toBeNull()
-  expect(screen.getAllByRole('textbox')).toHaveLength(Object.keys(defaults).length - 2)
+  expect(screen.getByRole('radio', { name: 'Claude Code' })).toHaveAttribute('aria-checked', 'true')
+  expect(screen.getAllByRole('textbox')).toHaveLength(Object.keys(defaults).length - 3)
+})
+
+const connected = { state: 'connected', registered: true, label: 'ada@example.com' } as const
+const gateway = { endpoint_url: 'https://gateway.example', endpoint_auth_header: 'x-api-key' }
+const codex = { harness: 'codex', endpoint_mode: 'subscription', model_work: 'new-work' }
+
+test('switching to Codex saves only the new role choices, even with a draft key and an identical effort', async () => {
+  const secrets = { ...unset, endpoint_credential: true }
+  const first = saved({ ...gateway, endpoint_mode: 'key', model_work: 'old', model_review: 'review', effort_work: 'high' }, secrets)
+  const result = { ...codex, effort_work: 'high', model_strong: 'strong' }
+  const calls = open({ ...first, chatgpt: connected }, () => json({ ...saved(result, secrets), chatgpt: connected }))
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  const save = endpoint.getByRole('button', { name: 'Save' })
+  await user.click(endpoint.getByRole('button', { name: 'Replace' }))
+  await user.type(endpoint.getByLabelText('Credential'), 'draft')
+  await user.click(endpoint.getByRole('radio', { name: 'Codex' }))
+  expect(screen.queryByDisplayValue('draft')).toBeNull()
+  expect(screen.queryByLabelText('Endpoint address')).toBeNull()
+  expect(screen.queryByLabelText('A task, dollars')).toBeNull()
+  expect(save).toBeDisabled()
+  for (const label of ['Work', 'Review', 'Work effort']) expect(endpoint.getByLabelText(label)).toHaveValue('')
+  await user.type(endpoint.getByLabelText('Work'), 'new-work')
+  await user.type(endpoint.getByLabelText('Work effort'), 'high')
+  await user.type(endpoint.getByLabelText('Late fix rounds'), 'strong')
+  expect(endpoint.getByLabelText('Review')).toHaveAttribute('placeholder', 'new-work')
+  expect(endpoint.getByLabelText('Late fix rounds effort')).toHaveAttribute('placeholder', 'high')
+  await user.click(endpoint.getByRole('radio', { name: 'Claude Code' }))
+  expect(screen.getByLabelText('Review')).toHaveValue('review')
+  expect(endpoint.getByLabelText('Credential')).toHaveValue('draft')
+  await user.click(endpoint.getByRole('radio', { name: 'Codex' }))
+  await user.click(save)
+  await section('Models')
+  expect(patches(calls)).toEqual([{ settings: result }])
+  expect(screen.queryByDisplayValue('draft')).toBeNull()
+})
+
+test('returning to Claude restores its saved key mode and requires an explicit model', async () => {
+  const first = saved({ ...codex, ...gateway }, { ...unset, endpoint_credential: true })
+  const calls = open({ ...first, chatgpt: connected, claude_endpoint_mode: 'key', endpoint_credential_mode: 'key' })
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  await user.click(endpoint.getByRole('radio', { name: 'Claude Code' }))
+  expect(endpoint.getByRole('radio', { name: 'A key and an endpoint', checked: true })).toBeInTheDocument()
+  expect(endpoint.getByLabelText('Endpoint address')).toHaveValue(gateway.endpoint_url)
+  const save = endpoint.getByRole('button', { name: 'Save' })
+  expect(save).toBeDisabled()
+  await user.type(endpoint.getByLabelText('Work'), 'opus')
+  await user.click(save)
+  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'key' } }])
+})
+
+test('Codex subscription does not choose a Claude mode or reuse an unbound key', async () => {
+  const first = saved(codex, { ...unset, endpoint_credential: true })
+  const calls = open({ ...first, chatgpt: connected, endpoint_credential_mode: '' })
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  await user.click(endpoint.getByRole('radio', { name: 'Claude Code' }))
+  expect(within(endpoint.getByRole('radiogroup', { name: 'Mode' })).queryByRole('radio', { checked: true })).toBeNull()
+  await user.type(endpoint.getByLabelText('Work'), 'opus')
+  await user.click(endpoint.getByRole('radio', { name: 'A subscription' }))
+  const save = endpoint.getByRole('button', { name: 'Save' })
+  expect(save).toBeDisabled()
+  await user.click(endpoint.getByRole('button', { name: 'Replace' }))
+  await user.type(endpoint.getByLabelText('Credential'), 'new')
+  await user.click(save)
+  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'subscription' }, secrets: { endpoint_credential: 'new' } }])
+})
+
+test('a disconnected Codex account does not prevent unrelated saves or send the harness again', async () => {
+  const calls = open({ ...saved(codex), chatgpt: { state: 'reconnect' } })
+  const user = userEvent.setup()
+  const limits = within(await section('Limits'))
+  await user.type(limits.getByLabelText('Tasks at once'), '4')
+  await user.click(limits.getByRole('button', { name: 'Save' }))
+  expect(patches(calls)).toEqual([{ settings: { concurrency: '4' } }])
+})
+
+test('the registered account is changed only by confirming a candidate, and disconnect has a separate confirmation', async () => {
+  const next = { ...connected, label: 'grace@example.com' }
+  const attempt = { id: 'switch-id', candidate: next.label, expires_at: new Date(Date.now() + 300_000).toISOString() }
+  const first = { ...saved(codex), chatgpt: connected }
+  const answers = [{ ...connected, attempt }, next, { ...next, state: 'disconnected' }]
+  const calls = open(first, () => json({ ...first, chatgpt: answers.shift() }))
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  await user.click(endpoint.getByRole('button', { name: 'Switch account' }))
+  expect(await endpoint.findByText(next.label)).toBeInTheDocument()
+  expect(patches(calls)).toEqual([{ chatgpt: { action: 'switch' } }])
+  await user.click(endpoint.getByRole('button', { name: 'Confirm switch' }))
+  expect(await within(endpoint.getByRole('status')).findByText(next.label)).toBeInTheDocument()
+  await user.click(endpoint.getByRole('button', { name: 'Disconnect' }))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+  expect(await endpoint.findByRole('button', { name: 'Continue with ChatGPT' })).toBeEnabled()
+  expect(patches(calls)).toEqual([
+    { chatgpt: { action: 'switch' } },
+    { chatgpt: { action: 'confirm', attempt: attempt.id } },
+    { chatgpt: { action: 'logout' } },
+  ])
 })
 
 test('an unset key shows its default as a hint', async () => {
@@ -130,7 +231,7 @@ test('the dollar limits are off under a subscription', async () => {
 })
 
 test('a secret is replaced without ever being shown', async () => {
-  const calls = open(saved({}, { ...unset, endpoint_credential: true }))
+  const calls = open(saved({ ...gateway, endpoint_mode: 'key' }, { ...unset, endpoint_credential: true }))
   const user = userEvent.setup()
   const endpoint = within(await section('Model endpoint'))
   await user.click(endpoint.getByRole('button', { name: 'Replace' }))
@@ -138,9 +239,30 @@ test('a secret is replaced without ever being shown', async () => {
   await user.type(endpoint.getByLabelText('Credential'), 'sk-new-key')
   await user.click(endpoint.getByRole('button', { name: 'Save' }))
   expect(await endpoint.findByRole('button', { name: 'Replace' })).toBeInTheDocument()
-  expect(patches(calls)).toEqual([{ secrets: { endpoint_credential: 'sk-new-key' } }])
+  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', endpoint_mode: 'key', ...gateway }, secrets: { endpoint_credential: 'sk-new-key' } }])
   expect(screen.queryByDisplayValue('sk-new-key')).toBeNull()
   expect(document.body.innerHTML).not.toContain('sk-new-key')
+})
+
+test('refreshing settings in another section cannot reclassify a pending gateway key', async () => {
+  const secrets = { ...unset, endpoint_credential: true }
+  const first = saved({ ...gateway, endpoint_mode: 'key' }, secrets)
+  const calls = open(first, () => json(saved({ endpoint_mode: 'subscription', concurrency: '4', endpoint_url: 'https://other.example' }, secrets)))
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  await user.click(endpoint.getByRole('button', { name: 'Replace' }))
+  await user.type(endpoint.getByLabelText('Credential'), 'replacement-key')
+  const limits = within(await section('Limits'))
+  await user.type(limits.getByLabelText('Tasks at once'), '4')
+  await user.click(limits.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(limits.getByRole('button', { name: 'Save' })).toBeDisabled())
+  expect(endpoint.getByLabelText('Endpoint address')).toHaveValue(gateway.endpoint_url)
+  await user.click(endpoint.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(patches(calls)).toHaveLength(2))
+  expect(patches(calls)[1]).toEqual({
+    settings: { ...gateway, endpoint_mode: 'key', harness: 'claude-code' },
+    secrets: { endpoint_credential: 'replacement-key' },
+  })
 })
 
 test('a credential is added, replaced and removed', async () => {

@@ -67,6 +67,19 @@ func putSecret(ctx context.Context, db settingsDB, name string, sealed []byte) e
 	return nil
 }
 
+// EndpointCredentialMode reports whether the saved credential fits the
+// selected Claude Code mode without loading the credential itself.
+func (s *Store) EndpointCredentialMode(ctx context.Context) (string, error) {
+	var mode string
+
+	err := s.db.QueryRowContext(ctx, "SELECT endpoint_mode FROM secrets WHERE name = 'endpoint_credential'").Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+
+	return mode, err
+}
+
 // Secret returns the sealed bytes for name; false when unset.
 func (s *Store) Secret(ctx context.Context, name string) ([]byte, bool, error) {
 	return s.SecretForMode(ctx, name, "")

@@ -36,6 +36,7 @@ type View struct {
 	Review        *Review      `json:"review"`
 	PullRequest   *PullRequest `json:"pull_request"`
 	Change        *Change      `json:"change"`
+	Agent         *AgentView   `json:"agent,omitempty"`
 	Turns         int          `json:"turns"`
 	DurationMS    int64        `json:"duration_ms"`
 	Estimate
@@ -119,6 +120,31 @@ type Change struct {
 	Flagged      Flagged  `json:"flagged"`
 	DiffPath     string   `json:"-"`
 	BundlePath   string   `json:"-"`
+}
+
+// AgentView describes the roles claimed for a run, without its account binding.
+type AgentView struct {
+	Harness      string `json:"harness"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort,omitempty"`
+	ReviewModel  string `json:"model_review"`
+	ReviewEffort string `json:"effort_review,omitempty"`
+	StrongModel  string `json:"model_strong"`
+	StrongEffort string `json:"effort_strong,omitempty"`
+}
+
+func agentOf(s Snapshot) *AgentView {
+	if s.Facts.LastRun == 0 || s.Selection == nil || s.Selection.Model == "" {
+		return nil
+	}
+
+	a := s.Selection
+
+	return &AgentView{
+		Harness: a.Harness, Model: a.Model, Effort: a.Effort,
+		ReviewModel: a.ReviewModel, ReviewEffort: a.ReviewEffort,
+		StrongModel: a.StrongModel, StrongEffort: a.StrongEffort,
+	}
 }
 
 // UsageRow is a task's usage of one model as one source counted it.
@@ -224,7 +250,7 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 	v := View{
 		ID: t.ID, Project: p.Name, Title: t.Title, Body: t.Body, Images: make([]Image, len(images)), Requester: t.Requester,
 		CreatedAt: t.CreatedAt.UTC(), Status: StatusOf(f), Batch: placeOf(s.Batch), Dependencies: s.Deps, Questions: []Question{},
-		Turns: turns, DurationMS: d.Milliseconds(),
+		Agent: agentOf(s), Turns: turns, DurationMS: d.Milliseconds(),
 		Usage: make([]UsageRow, len(usage)), Budget: budgetOf(s), Issue: issueOf(f),
 	}
 	v.Needs, v.NeedsYouSince = needsOf(s)
@@ -630,8 +656,11 @@ type BatchView struct {
 type BatchTask struct {
 	Row
 
-	Mark       BatchMark `json:"mark"`
-	DurationMS int64     `json:"duration_ms"`
+	Agent      *AgentView `json:"agent,omitempty"`
+	Turns      int        `json:"turns"`
+	Tokens     int64      `json:"tokens"`
+	Mark       BatchMark  `json:"mark"`
+	DurationMS int64      `json:"duration_ms"`
 }
 
 // BatchCan is what a person can do with a batch now.
@@ -706,8 +735,13 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 			return BatchView{}, fmt.Errorf("task %d: %w", task, err)
 		}
 
-		_, d := TurnsAndDuration(events)
-		v.Tasks[i] = BatchTask{Row: r, Mark: row.Marks[i], DurationMS: d.Milliseconds()}
+		turns, d := TurnsAndDuration(events)
+
+		v.Tasks[i] = BatchTask{Row: r, Mark: row.Marks[i], Agent: agentOf(s), Turns: turns, DurationMS: d.Milliseconds()}
+		for _, u := range usage {
+			v.Tasks[i].Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
+		}
+
 		v.addCost(usage, s.Facts.CostMissing)
 
 		if len(events) > 0 && events[len(events)-1].At.After(newest) {

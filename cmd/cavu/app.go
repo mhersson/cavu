@@ -185,7 +185,7 @@ type hostRuntime struct {
 }
 
 func installedDrivers() runner.Drivers {
-	return runner.Drivers{ClaudeCode: claudecode.New()}
+	return runner.Drivers{ClaudeCode: claudecode.New(), Codex: codex.New(version)}
 }
 
 func (r hostRuntime) Runner() engine.Runner {
@@ -413,7 +413,10 @@ func (a *app) loop(rt containerRuntime) *engine.Loop {
 
 // actions is the engine without a runner: enough to record what a person does.
 func (a *app) actions() *engine.Loop {
-	return &engine.Loop{Store: a.store, Vault: a.vault, Now: time.Now, DataDir: a.dir, Image: cmp.Or(a.image, sandbox.ImageName(version))}
+	return &engine.Loop{
+		Store: a.store, Vault: a.vault, Now: time.Now, DataDir: a.dir, Image: cmp.Or(a.image, sandbox.ImageName(version)),
+		CodexConnection: a.accounts.Connection, UncheckedImage: a.image != "",
+	}
 }
 
 func (a *app) close() {

@@ -169,7 +169,25 @@ func (a *Accounts) Enroll(ctx context.Context, exchange Exchange, fresh bool) (A
 		return AccountReply{}, ErrAccountChanged
 	}
 
-	reply, err := a.request(ctx, AccountRequest{Operation: ExchangeCode, Exchange: exchange, Registration: previous})
+	if err := ctx.Err(); err != nil {
+		return AccountReply{}, err
+	}
+
+	// A code may already have been redeemed. Let the helper return the
+	// resulting grant even if the browser or CLI leaves, so we can revoke it.
+	exchangeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+
+	reply, err := a.request(exchangeCtx, AccountRequest{Operation: ExchangeCode, Exchange: exchange, Registration: previous})
+	if ctx.Err() != nil {
+		if errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+			a.revoke(ctx, reply.Registration, reply.Tokens) != nil {
+			return AccountReply{}, ErrUnusedGrant
+		}
+
+		return AccountReply{}, ctx.Err()
+	}
+
 	if err != nil {
 		return AccountReply{}, err
 	}

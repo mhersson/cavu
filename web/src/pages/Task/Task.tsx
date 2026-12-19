@@ -4,6 +4,7 @@ import { api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useDrop, useUploads } from '../../api/images.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchMark, Issue, TaskEvent, Task as TaskView } from '../../api/types.ts'
+import { harnessName, role } from '../../components/agent.ts'
 import AddToBatch from '../../components/AddToBatch.tsx'
 import { held, holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
@@ -42,10 +43,26 @@ function Meter({ label, now, max }: { label: string; now: number; max: number })
 }
 
 function Cost({ task }: { task: TaskView }) {
+  const a = task.agent
+  const work = a && role(a.model, a.effort)
+  const review = a && role(a.model_review, a.effort_review)
+  const strong = a && role(a.model_strong, a.effort_strong)
   return (
     <section>
       <h3><SymbolIcon name="spend" />Cost and use</h3>
       <dl className="kv">
+        {a && (
+          <>
+            <dt>Agent</dt><dd>{harnessName(a)}</dd>
+            <dt>{work === review && work === strong ? 'All roles' : 'Work'}</dt><dd>{work}</dd>
+            {(review !== work || strong !== work) && (
+              <>
+                <dt>Review</dt><dd>{review}</dd>
+                <dt>Strong</dt><dd>{strong}</dd>
+              </>
+            )}
+          </>
+        )}
         <Estimate view={task} />
         <dt>Time</dt>
         <dd>{duration(task.duration_ms)}</dd>

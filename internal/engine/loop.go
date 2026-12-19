@@ -77,7 +77,8 @@ type Loop struct {
 	Runner          Runner
 	Now             func() time.Time
 	DataDir, Image  string
-	CodexConnection func(context.Context) (string, error)          // returns the active opaque binding, nil until sign-in is available
+	UncheckedImage  bool                                           // an explicit replay image has no trusted credential path
+	CodexConnection func(context.Context) (string, error)          // returns the active opaque binding
 	Paused          func(taskID int64, selection *Selection) Pause // what other tasks' open stops mean for the task; nil: nothing
 
 	finished sync.Map // task id to *finishedRow

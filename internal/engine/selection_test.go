@@ -155,6 +155,12 @@ func TestChangeDefaultDuringPrepareAndRestore(t *testing.T) {
 	require.Equal(t, engine.StatusInReview, status)
 	assert.Equal(t, engine.HarnessClaudeCode, h.lastCall("work").cfg.Harness)
 	assert.Equal(t, "model-a", h.lastCall("work").cfg.Agent.Model)
+	view, err := h.loop.View(ctx, h.task.ID, nil)
+	require.NoError(t, err)
+	require.NotNil(t, view.Agent)
+	assert.Equal(t, engine.HarnessClaudeCode, view.Agent.Harness)
+	assert.Equal(t, "model-a", view.Agent.Model)
+
 	started := h.eventsOf(engine.AgentStarted)
 	require.Len(t, started, 1)
 	assert.Equal(t, "2.3.4", payloadOf[engine.AgentStartedPayload](t, started[0]).Version)
@@ -166,6 +172,10 @@ func TestChangeDefaultDuringPrepareAndRestore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, s.Facts.Selection)
 	assert.Equal(t, engine.HarnessCodex, s.Selection.Harness)
+
+	view, err = h.loop.View(ctx, h.task.ID, nil)
+	require.NoError(t, err)
+	assert.Nil(t, view.Agent)
 }
 
 func TestCodexResumeRequiresOriginalConnection(t *testing.T) {
@@ -212,10 +222,21 @@ func TestBatchMembersSelectAtTheirOwnFirstRun(t *testing.T) {
 	require.NoError(t, again.stop())
 	require.Empty(t, again.errs())
 
+	view, err := h.loop.BatchView(t.Context(), b.ID, nil)
+	require.NoError(t, err)
+	require.Len(t, view.Tasks, 2)
+
 	for i, want := range []string{engine.HarnessClaudeCode, engine.HarnessCodex} {
+		a := view.Tasks[i].Agent
+		require.NotNil(t, a)
+		assert.Equal(t, want, a.Harness)
+
 		f := engine.Reduce(h.recorded(b.Tasks[i]))
 		require.NotNil(t, f.Selection)
 		assert.Equal(t, want, f.Selection.Harness)
+		assert.Equal(t, f.Selection.Model, a.Model)
+		assert.Equal(t, f.Selection.StrongEffort, a.StrongEffort)
+		assert.Equal(t, f.Selection.ReviewModel, a.ReviewModel)
 	}
 }
 
@@ -232,6 +253,9 @@ func TestLegacyQuestionWithoutModelStopsBeforeResuming(t *testing.T) {
 	assert.Equal(t, engine.StatusBlocked, status)
 	assert.Equal(t, engine.StopSandbox, h.lastStop().Reason)
 	assert.Empty(t, h.runner.callsOf("work"))
+	view, err := h.loop.View(ctx, h.task.ID, nil)
+	require.NoError(t, err)
+	assert.Nil(t, view.Agent)
 }
 
 func TestClaudeCredentialNeverCrossesModes(t *testing.T) {
@@ -257,14 +281,14 @@ func TestClaudeCredentialNeverCrossesModes(t *testing.T) {
 
 				before := len(h.runner.callsOf("work"))
 				other := map[string]string{"subscription": "key", "key": "subscription"}[mode]
-				require.NoError(t, engine.ChangeSettings(ctx, h.store, h.vault, map[string]string{"endpoint_mode": other}, map[string]string{engine.SecretEndpointCredential: "second-credential"}, nil))
+				require.NoError(t, h.loop.ChangeSettings(ctx, map[string]string{"endpoint_mode": other}, map[string]string{engine.SecretEndpointCredential: "second-credential"}, nil))
 				require.NoError(t, h.loop.Answer(ctx, h.task.ID, "8080"))
 				status, err := h.run(ctx)
 				require.NoError(t, err)
 				assert.Equal(t, engine.StatusBlocked, status)
 				assert.Equal(t, engine.StopSandbox, h.lastStop().Reason)
 				assert.Len(t, h.runner.callsOf("work"), before)
-				require.NoError(t, engine.ChangeSettings(ctx, h.store, h.vault, map[string]string{"endpoint_mode": mode}, nil, nil))
+				require.NoError(t, h.loop.ChangeSettings(ctx, map[string]string{"endpoint_mode": mode}, nil, nil))
 				_, err = h.loop.BuildRunConfig(ctx, h.task, store.Run{}, nil)
 				require.Error(t, err, "changing the mode alone cannot reclassify the last credential")
 				require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "rotated-credential"))
@@ -316,7 +340,7 @@ func TestClaudeModeChangeAfterWorkDoesNotBlockPublication(t *testing.T) {
 			require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "old-gateway-key"))
 			h.runner.onCall = func(c call) {
 				if c.method == step {
-					require.NoError(t, engine.ChangeSettings(ctx, h.store, h.vault, map[string]string{
+					require.NoError(t, h.loop.ChangeSettings(ctx, map[string]string{
 						"endpoint_mode": "subscription", "endpoint_url": "", "endpoint_auth_header": "",
 					}, map[string]string{engine.SecretEndpointCredential: "new-subscription-token"}, nil))
 				}

@@ -66,14 +66,14 @@ func TestSettingsFirstClaudeModeCannotBeInferredFromCodex(t *testing.T) {
 
 	change := map[string]string{"harness": "claude-code", "model_work": "new"}
 	require.ErrorIs(t, h.loop.ValidateReplay(ctx, change), engine.ErrRefused)
-	require.ErrorIs(t, engine.ChangeSettings(ctx, h.store, h.vault, change, nil, nil), engine.ErrRefused)
+	require.ErrorIs(t, h.loop.ChangeSettings(ctx, change, nil, nil), engine.ErrRefused)
 	_, _, err := h.vault.GetForMode(ctx, engine.SecretEndpointCredential, "subscription")
 	require.Error(t, err)
 
 	change["endpoint_mode"] = "key"
 	change["endpoint_url"] = "https://gateway.example"
 	change["endpoint_auth_header"] = "bearer"
-	require.NoError(t, engine.ChangeSettings(ctx, h.store, h.vault, change, nil, nil))
+	require.NoError(t, h.loop.ChangeSettings(ctx, change, nil, nil))
 	got, ok, err := h.vault.GetForMode(ctx, engine.SecretEndpointCredential, "key")
 	require.NoError(t, err)
 	require.True(t, ok)

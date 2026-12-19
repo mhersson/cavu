@@ -1,11 +1,14 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import App from '../../App.tsx'
 import type { Project, Settings } from '../../api/types.ts'
 import { FakeEventSource, fakeServer, json, type Call } from '../../test-server.ts'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 const unset = { endpoint_credential: false, forge_token: false, forge_app_key: false }
 
@@ -108,10 +111,77 @@ test('an instance with no credential for the model opens at the first step', asy
   serve({ settings: saved(), projects: [] })
   await show()
   expect(current()).toEqual([step('The model endpoint')])
-  expect(screen.getAllByRole('radio').map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'false'])
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
+  expect(within(screen.getByRole('radiogroup', { name: 'Mode' })).queryByRole('radio', { checked: true })).toBeNull()
   expect(document.querySelector('input[type=password]')).toBeNull()
   expect(within(step('GitHub')).queryByRole('button')).toBeNull()
   expect(within(step('The first project')).queryByRole('link')).toBeNull()
+})
+
+const CODEX = { harness: 'codex', endpoint_mode: 'subscription', model_work: 'chosen' }
+
+test('an empty instance signs in separately and saves Codex without an endpoint credential', async () => {
+  const world = { settings: { ...saved(), chatgpt: { state: 'disconnected' } } as Settings, projects: [] }
+  const url = 'https://login.example.invalid/authorize?state=sample'
+  const attempt = { id: 'a', url, expires_at: new Date(Date.now() + 300_000).toISOString() }
+  const connected = { state: 'connected', label: 'ada@example.com', registered: true } as const
+  const calls = serveSaves(world, [
+    { ...saved(), chatgpt: { state: 'disconnected', attempt } },
+    { ...saved(), chatgpt: { ...connected, models: [{ id: 'suggested', name: 'Suggested' }] } },
+    { ...saved(CODEX), chatgpt: connected },
+  ])
+  const user = await show()
+  await user.click(screen.getByRole('radio', { name: 'Codex' }))
+  expect(screen.queryByRole('radiogroup', { name: 'Mode' })).toBeNull()
+  const commands = [...step('The model endpoint').querySelectorAll('code')].map((c) => c.textContent)
+  expect(commands).toContain('ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 HOST')
+  expect(commands).toContain('cavu codex login --port 1455')
+
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with ChatGPT' }))
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByDisplayValue(url)).toHaveAttribute('readonly')
+  expect(screen.queryByRole('link')).toBeNull()
+  const save = screen.getByRole('button', { name: 'Save and go on' })
+  expect(save).toBeDisabled()
+  world.settings = { ...saved(), chatgpt: connected }
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  vi.useRealTimers()
+  expect(screen.queryByDisplayValue(url)).toBeNull()
+  expect(screen.getByText(connected.label)).toBeInTheDocument()
+  expect(save).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Find models' }))
+  const model = field('Work model')
+  expect(model.list?.options[0].value).toBe('suggested')
+  await user.type(model, CODEX.model_work)
+  await user.click(save)
+  await waitFor(() => expect(current()).toEqual([step('GitHub')]))
+  expect(calls.every((c) => c.path.startsWith('/api/'))).toBe(true)
+  expect(writes(calls)).toEqual([
+    ['PATCH', '/api/settings', { chatgpt: { action: 'login' } }],
+    ['PATCH', '/api/settings', { chatgpt: { action: 'models' } }],
+    ['PATCH', '/api/settings', { settings: CODEX }],
+  ])
+})
+
+test.each(['disconnected', 'declined', 'reconnect'] as const)('a Claude secret does not satisfy Codex when ChatGPT is %s', async (state) => {
+  serve({ settings: { ...saved(CODEX, { endpoint_credential: true }), chatgpt: { state, registered: true } }, projects: [] })
+  await show()
+  expect(current()).toEqual([step('The model endpoint')])
+  expect(screen.getByRole('button', { name: 'Continue with ChatGPT' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Switch account' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Save and go on' })).toBeDisabled()
+  expect(document.querySelector('input[type=password]')).toBeNull()
+})
+
+test('a Claude key cannot satisfy a Claude subscription, even with a connected ChatGPT account', async () => {
+  serve({ settings: { ...READY, endpoint_credential_mode: 'key', chatgpt: { state: 'connected' } }, projects: [] })
+  const user = await show()
+  expect(current()).toEqual([step('The model endpoint')])
+  const save = screen.getByRole('button', { name: 'Save and go on' })
+  expect(save).toBeDisabled()
+  await user.type(field("The subscription's token"), 'new-token')
+  expect(save).toBeEnabled()
 })
 
 test('the page has the bar and no navigation, tabs or event stream', async () => {
@@ -163,7 +233,7 @@ test('each step saves and opens the next', async () => {
   expect(within(step('The first project')).getByRole('link', { name: 'Change' })).toHaveAttribute('href', '/projects/fresh')
 
   expect(writes(calls)).toEqual([
-    ['PATCH', '/api/settings', { settings: { endpoint_mode: 'subscription', model_work: 'sonnet' }, secrets: { endpoint_credential: 'sk-sub' } }],
+    ['PATCH', '/api/settings', { settings: { harness: 'claude-code', endpoint_mode: 'subscription', model_work: 'sonnet' }, secrets: { endpoint_credential: 'sk-sub' } }],
     [
       'PATCH',
       '/api/settings',
@@ -299,7 +369,7 @@ test('key mode sends the address and the header', async () => {
       'PATCH',
       '/api/settings',
       {
-        settings: { endpoint_mode: 'key', model_work: 'sonnet', endpoint_url: 'https://gateway.example/v1', endpoint_auth_header: 'x-api-key' },
+        settings: { harness: 'claude-code', endpoint_mode: 'key', model_work: 'sonnet', endpoint_url: 'https://gateway.example/v1', endpoint_auth_header: 'x-api-key' },
         secrets: { endpoint_credential: 'sk-key' },
       },
     ],

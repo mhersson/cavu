@@ -517,7 +517,12 @@ test.each([
 })
 
 test('an unpriced batch has no dollar amount on either layout', async () => {
-  await show({ batch: { ...running(), cost_unavailable: true, cost_missing_sessions: 3 } })
+  const b = running()
+  b.tasks[0].agent = { harness: 'codex', model: 'gpt-test', effort: 'low', model_review: 'gpt-test', model_strong: 'gpt-test' }
+  b.tasks[0].turns = 12
+  b.tasks[0].tokens = 924
+  await show({ batch: { ...b, cost_unavailable: true, cost_missing_sessions: 3 } })
+  for (const value of ['gpt-test', 'low', '924']) expect(document.body).toHaveTextContent(value)
   expect(document.body).not.toHaveTextContent('$0.00')
 })
 

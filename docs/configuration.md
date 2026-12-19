@@ -10,7 +10,7 @@ The binary is `bin/cavu`, which is not on your `PATH`: `make install` also build
 
 ## Settings and secrets
 
-The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. CAVU includes Codex in the sandbox for conformance tests. Selecting `codex` for tasks or replays is disabled in this build.
+The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. Codex uses a [ChatGPT connection](#chatgpt-connection) in `subscription` mode. Switching harnesses requires `model_work` in the same change. Review and strong roles inherit the new work model and effort unless you set their own. The old harness's model and effort overrides are cleared. Claude Code keeps its credential and gateway settings. Use only effort values the model supports. Leave work effort blank for the agent default.
 
 Set one key at a time or pass several key and value pairs in one command. CAVU checks the whole change and saves it in one transaction.
 
@@ -24,7 +24,7 @@ cavu settings set endpoint_auth_header x-api-key               # key mode only
 
 `ci_timeout_minutes` is how long a pull request's checks may stay unfinished before the task stops ([The pull request](tasks.md#the-pull-request)): a whole number of minutes, 120 when unset and `0` for no limit.
 
-Store the secrets from standard input, never as arguments. In `subscription` mode the credential is the long-lived token that `claude setup-token` prints when you run it on your own machine.
+Store the secrets from standard input, never as arguments. For Claude Code in `subscription` mode the credential is the long-lived token that `claude setup-token` prints when you run it on your own machine.
 
 ```
 cavu secret set endpoint_credential < credential.txt
@@ -32,18 +32,24 @@ cavu secret set endpoint_credential < credential.txt
 
 CAVU remembers which Claude Code mode a credential belongs to. If you change modes, set a credential for the new mode. An older task that needs the other credential stops before it starts an agent. To resume it, select its mode, supply the matching credential and retry. A replacement credential in the same mode works on the next action.
 
-The web app's **Settings** page lets you configure Claude Code, the instance's secrets and the named GitHub credentials. It never shows a secret's value.
+The web app's **Settings** page lets you choose the harness and configure role models and efforts, the instance's secrets and the named GitHub credentials. It never shows a secret's value.
 
 ## ChatGPT connection
 
-Build the sandbox image first. Connect with the service stopped, using the same data directory as the service. This does not change the harness or the Claude credential.
+Build the sandbox image first. In **Set up CAVU** or **Settings**, choose **Codex** and **Continue with ChatGPT**. Open the private address in a separate browser tab on the CAVU machine. Allow CAVU to use your plan, return to the original page, then select or enter a work model and save. Sign-in expires after five minutes. The page checks server status for up to seven minutes to allow for cleanup and network delays. Only the session that started sign-in can confirm an account switch or cancel that attempt. Signing into ChatGPT alone leaves the selected harness unchanged.
+
+Codex shares your ChatGPT plan allowance. Check the [app limits and optional credit controls in ChatGPT](https://learn.chatgpt.com/docs/sign-in-with-chatgpt). CAVU enforces turn and time limits. Its dollar caps apply only to Claude Code in key mode. A connected account and a model listing do not prove that the model will accept a request. The [doctor](#the-doctor) makes a real request.
+
+For command-line setup, stop the service and use its data directory. Substitute a model ID from your account for `MODEL`.
 
 ```
 cavu codex login
 cavu codex status
 cavu codex status --models
-cavu codex logout
+cavu settings set harness codex model_work MODEL
 ```
+
+Use `cavu codex logout` to disconnect. To switch back to a configured Claude endpoint, use `cavu settings set harness claude-code model_work MODEL`. Include `endpoint_mode` if you have never selected a Claude mode. Switching defaults leaves [existing runs](tasks.md) on their original harness, account and models.
 
 Keep the sign-in address private. Open it in a browser on the CAVU machine within five minutes and approve plan use. Signing in without granting plan use leaves the connection disabled. The browser can close once it returns to CAVU. Check the command output for the result.
 
@@ -73,7 +79,9 @@ cavu project check web
 
 ## The doctor
 
-The image check compares the labels for CAVU, Claude Code, Codex and the configured CA bundle. The `claude_code` and `codex` checks also run each executable in a scratch container and compare the reported version with its pin. A missing label or a version mismatch calls for `cavu image build`. The endpoint check uses Claude Code. The Codex check needs no account. A credential saved for the wrong mode fails the settings check and skips the endpoint check. The binary and forge checks can still run.
+The image check compares the labels for CAVU, Claude Code, Codex and the configured CA bundle. The `claude_code` and `codex` checks also run each executable in a scratch container and compare the reported version with its pin. A missing label or a version mismatch calls for `cavu image build`. The binary checks need no account. A missing ChatGPT connection for Codex or a Claude credential saved for a different mode fails the settings check and skips the endpoint check. The binary and forge checks can still run.
+
+The endpoint check uses the selected harness and work model. It consumes real usage. For Codex it checks a streamed tool call and structured answer, then resumes the same thread for another answer. The check allows three requests in total. A missing cache hit is a warning.
 
 Check the setup once a project exists, so that the forge check has a project to read. Each line is a check; `skipped` follows from an earlier failure, or for the forge check from having no project, and `warning` passes. The forge check has a line for each project, in name order, which is skipped when the project has no credential for GitHub: it names none, and neither `forge_token` nor `forge_app_id` is set. It clones each with the credential the project names, or the default, as a run's clone does, and with the project's switch `publish` on it also reads over GitHub's API the repository and the checks of the base branch's head commit, the way CAVU reads the checks of a pull request it watches; when it reads them as GitHub Actions jobs, its line says so and names what is not seen. It pushes nothing and opens no pull request, so it does not show whether the credential may. The exit code is 1 when a check failed.
 
@@ -126,7 +134,7 @@ cavu replay --name baseline
 cavu replay --name no-continuations --no-continuations
 ```
 
-A replay selects its own harness and models without changing the instance defaults. Use `--harness claude-code` to choose Claude Code explicitly. Changing the harness requires `--model ID` in the same command. CAVU rejects an unavailable harness before creating replay tasks.
+A replay selects its own harness and models without changing the instance defaults. Use `--harness codex` or `--harness claude-code` to choose explicitly. Codex requires a connection and the checked image. Changing the harness requires `--model ID` in the same command. CAVU rejects an unavailable harness before creating replay tasks.
 
 `--model ID`, `--effort LEVEL`, `--no-continuations`, `--no-verify-fix`, `--no-readiness`, `--no-review` and `--web-tools` (which turns `web_tools` on, whatever the project says) change the configuration, and `--image TAG` replays on another sandbox image, for another Claude Code version; that image is not checked. Each row has the verify result, the questions the agent asked, turns, tokens, cost estimate and duration, and the path of the diff. The previous values appear alongside when both replays used the same title, body, base commit and images. Editing a restored reference task starts a new comparison baseline for that assignment. `cavu task mark ID --unmark` clears a mark. A marked task of a removed project is not replayed.
 

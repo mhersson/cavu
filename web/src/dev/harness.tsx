@@ -370,6 +370,25 @@ if (setup) {
   PROJECTS.splice(0, PROJECTS.length, ...setup.projects)
 }
 
+SETTINGS.defaults.harness = 'claude-code'
+SETTINGS.chatgpt = { state: 'disconnected' }
+const codex = query.get('codex')
+if (codex) {
+  const fresh = codex === 'disconnected' || codex === 'pending'
+  const state = codex === 'reconnect' || codex === 'declined' ? codex : fresh ? 'disconnected' : 'connected'
+  const expires_at = new Date(Date.now() + 5 * 60_000).toISOString()
+  SETTINGS.chatgpt = {
+    state, registered: !fresh, label: fresh ? undefined : 'ada@example.com',
+    attempt: codex === 'pending' ? { id: 'a', expires_at, url: 'https://login.example.invalid/authorize?state=sample' }
+      : codex === 'confirm' ? { id: 'b', expires_at, candidate: 'grace@example.com' } : undefined,
+  }
+  if (SETTINGS.settings.endpoint_mode) SETTINGS.claude_endpoint_mode = SETTINGS.settings.endpoint_mode === 'key' ? 'key' : 'subscription'
+  Object.assign(SETTINGS.settings, {
+    harness: 'codex', endpoint_mode: 'subscription', model_work: setup ? '' : 'example-work',
+    model_review: '', model_strong: '', effort_work: setup ? '' : 'high',
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <MemoryRouter initialEntries={[query.get('path') ?? '/']}>
     <Apply />

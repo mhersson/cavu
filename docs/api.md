@@ -158,6 +158,8 @@ Answers 200 with every key `cavu settings set` takes whose value is not empty, w
 
 A value stored as a JSON object is given as that object, and any other as a string. A secret's value is never given. `forge_credentials` lists the named credentials by name, each with its `kind` (`token` or `app`) and, for an App, its `app_id` as a number; it is `[]` when there are none, and a credential's secret is never given or shown as set. `push_key` is the public half of the instance's VAPID key (RFC 8292), the uncompressed P-256 point in base64url, for a page to subscribe with as its `applicationServerKey`. CAVU makes the key once, when it opens a data directory that has none, and keeps it, sealed, as the secret `push.vapid_key`. `defaults` has every key `cavu settings set` takes, its default as text; a key with none is `""`, as is one that falls back on another key (`model_review` on `model_work`) or that is off when unset. `switches` has every switch a project has, at its default. `image_max_bytes` is the size in bytes over which `POST /api/tasks/{id}/images` refuses an image, and `task_images_max_bytes` the size in bytes over which it refuses one that would take the task's images past it together.
 
+When a Claude credential is stored, `endpoint_credential_mode` identifies its mode, or is empty if still unbound. An owner session also receives `chatgpt` with `state` (`disconnected`, `connected`, `declined` or `reconnect`), an optional account `label`, `registered` when a registration exists and an optional `error`. Only the initiating session sees `attempt` with an `id`, `expires_at`, a private `url` while awaiting sign-in or a `candidate` label while awaiting confirmation. Poll this read until the attempt ends or expires. Responses must not be cached. With Codex selected, the optional top-level `claude_endpoint_mode` is the mode to restore when switching back to Claude Code.
+
 ### `PATCH /api/settings`
 
 Sets settings, instance secrets and named GitHub credentials; any part may be left out:
@@ -169,7 +171,17 @@ Sets settings, instance secrets and named GitHub credentials; any part may be le
 
 A setting's value is a string, null or a JSON object, which is stored as its text; null or `""` unsets the key. A secret is `endpoint_credential`, `forge_token` or `forge_app_key`, sealed at rest; `""` removes it. A credential's name is 1 to 40 of `a-z`, `0-9` and `-`. An object adds the credential or replaces it whole, and its kind follows from its fields: `token` alone is a token, and `app_id` of 1 or more with `app_key` is an App. `null` removes it, which is refused when no credential has the name or when a project names it, the line naming the projects. Every value is checked before anything is written: a key that cannot be set, a value of another kind or one the server would not read, another secret, or a credential change that is refused (a name outside the rule, an object that is neither a token nor an App id with its key, a removal refused) refuses the whole request with 400. Answers 200 with the settings as `GET` gives them.
 
-The settings, secrets and credential changes commit together. The default `harness` is `claude-code`. Changing the harness requires a nonempty `model_work` in the same request and clears any omitted review and strong models and effort overrides. Selecting `codex` is disabled in this build. A refused change leaves all values intact.
+The settings, secrets and credential changes commit together. The default `harness` is `claude-code`. Changing the harness requires a nonempty `model_work` in the same request and clears any omitted review and strong models and effort overrides. Explicitly selecting `codex` requires a connected account and uses `endpoint_mode` of `subscription`. A refused change leaves all values intact.
+
+For connection management, send a separate request such as `{"chatgpt":{"action":"login"}}`. Only the signed-in browser session can use these actions. Bearer requests are refused even with a cookie. The response has the same shape as the settings read.
+
+| Action | Effect |
+| --- | --- |
+| `login` | Start sign-in or reconnect the registered account. |
+| `switch` | Start sign-in for a new registration. Confirm the verified identity before replacing an existing registration. |
+| `confirm`, `cancel` | Include `attempt` beside `action`, set to the attempt ID. A stale or conflicting operation returns 409. |
+| `models` | Return `chatgpt.models`, an array of `id` and `name` pairs, on success. |
+| `logout` | Disconnect locally and attempt revocation. Check `chatgpt.error` for any follow-up. |
 
 ### `GET /api/tasks`
 
@@ -281,6 +293,7 @@ A list is `[]` when empty, never null.
 | `cost_estimate_usd` | The subtotal of known estimates at list prices. Ignore it when `cost_unavailable` is true. |
 | `cost_missing_sessions` | How many sessions, reviews and screens lack a cost estimate. |
 | `cost_unavailable` | True when no estimate can be shown. Omitted otherwise. |
+| `agent` | Present for a claimed run. Its `harness`, `model`, `model_review`, `model_strong` and optional `effort`, `effort_review`, `effort_strong` use the effective choices for each role. |
 | `usage` | The tokens of the whole task, a row per `source` and `model`: `input`, `output`, `cache_read` and `cache_write`, and the row's `cost_estimate_usd`. The source is `proxy` for paid gateway calls, `agent` for Claude Code's own subscription totals, or `subscription` for Codex responses counted by the proxy. Only `proxy` rows count towards money caps. Ignore the cost field of a `subscription` row. Its `input` excludes `cache_read`. |
 | `budget` | What the task used since a person last started, answered, retried, cancelled or restored it, of what it may: `turns` of `max_turns`, and `minutes` of `max_minutes`, the time its sessions and reviews ran, in whole minutes. While a money cap on the task is in force, which is only in key mode, `usd` of `max_usd`, its spend at `model_prices`; else both are left out. Likewise while the daily cap is in force, `day_usd` of `max_day_usd`, what every task spent in the server's local day. A task the daily cap holds says so in `waiting`. |
 | `issue` | The GitHub issue the task was imported from, or null for a task a person or an agent filed: its `number` and `url`; `screen`, where its screen stands, `screening` until a screen gives a verdict, `passed`, `flagged`, `approved` after a flag, or `dismissed`; `screening`, true while a screen runs; `trigger`, what in the issue set off a flag, else `""`; `failures`, the consecutive attempts without a verdict since import or retry, excluding the first two consecutive interruptions by peer tasks; and `failure`, why the newest of them gave none, else `""`. Only a `passed` or `approved` issue lets its draft start or join a batch. |
@@ -459,7 +472,7 @@ A list is `[]` when empty, never null.
 | `waiting` | The `waiting` of the task the batch waits on. |
 | `pull_request_ready` | The `ready` of its `pull_request`, false while it has none. |
 | `created_at`, `started_at` | When the batch was made, and when it was started, null before. |
-| `tasks` | Its tasks in order, each as `GET /api/tasks` lists it, with its `mark` and its `duration_ms` as the task has it. |
+| `tasks` | Its tasks in order, each as `GET /api/tasks` lists it, with its `mark`, `duration_ms`, `turns`, recorded `tokens` including cached tokens and the same optional `agent` as the task. |
 | `complete` | Whether a started batch has no task left to verify. Once true, it stays true. |
 | `pull_request` | The batch's pull request, with the fields of the task's, or null until a task of it has published: opened by the first task's publish, named after the batch, and pushed to by each later task's. Its `head` is the newest verified task's, and it is `ready` only once the batch is complete. |
 | `branch` | The branch of its pull request; before the first publish, `cavu/` and the slug of the name. |

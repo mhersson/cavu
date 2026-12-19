@@ -54,7 +54,7 @@ func (c NewCredential) valid() bool {
 
 // ChangeCredentials checks every change, then writes them: a nil change removes its name.
 func ChangeCredentials(ctx context.Context, s Store, v *auth.Vault, changes map[string]*NewCredential) error {
-	return ChangeSettings(ctx, s, v, nil, nil, changes)
+	return changeSettings(ctx, s, v, nil, nil, changes)
 }
 
 func prepareCredentials(v *auth.Vault, changes map[string]*NewCredential, update *store.SettingsUpdate) error {

@@ -1321,7 +1321,7 @@ func TestBatchViewJSON(t *testing.T) {
 
 	assert.ElementsMatch(t, row, keys(t, v.BatchRow))
 	assert.ElementsMatch(t, append(row, "tasks", "complete", "pull_request", "branch", "can", "duration_ms", "cost_estimate_usd", "cost_missing_sessions"), keys(t, v))
-	assert.ElementsMatch(t, append(taskRow, "mark", "duration_ms"), keys(t, v.Tasks[0]))
+	assert.ElementsMatch(t, append(taskRow, "mark", "duration_ms", "turns", "tokens"), keys(t, v.Tasks[0]))
 	assert.ElementsMatch(t, taskRow, keys(t, v.Tasks[0].Row))
 	assert.ElementsMatch(t, []string{"edit", "rename", "start", "skip", "finish", "cancel", "delete"}, keys(t, v.Can))
 	assert.ElementsMatch(t, []string{"id", "name", "position", "size"}, keys(t, v.Tasks[0].Batch))

@@ -209,6 +209,10 @@ func printBatch(w io.Writer, v engine.BatchView) {
 		}
 
 		fmt.Fprintln(w)
+
+		if a := t.Agent; a != nil {
+			fmt.Fprintf(w, "         %s %s, %d turns, %d tokens\n", a.Harness, roleText(a.Model, a.Effort), t.Turns, t.Tokens)
+		}
 	}
 
 	if v.NeedsTask != nil {

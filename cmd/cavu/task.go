@@ -388,6 +388,10 @@ func printView(w io.Writer, v engine.View) {
 
 	b := v.Budget
 
+	if a := v.Agent; a != nil {
+		fmt.Fprintf(w, "harness: %s\nwork:    %s\nreview:  %s\nstrong:  %s\n", a.Harness, roleText(a.Model, a.Effort), roleText(a.ReviewModel, a.ReviewEffort), roleText(a.StrongModel, a.StrongEffort))
+	}
+
 	fmt.Fprintf(w, "turns:   %d\nduration: %s\n", v.Turns, (time.Duration(v.DurationMS) * time.Millisecond).Round(time.Second))
 	fmt.Fprintf(w, "budget:  %d of %d turns, %d of %d minutes", b.Turns, b.MaxTurns, b.Minutes, b.MaxMinutes)
 
@@ -434,6 +438,14 @@ func printPullRequest(w io.Writer, pr *engine.PullRequest) {
 	}
 
 	fmt.Fprintf(w, "pr:      %s (%s)\nchecks:  %s\n", pr.URL, state, engine.ChecksText(pr.Checks, pr.Failed))
+}
+
+func roleText(model, effort string) string {
+	if effort != "" {
+		return model + " (" + effort + ")"
+	}
+
+	return model
 }
 
 func costText(e engine.Estimate) string {

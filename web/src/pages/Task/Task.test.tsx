@@ -1247,10 +1247,12 @@ test('an issue dismissal keeps the same focused dialog across layout changes', a
 
 test('an unpriced session shows token counts without a zero dollar estimate', async () => {
   serve({ ...base, cost_unavailable: true, cost_estimate_usd: 0, cost_missing_sessions: 1,
+    agent: { harness: 'codex', model: 'work-v2', effort: 'high', model_review: 'review-v3', model_strong: 'strong-v4' },
     usage: [{ source: 'subscription', model: 'gpt', input: 714, output: 22, cache_read: 305, cache_write: 0, cost_estimate_usd: 0 }] })
   await show()
   expect(document.body).not.toHaveTextContent('$0.00')
   expect(screen.getAllByRole('row')[1]).toHaveTextContent('714')
+  for (const value of ['work-v2', 'high', 'review-v3', 'strong-v4']) expect(document.body).toHaveTextContent(value)
 })
 
 test('a later hold from a peer supersedes a previous local check', async () => {

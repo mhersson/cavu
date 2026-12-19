@@ -13,6 +13,7 @@ import (
 	"github.com/mhersson/cavu/internal/driver"
 	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/sandbox"
+	"github.com/mhersson/cavu/internal/sidecar"
 )
 
 var errInference = errors.New("the inference proxy stopped the session")
@@ -26,8 +27,7 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 		return driver.Result{}, errors.New("runner: missing or mismatched inference grant")
 	}
 
-	left := claim.Limit - s.admitted
-	if left <= 0 {
+	if s.admitted >= claim.Limit {
 		return driver.Result{Reason: driver.ReasonMaxTurns, Turns: s.admitted}, nil
 	}
 
@@ -36,11 +36,42 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 		return driver.Result{}, err
 	}
 
-	if authorize == nil {
+	return s.invoke(ctx, spec, authorize, invocation{
+		start: func(ctx context.Context, req sidecar.ProxyRequest) (container, error) {
+			return st.up(ctx, st.phase, req)
+		},
+		stop: func(ctx context.Context, discard bool) error {
+			if discard {
+				return st.down(ctx)
+			}
+
+			var err error
+
+			st.agent, err = st.up(ctx, st.phase, st.req)
+
+			return err
+		},
+		event: s.event,
+	})
+}
+
+// The doctor discards the phase after every turn. A task can keep the
+// container, but must replace the proxy to terminate any open stream.
+type invocation struct {
+	start func(context.Context, sidecar.ProxyRequest) (container, error)
+	stop  func(context.Context, bool) error
+	event func(driver.Event)
+}
+
+func (s *session) invoke(ctx context.Context, spec driver.Spec, authorize proxy.Authorize, in invocation) (driver.Result, error) {
+	st := s.st
+	left := spec.MaxTurns - s.admitted
+
+	deadline, ok := ctx.Deadline()
+	if authorize == nil || !ok || left <= 0 {
 		return driver.Result{}, errInference
 	}
 
-	deadline, _ := ctx.Deadline()
 	grant := &proxy.Policy{ID: rand.Text(), StandIn: proxy.NewStandIn(), Model: spec.Model, Deadline: deadline, Limit: left, WebTools: spec.WebTools, Screen: spec.NoTools}
 	req := st.req
 	req.Guarded, req.Inference = true, grant
@@ -87,14 +118,16 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 	s.mask = masker(s.c, grant.StandIn)
 	spec.Auth.Token, spec.Auth.BaseURL = grant.StandIn, sandbox.BridgeURL
 
-	st.agent, err = st.up(runCtx, st.phase, req)
+	var err error
+
+	st.agent, err = in.start(runCtx, req)
 	if err != nil {
 		return driver.Result{}, maskErr(err, s.mask)
 	}
 
 	live.Store(true)
 
-	dr, runErr := st.driver.Run(ctx, st.agent, spec, s.event)
+	dr, runErr := st.driver.Run(ctx, st.agent, spec, in.event)
 
 	live.Store(false)
 
@@ -105,12 +138,7 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 	s.mu.Unlock()
 	revoke()
 
-	// Replacing the proxy also terminates any upstream stream still open.
-	if ctx.Err() != nil || runErr != nil || spec.NoTools {
-		err = st.down(ctx)
-	} else {
-		st.agent, err = st.up(ctx, st.phase, st.req)
-	}
+	err = in.stop(ctx, ctx.Err() != nil || runErr != nil || spec.NoTools)
 
 	s.admitted = base + int(count.Load())
 	dr.Turns, dr.CostMissing = s.admitted, s.admitted > 0

@@ -24,11 +24,7 @@ func (a *app) openInference(ctx context.Context, owner *engine.Loop, image strin
 		return nil, err
 	}
 
-	bound := a.actions()
-	bound.Paused = owner.Paused
-	bound.CodexConnection = a.accounts.Connection
-
-	return bindInference(ctx, a.accounts, claim, bound.ReserveInference)
+	return bindInference(ctx, a.accounts, claim, owner.ReserveInference)
 }
 
 func bindInference(ctx context.Context, accounts *codex.Accounts, claim engine.InferenceClaim, reserve func(context.Context, engine.InferenceClaim, int) error) (proxy.Authorize, error) {

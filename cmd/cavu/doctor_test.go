@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
 	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,13 +50,104 @@ func TestDoctorCodexSkipsTheClaudeCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.CredentialErr)
 	assert.Empty(t, d.Credential)
-	assert.Nil(t, d.Drivers.Codex)
+	assert.NotNil(t, d.Drivers.Codex)
+	assert.Empty(t, d.Connection)
+	assert.Nil(t, d.Authorize)
 
 	require.NoError(t, a.store.SetSetting(ctx, "harness", engine.HarnessClaudeCode))
 	d, err = a.doctorDeps(ctx)
 	require.NoError(t, err)
 	require.Error(t, d.CredentialErr)
 	assert.Empty(t, d.Credential)
+}
+
+func doctorCodexApp(t *testing.T) *app {
+	t.Helper()
+
+	a, err := openApp(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(a.close)
+	require.NoError(t, a.store.SetSetting(t.Context(), "harness", engine.HarnessCodex))
+
+	return a
+}
+
+func doctorLogin(t *testing.T, a *app, lifetime time.Duration) string {
+	t.Helper()
+
+	ctx := t.Context()
+	a.accounts = codex.NewAccounts(a.vault, func(_ context.Context, req codex.AccountRequest) (codex.AccountReply, error) {
+		switch req.Operation {
+		case codex.Renew:
+			return codex.AccountReply{}, codex.ErrInvalidClient
+		case codex.Revoke:
+			return codex.AccountReply{}, nil
+		}
+
+		require.Equal(t, codex.ExchangeCode, req.Operation)
+
+		return codex.AccountReply{
+			Registration: codex.Registration{ClientID: "client", Subject: "subject"},
+			Tokens:       codex.Tokens{Access: "test-access", Refresh: "test-refresh", Scope: "chatgpt.tokens.use.direct", ExpiresAt: time.Now().Add(lifetime)},
+		}, nil
+	})
+	candidate, err := a.accounts.Enroll(ctx, codex.Exchange{ClientID: "client"}, true)
+	require.NoError(t, err)
+	require.NoError(t, a.accounts.Activate(ctx, candidate))
+
+	return candidate.Registration.Reference
+}
+
+func TestDoctorDistinguishesInvalidRegistrationFromUnreadableCredentials(t *testing.T) {
+	ctx := t.Context()
+	a := doctorCodexApp(t)
+	ref := doctorLogin(t, a, 30*time.Second)
+	_, err := a.accounts.Access(ctx, ref)
+	require.ErrorIs(t, err, codex.ErrInvalidClient)
+	d, err := a.doctorDeps(ctx)
+	require.NoError(t, err)
+	assert.True(t, d.InvalidClient)
+	require.NoError(t, d.CredentialErr)
+	assert.Nil(t, d.Authorize)
+
+	b := doctorCodexApp(t)
+	require.NoError(t, b.store.ReplaceRegistration(ctx, engine.HarnessCodex, nil, []byte("invalid ciphertext")))
+	d, err = b.doctorDeps(ctx)
+	require.NoError(t, err)
+	assert.False(t, d.InvalidClient)
+	require.Error(t, d.CredentialErr)
+	assert.Nil(t, d.Authorize)
+}
+
+func TestDoctorGrantIsBoundToOneLoginAndBudget(t *testing.T) {
+	ctx := t.Context()
+	a := doctorCodexApp(t)
+	ref := doctorLogin(t, a, time.Hour)
+
+	d, err := a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.Nil(t, d.Authorize)
+	require.ErrorIs(t, d.CredentialErr, engine.ErrInferenceStale)
+
+	require.NoError(t, a.lock(roleVerb))
+	d, err = a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.NoError(t, d.CredentialErr)
+	require.NotNil(t, d.Authorize)
+	assert.Equal(t, ref, d.Connection)
+	assert.Empty(t, d.Credential)
+	assert.Equal(t, proxy.Revoked, d.Authorize(ctx, 2).Failure)
+
+	for seq := 1; seq <= doctor.CodexRequests; seq++ {
+		reply := d.Authorize(ctx, seq)
+		assert.Equal(t, "test-access", reply.Token)
+		assert.NotNil(t, reply.Rejected)
+		assert.Equal(t, proxy.Revoked, d.Authorize(ctx, seq).Failure)
+	}
+
+	assert.Equal(t, proxy.LimitReached, d.Authorize(ctx, doctor.CodexRequests+1).Failure)
+	require.NoError(t, a.accounts.Logout(ctx))
+	assert.Equal(t, proxy.Reconnect, d.Authorize(ctx, 1).Failure)
 }
 
 func TestDoctorPassesCredentialModeMismatchToSettingsCheck(t *testing.T) {

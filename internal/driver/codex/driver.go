@@ -38,12 +38,19 @@ func (adapter) Probe(ctx context.Context, t proc.Target) (string, error) {
 	return Probe(ctx, t)
 }
 
+var ErrStart = errors.New("codex: cannot start app-server, check the sandbox image")
+
+// ValidModel checks the local input format. Only a request can establish access.
+func ValidModel(model, effort string) bool {
+	return strings.TrimSpace(model) != "" && (effort == "" || versionID.MatchString(effort))
+}
+
 func validateSpec(s driver.Spec) error {
 	switch {
-	case s.Auth.Mode != "subscription" || strings.TrimSpace(s.Model) == "" || s.MaxTurns < 1:
+	case s.Auth.Mode != "subscription" || s.MaxTurns < 1:
 		return errors.New("codex: select a subscription model and set a positive turn limit")
-	case s.Effort != "" && !versionID.MatchString(s.Effort):
-		return errors.New("codex: invalid reasoning effort")
+	case !ValidModel(s.Model, s.Effort):
+		return errors.New("codex: check the model and reasoning effort")
 	case strings.TrimSpace(s.Prompt) == "" || len(s.Prompt) > requestLimit:
 		return errors.New("codex: check the prompt and its size")
 	case (s.Resume == "") == (s.SessionID == "") || uuid.Validate(cmp.Or(s.SessionID, s.Resume)) != nil:
@@ -103,7 +110,7 @@ func (a adapter) Run(ctx context.Context, t proc.Target, s driver.Spec, sink fun
 	cmd, instructions, err := prepareInvocation(setup, t, s)
 	if err == nil {
 		if r.p, err = t.Start(setup, cmd); err != nil {
-			err = errors.New("codex: cannot start app-server, check the sandbox image")
+			err = ErrStart
 		}
 	}
 

@@ -71,7 +71,7 @@ func settingsSet(ctx context.Context, f verbFlags, args []string) error {
 	}
 	defer a.close()
 
-	return engine.ChangeSettings(ctx, a.store, a.vault, values, nil, nil)
+	return a.actions().ChangeSettings(ctx, values, nil, nil)
 }
 
 // settingsShow leaves out private state such as the saved Claude mode.

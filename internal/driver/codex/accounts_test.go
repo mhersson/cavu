@@ -78,6 +78,61 @@ func (f *accountFixture) restart() *Accounts {
 	return restarted
 }
 
+func TestCancelledExchange(t *testing.T) {
+	for _, mode := range []string{"granted", "not sent", "uncertain", "revoke failed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newAccountFixture(t)
+			first := f.connect(t, f.reply(1))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			grant := f.reply(2)
+			revoked := false
+			f.call = func(bound context.Context, r AccountRequest) (AccountReply, error) {
+				_, ok := bound.Deadline()
+				require.True(t, ok)
+				cancel()
+				require.NoError(t, bound.Err())
+
+				if r.Operation == Revoke {
+					revoked = true
+
+					require.Equal(t, grant.Tokens.Refresh, r.Tokens.Refresh)
+
+					if mode == "revoke failed" {
+						return AccountReply{}, ErrUnavailable
+					}
+
+					return AccountReply{}, nil
+				}
+
+				switch mode {
+				case "not sent":
+					return AccountReply{}, ErrNotSent
+				case "uncertain":
+					return AccountReply{}, errors.Join(ErrUnavailable, context.Canceled)
+				}
+
+				return grant, nil
+			}
+			candidate, err := f.Enroll(ctx, Exchange{ClientID: grant.Registration.ClientID}, true)
+			require.Empty(t, candidate)
+
+			if mode == "uncertain" || mode == "revoke failed" {
+				require.ErrorIs(t, err, ErrUnusedGrant)
+			} else {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+
+			assert.Equal(t, mode == "granted" || mode == "revoke failed", revoked)
+			ref, err := f.Connection(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, first.Reference, ref)
+		})
+	}
+}
+
 func TestAccountLifecycle(t *testing.T) {
 	ctx := t.Context()
 	f := newAccountFixture(t)

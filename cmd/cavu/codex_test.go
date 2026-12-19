@@ -14,6 +14,7 @@ import (
 
 	"github.com/mhersson/cavu/internal/driver/claudecode"
 	"github.com/mhersson/cavu/internal/driver/codex"
+	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/stretchr/testify/assert"
@@ -123,6 +124,42 @@ func TestCodexCLI(t *testing.T) {
 
 	require.NoError(t, sign("issued", "", false))
 	assert.Contains(t, account("status", "--models"), "my-model")
+	cavuIn(t, dir, "settings", "set", "harness", "codex", "model_work", "my-model", "commit_name", "Example", "commit_email", "me@example.org")
+	settings := storedSettings(t, dir)
+	assert.Equal(t, "codex", settings["harness"])
+	assert.Equal(t, "subscription", settings["endpoint_mode"])
+	assert.Equal(t, "my-model", settings["model_work"])
+
+	rt.runner = &fakeRunner{work: engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head456"}}
+
+	cavuIn(t, dir, "project", "add", "web", "--repo", repo, "--verify", "make test")
+	cavuIn(t, dir, "project", "set", "web", "--switch", "readiness=off", "--switch", "publish=off")
+	storeBaseline(t, dir, "web")
+	cavuIn(t, dir, "settings", "set", "effort_work", "medium", "model_review", "review-model")
+
+	task := addTask(t, dir, "Check the login")
+	cavuIn(t, dir, "task", "run", task)
+	require.Contains(t, rt.runner.actions, engine.KindVerify)
+	cavuIn(t, dir, "settings", "set", "model_work", "other-model")
+
+	shown := cavuIn(t, dir, "task", "show", task)
+	for _, value := range []string{"my-model", "review-model", "medium", "codex"} {
+		assert.Contains(t, shown, value)
+	}
+
+	for _, value := range []string{"issued@example.org", "private-", "other-model"} {
+		assert.NotContains(t, shown, value)
+	}
+
+	cavuIn(t, dir, "task", "mark", task)
+
+	for _, extra := range [][]string{nil, {"--harness", "codex"}} {
+		code, _, _ := runCavu(append([]string{"replay", "--name", "untrusted", "--data-dir", dir, "--image", "custom"}, extra...)...)
+		require.NotZero(t, code)
+	}
+
+	replays, _ := storedReplays(t, dir)
+	assert.Empty(t, replays)
 
 	rt.found = false
 

@@ -55,6 +55,7 @@ type AccountReply struct {
 type AccountCall func(context.Context, AccountRequest) (AccountReply, error)
 
 var (
+	ErrUnusedGrant          = errors.New("check connected apps in ChatGPT to revoke the unused grant")
 	ErrRevocationIncomplete = errors.New("signed out locally, check connected apps in ChatGPT to revoke access")
 	ErrNotSent              = errors.New("ChatGPT request could not start, check the runtime and rebuild the sandbox image with cavu image build")
 	ErrPendingIdentity      = errors.New("ChatGPT identity verification is pending, retry later")

@@ -307,7 +307,9 @@ VIEWS[81] = base(81, { body: 'One short section: the search, the project picker 
 
 // GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
 // member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
-export type Member = [number, string, BatchMark, number?, Partial<Row>?]
+const exampleCodex = { harness: 'codex', model: 'gpt-5.4', effort: 'medium', model_review: 'gpt-5.4', effort_review: 'medium', model_strong: 'gpt-5.4', effort_strong: 'high' } as const
+const exampleClaude = { harness: 'claude-code', model: 'claude-sonnet-5-5', model_review: 'claude-sonnet-5-5', model_strong: 'claude-sonnet-5-5' } as const
+export type Member = [number, string, BatchMark, number?, Partial<Batch['tasks'][number]>?]
 export const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
   const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
     id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
@@ -328,8 +330,10 @@ const pr = (number: number, name: string, head: string, more: Partial<NonNullabl
   ({ number, url: 'https://github.com/mhersson/cavu/pull/' + number, branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), head, state: 'open' as const, checks: '' as const, failed_checks: [], ready: false, ...more })
 export const BATCHES: Batch[] = [
   batch(1, 'cavu', 'Image attachments', 'running', '2026-11-19T18:02:00Z', [
-    [51, 'Add the attachments table', 'verified', 18], [52, 'Add the upload route', 'verified', 21], [53, 'Check the type and size of an upload', 'verified', 16],
-    [54, 'Serve an image with its own content type', 'running', 12], [55, 'Show the images under a note', 'waiting', 0, after(4)],
+    [51, 'Add the attachments table', 'verified', 18, { agent: exampleClaude, turns: 52, tokens: 160220 }],
+    [52, 'Add the upload route', 'verified', 21, { agent: exampleClaude, turns: 36, tokens: 107664 }],
+    [53, 'Check the type and size of an upload', 'verified', 16, { agent: exampleClaude, turns: 31, tokens: 808900 }],
+    [54, 'Serve an image with its own content type', 'running', 12, { agent: exampleCodex, tokens: 226100, turns: 9 }], [55, 'Show the images under a note', 'waiting', 0, after(4)],
     [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
     [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
     [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
@@ -404,7 +408,7 @@ VIEWS[52] = member(BATCHES[0], 52, {
 })
 VIEWS[54] = member(BATCHES[0], 54, {
   body: 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with, and lets the browser cache them.',
-  turns: 9, cost_unavailable: true, cost_missing_sessions: 1, usage: [{ ...usage('gpt-5.4', 12000, 4100, 210000, 0, 0), source: 'subscription' }],
+  agent: exampleCodex, turns: 9, cost_unavailable: true, cost_missing_sessions: 1, usage: [{ ...usage('gpt-5.4', 12000, 4100, 210000, 0, 0), source: 'subscription' }],
 })
 VIEWS[56] = member(BATCHES[0], 56, { body: 'A button under the text field opens the file picker; the chosen images upload when the note is saved.' })
 VIEWS[67] = member(BATCHES[2], 67, {

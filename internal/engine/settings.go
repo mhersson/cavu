@@ -88,9 +88,20 @@ func ApplySettings(current, changes map[string]string) (map[string]string, error
 	return next, nil
 }
 
-// ChangeSettings writes a CLI or API request as one transaction. Filesystem
-// checks and sealing happen before taking SQLite's write lock.
-func ChangeSettings(ctx context.Context, s Store, v *auth.Vault, values, secrets map[string]string, credentials map[string]*NewCredential) error {
+// ChangeSettings checks an explicit Codex selection without tying unrelated
+// edits to the availability of a login.
+func (l *Loop) ChangeSettings(ctx context.Context, values, secrets map[string]string, credentials map[string]*NewCredential) error {
+	if values["harness"] == HarnessCodex {
+		if _, err := l.activeConnection(ctx); err != nil {
+			return refuse("%v", err)
+		}
+	}
+
+	return changeSettings(ctx, l.Store, l.Vault, values, secrets, credentials)
+}
+
+// Check paths and seal secrets before taking SQLite's write lock.
+func changeSettings(ctx context.Context, s Store, v *auth.Vault, values, secrets map[string]string, credentials map[string]*NewCredential) error {
 	for k, value := range values {
 		if err := checkInstancePath(k, value); err != nil {
 			return refuse("%v", err)
@@ -100,16 +111,7 @@ func ChangeSettings(ctx context.Context, s Store, v *auth.Vault, values, secrets
 	update := store.SettingsUpdate{Secrets: make(map[string][]byte)}
 	if len(values) > 0 {
 		update.Apply = func(current map[string]string) (map[string]string, error) {
-			next, err := ApplySettings(current, values)
-			if err != nil {
-				return nil, err
-			}
-
-			if next["harness"] == HarnessCodex && current["harness"] != HarnessCodex {
-				return nil, refuse("Codex sessions are unavailable in this build. Use harness claude-code")
-			}
-
-			return next, nil
+			return ApplySettings(current, values)
 		}
 	}
 

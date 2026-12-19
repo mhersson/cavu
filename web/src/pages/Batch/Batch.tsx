@@ -1,8 +1,9 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { actOnBatch, api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch as BatchView, Task } from '../../api/types.ts'
+import { harnessName, role } from '../../components/agent.ts'
 import Dialog from '../../components/Dialog.tsx'
 import { Estimate, EstimateSummary, MissingCost } from '../../components/Estimate.tsx'
 import { DraftPicker, NoDrafts } from '../../components/Drafts.tsx'
@@ -200,6 +201,16 @@ function Page({ id }: { id: number }) {
         <Estimate view={batch} />
         <dt>Time</dt>
         <dd>{duration(batch.duration_ms) + (batch.status === 'running' ? ' so far' : '')}</dd>
+        {batch.tasks.map(({ agent, id, tokens, turns }) => agent && (
+          <Fragment key={id}>
+            <dt><Link to={`/tasks/${id}`}>#{id}</Link></dt>
+            <dd>
+              {harnessName(agent)} · {role(agent.model, agent.effort)}
+              <br />
+              <span className="dim">{turns} turns · {tokens?.toLocaleString()} tokens</span>
+            </dd>
+          </Fragment>
+        ))}
       </dl>
       <MissingCost view={batch} />
     </section>
