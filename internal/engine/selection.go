@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strconv"
+
+	"github.com/mhersson/cavu/internal/store"
 )
 
 // Selection is the non-secret part of a run claim that follows the task's
@@ -67,13 +70,30 @@ func (l *Loop) maskHarness(ctx context.Context, taskID int64) (string, error) {
 	return settings["harness"], err
 }
 
-// A task with a run but no selection predates harness choice. The upgrade
-// saves the defaults once, before any edits can change what a resume means.
 func (l *Loop) binding(ctx context.Context, f Facts, overrides map[string]string) (*Selection, error) {
-	if f.Selection != nil || f.LastRun == 0 {
+	if f.Selection != nil {
 		return f.Selection, nil
 	}
 
+	if f.LastRun == 0 {
+		ref, frozen := overrides[replayConnection]
+		if !frozen {
+			return nil, nil
+		}
+
+		reader := settingsReader{values: overrides}
+		s := selectionOf(reader.read())
+
+		s.Connection = ref
+		if reader.err != nil || s.Model == "" || s.Mode == "" || s.Harness != overrides["harness"] || (s.Harness == HarnessCodex) != (ref != "") {
+			return nil, refuse("invalid saved replay selection, start a new replay")
+		}
+
+		return s, nil
+	}
+
+	// A run without a selection predates harness choice. Only the defaults
+	// captured at upgrade can supply its original Claude Code settings.
 	old, err := l.Store.LegacyAgentSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -187,23 +207,66 @@ func (l *Loop) checkConnection(ctx context.Context, harness, saved string) error
 	return nil
 }
 
-// ValidateReplay rejects an unusable selection before creating replay rows.
+// ValidateReplay rejects an unusable selection before driving old shadows.
 func (l *Loop) ValidateReplay(ctx context.Context, overrides map[string]string) error {
-	values, err := l.Store.Settings(ctx)
-	if err != nil {
-		return err
-	}
-
-	values, _, err = l.resolveSelection(ctx, values, overrides, nil)
-	if err != nil {
-		return err
-	}
-
-	if l.UncheckedImage && values["harness"] == HarnessCodex {
-		return refuse("replay Codex tasks on the checked image, without --image")
-	}
-
-	_, err = ReadSettings(values)
+	_, err := l.ReplaySelection(ctx, overrides)
 
 	return err
+}
+
+// ReplaySelection resolves the model roles and account once for all sources.
+func (l *Loop) ReplaySelection(ctx context.Context, overrides map[string]string) (*Selection, error) {
+	values, err := l.Store.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	fromCodex := values["harness"] == HarnessCodex
+
+	values, selection, err := l.resolveSelection(ctx, values, overrides, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if l.UncheckedImage && selection.Harness == HarnessCodex {
+		return nil, refuse("replay Codex tasks on the checked image, without --image")
+	}
+
+	if _, err := ReadSettings(values); err != nil {
+		return nil, err
+	}
+
+	// Fail before cancelling older shadows if a requested return to Claude
+	// has no usable credential in its remembered mode.
+	if fromCodex && selection.Harness == HarnessClaudeCode {
+		if _, ok, err := l.Vault.GetForMode(ctx, SecretEndpointCredential, selection.Mode); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, refuse("configure a Claude Code endpoint credential before replaying with that harness")
+		}
+	}
+
+	return selection, nil
+}
+
+// The private shadow carries only the opaque reference. Its presence, even
+// when empty for Claude Code, distinguishes snapshots from old overrides.
+const replayConnection = "replay_connection"
+
+// ReplayOverrides preserves the effective roles and switches until the first
+// claim, even if the operator changes defaults while a replay is running.
+func (s *Selection) ReplayOverrides(project store.Project, changes map[string]string) map[string]string {
+	out := map[string]string{replayConnection: s.Connection}
+	s.apply(out)
+
+	for k, on := range ProjectSwitches(project) {
+		out[k] = strconv.FormatBool(on)
+		if v, ok := changes[k]; ok {
+			out[k] = v
+		}
+	}
+
+	out["publish"] = "false"
+
+	return out
 }

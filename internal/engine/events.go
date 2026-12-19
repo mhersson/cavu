@@ -148,6 +148,7 @@ type (
 	}
 
 	RunStartedPayload struct {
+		Image     string     `json:"image,omitempty"` // A replay can be driven by a server with a different image.
 		Selection *Selection `json:"selection,omitempty"`
 		Reason    string     `json:"reason"`
 		Head      string     `json:"head,omitempty"`     // the pull request's head a fix run starts from

@@ -128,7 +128,109 @@ func TestReplayVerbPrintsOneRowPerSource(t *testing.T) {
 	assert.Greater(t, len(second[0]), len(first[0]), "the previous replay's values fill the columns beside this one's")
 
 	_, items = storedReplays(t, dir)
-	assert.Equal(t, items[2][0].DiffPath, second[0][len(second[0])-1], "the diff path is this replay's")
+	assert.Equal(t, []string{items[1][0].DiffPath, items[2][0].DiffPath}, second[0][len(second[0])-2:])
+}
+
+func TestReplayComparesOutcomesInPipesAndTerminals(t *testing.T) {
+	dir, id, _ := runSetup(t)
+	ctx := t.Context()
+	a, err := openApp(ctx, dir)
+	require.NoError(t, err)
+
+	defer a.close()
+
+	src := storedTask(t, dir, id)
+	save := func(name string, item store.ReplayItem) store.Replay {
+		t.Helper()
+
+		r, err := a.store.CreateReplay(ctx, store.Replay{Name: name, Image: "image:" + name})
+		require.NoError(t, err)
+		shadow, err := a.store.CreateTask(ctx, store.Task{
+			ProjectID: src.ProjectID, Title: src.Title, ReplayID: r.ID, Overrides: map[string]string{"replay_connection": "account-canary"},
+		})
+		require.NoError(t, err)
+
+		item.ReplayID, item.SourceTaskID, item.TaskID = r.ID, src.ID, shadow.ID
+		if item.Harness == engine.HarnessCodex {
+			end := event(engine.SessionEnded, "runner", engine.SessionEndedPayload{CostMissing: true})
+			_, err = a.store.Append(ctx, shadow.ID, -1, []store.Event{end}, nil)
+			require.NoError(t, err)
+		}
+
+		require.NoError(t, a.store.PutReplayItem(ctx, item))
+		require.NoError(t, a.store.EndReplay(ctx, r.ID, time.Now()))
+
+		return r
+	}
+
+	save("legacy", store.ReplayItem{Turns: 19, DiffPath: "legacy.patch", Verify: engine.ResultPassed, Duration: 18 * time.Second})
+	baseline := save("baseline", store.ReplayItem{
+		Harness: engine.HarnessClaudeCode, Versions: []string{"1.2.3"}, Image: "image:a", Mode: "key",
+		Model: "work-a", ReviewModel: "review-a", StrongModel: "strong-a", StrongEffort: "high",
+		Switches: map[string]bool{"publish": false, "review": true}, Review: engine.ReviewReviewed,
+		Findings: 3, OpenFindings: 1, Verify: engine.ResultPassed, Turns: 7, Tokens: 987,
+		Duration: 33 * time.Second, Active: 21 * time.Second, DiffPath: "old.patch", CostEstimateUSD: 0.25,
+	})
+
+	var pipe, terminal strings.Builder
+	require.NoError(t, printReplay(ctx, a.store, baseline, &pipe))
+	require.NoError(t, printReplay(ctx, a.store, baseline, &visibleWriter{w: &terminal}))
+
+	for _, out := range []string{pipe.String(), terminal.String()} {
+		assert.Contains(t, out, "legacy.patch")
+		assert.Contains(t, out, "19")
+		assert.NotContains(t, out, "19 (")
+		assert.NotContains(t, out, "0/0")
+		assert.NotContains(t, out, "0s")
+	}
+
+	assert.Contains(t, terminal.String(), "image:legacy")
+	pipe.Reset()
+	terminal.Reset()
+
+	r := save("candidate", store.ReplayItem{
+		Harness: engine.HarnessCodex, Versions: []string{"4.5.6"}, Image: "image:b", Mode: "subscription",
+		Model: "work-b", ReviewModel: "review-b", StrongModel: "strong-b", Effort: "low",
+		Switches: map[string]bool{"publish": false, "verify_fix": false},
+		Verify:   engine.ResultFailed, Stop: engine.StopVerifyFailed, Turns: 5, Tokens: 345,
+		Duration: 13 * time.Second, Active: 11 * time.Second,
+	})
+
+	require.NoError(t, printReplay(ctx, a.store, r, &pipe))
+	require.NoError(t, printReplay(ctx, a.store, r, &visibleWriter{w: &terminal}))
+
+	for _, out := range []string{pipe.String(), terminal.String()} {
+		for _, value := range []string{
+			engine.ResultPassed, engine.ResultFailed, engine.StopVerifyFailed, engine.ReviewReviewed, "3/1",
+			"7 (claude-code)", "5 (codex)", "987", "345", "33s", "21s", "13s", "11s", "old.patch",
+		} {
+			assert.Contains(t, out, value)
+		}
+
+		assert.NotContains(t, out, "account-canary")
+		assert.Contains(t, out, "$0.2500")
+		assert.NotContains(t, out, "$0.0000")
+	}
+
+	for _, value := range []string{
+		"baseline", "candidate", "1.2.3", "4.5.6", "image:a", "image:b", "work-a", "review-a", "strong-a", "high",
+		"work-b", "review-b", "strong-b", "low", "subscription", "verify_fix", "publish",
+	} {
+		assert.Contains(t, terminal.String(), value)
+	}
+}
+
+func TestReplayFindingsRequireAVerdict(t *testing.T) {
+	item := &store.ReplayItem{Harness: engine.HarnessCodex}
+	for _, verdict := range []string{engine.ReviewFailed, engine.OutcomeUsageLimit, engine.OutcomeRestricted} {
+		item.Review = verdict
+		assert.NotContains(t, cells(item), "0/0")
+	}
+
+	item.Findings, item.OpenFindings = 2, 1
+	assert.Contains(t, cells(item), "2/1")
+	item.Review, item.Findings, item.OpenFindings = engine.ReviewReviewed, 0, 0
+	assert.Contains(t, cells(item), "0/0")
 }
 
 func TestReplayTableDistinguishesUnknownCostsInBothColumns(t *testing.T) {

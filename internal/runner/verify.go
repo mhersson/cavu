@@ -15,9 +15,15 @@ var restoreFrozen = proc.SandboxOnly(gitFunc + `set -eu
 [ -d .git/objects ] && [ ! -L .git ] || exit 1
 head=$(g rev-parse --verify HEAD)
 [ "$head" = "$1" ] || exit 1
-meta=$(mktemp -d /run/cavu/verify.XXXXXXXX)
+meta=$(mktemp -d /tmp/cavu-verify.XXXXXXXX)
+trap 'rm -rf -- "$meta"' EXIT
 g init -q --bare --template= "$meta"
-export GIT_DIR="$meta" GIT_WORK_TREE=/workspace GIT_OBJECT_DIRECTORY=/workspace/.git/objects
+export GIT_DIR="$meta" GIT_WORK_TREE=/workspace
+# Recompute object IDs in a separate store. Only the frozen snapshot needs
+# to be readable, regardless of the size or condition of older history.
+src() { GIT_OBJECT_DIRECTORY=/workspace/.git/objects g "$@"; }
+src rev-list --objects --no-object-names --no-walk "$1" > "$meta/snapshot"
+src pack-objects --stdout --window=0 --compression=1 < "$meta/snapshot" | g index-pack --stdin
 g read-tree "$1"
 g checkout-index --force --all
 g clean -fdq -e .git/

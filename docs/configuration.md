@@ -49,7 +49,9 @@ cavu codex status --models
 cavu settings set harness codex model_work MODEL
 ```
 
-Use `cavu codex logout` to disconnect. To switch back to a configured Claude endpoint, use `cavu settings set harness claude-code model_work MODEL`. Include `endpoint_mode` if you have never selected a Claude mode. Switching defaults leaves [existing runs](tasks.md) on their original harness, account and models.
+For a first task, choose a test project and turn off publication with `cavu project set PROJECT --switch publish=off`. Run a small task and inspect the verification, [exported diff](tasks.md) and usage before turning publication on. The switch applies to the whole project.
+
+To return new tasks to a configured Claude endpoint, use `cavu settings set harness claude-code model_work MODEL`. Include `endpoint_mode` if you have never selected a Claude mode. This keeps your current database. Switching defaults leaves [existing runs](tasks.md) on their original harness, account and models. Finish or cancel active Codex work before disconnecting with `cavu codex logout`. A cancelled task that is eligible for restoration can start again as a fresh draft.
 
 Keep the sign-in address private. Open it in a browser on the CAVU machine within five minutes and approve plan use. Signing in without granting plan use leaves the connection disabled. The browser can close once it returns to CAVU. Check the command output for the result.
 
@@ -126,16 +128,22 @@ Packages a setup command installs with `pip` are shared by the project's tasks a
 
 ## Replaying tasks
 
-A replay re-runs tasks that have already run, under a configuration you name, and shows each beside the same task in the previous replay. Mark the tasks to replay (each needs a base commit, which a run gives it; a task of a [batch](batches.md) is not marked, since it runs from its batch's commits), then replay them:
+A replay runs the marked tasks one at a time as private copies. CAVU exports each change for inspection and never publishes a replay. Mark a task after a run has given it a base commit. Batch members depend on their batch's earlier commits and cannot be marked. CAVU skips removed projects. Use `cavu task mark ID --unmark` to remove a mark.
 
-```
+For example, with Claude Code as the default and ChatGPT connected, set `CODEX_MODEL` to a model available to your account and run these commands in order. Each replay makes real model requests.
+
+```sh
 cavu task mark ID
-cavu replay --name baseline
-cavu replay --name no-continuations --no-continuations
+cavu replay --name claude-baseline
+cavu replay --name codex-candidate --harness codex --model "$CODEX_MODEL"
 ```
 
-A replay selects its own harness and models without changing the instance defaults. Use `--harness codex` or `--harness claude-code` to choose explicitly. Codex requires a connection and the checked image. Changing the harness requires `--model ID` in the same command. CAVU rejects an unavailable harness before creating replay tasks.
+Use `--harness claude-code` or `--harness codex` to select a harness for the comparison. Changing harness requires `--model ID`. Review and late fixes then inherit that model and the new work effort, which defaults to the agent's choice. Codex requires a ChatGPT connection and this build's checked image. A replay from Codex back to Claude Code needs a saved Claude mode and a matching credential. Only Claude Code can use `--image TAG` to compare an unchecked sandbox image. The installation defaults stay unchanged.
 
-`--model ID`, `--effort LEVEL`, `--no-continuations`, `--no-verify-fix`, `--no-readiness`, `--no-review` and `--web-tools` (which turns `web_tools` on, whatever the project says) change the configuration, and `--image TAG` replays on another sandbox image, for another Claude Code version; that image is not checked. Each row has the verify result, the questions the agent asked, turns, tokens, cost estimate and duration, and the path of the diff. The previous values appear alongside when both replays used the same title, body, base commit and images. Editing a restored reference task starts a new comparison baseline for that assignment. `cavu task mark ID --unmark` clears a mark. A marked task of a removed project is not replayed.
+The other overrides are `--model ID`, `--effort LEVEL`, `--no-continuations`, `--no-verify-fix`, `--no-readiness`, `--no-review` and `--web-tools`. Each replay keeps the same harness, account reference, models and efforts for all tasks. CAVU takes the project switches for all copies when it gathers the marked tasks. Task limits and credentials remain live. A different ChatGPT account cannot take over a saved replay.
 
-A replayed task starts as a new task does, so its project needs a passed baseline or a waived verify, and the replay says why such a task waits when it does. When its readiness turn asks questions and suggests an answer to each, the replay answers with those and goes on. An interrupted replay cancels the task it was running and is never compared with; the next replay ends what an earlier one left unfinished. Run one replay at a time: a replay started while another runs cancels that one's unfinished shadows.
+In a terminal CAVU shows the two outcomes for each task side by side. Each has its own setup and diff path. The setup records the harness, mode, reported agent versions, image, model and effort per role, and switches. Redirecting the output gives a table with one row per source task. Measurements unavailable for older replays stay blank.
+
+Compare each task with its entry in the previous completed replay. Check the verification result, questions, review findings, stop reason, active time and tokens, then read both diffs. Compare turns only within a harness. Claude Code reports its own turns and Codex counts admitted model requests. CAVU shows the previous values only for the same title, body, base commit and images. Editing an assignment starts a new comparison for that task.
+
+The project needs a passed baseline or a verification waiver. If the readiness turn asks questions and suggests an answer to each, the replay uses those answers and continues. An interruption cancels the active copy and excludes that replay from future comparisons. Run one replay at a time. Starting another cancels unfinished copies from the previous replay.

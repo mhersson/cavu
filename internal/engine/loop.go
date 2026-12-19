@@ -717,6 +717,10 @@ func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	claim := []draft{{PrepareStarted, actorEngine, PrepareStartedPayload{Why: a.Why}}}
 	if a.NewRun {
 		start := RunStartedPayload{Selection: v.Selection, Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests, Start: o.cfg.Repo.Start}
+		if v.Task.ReplayID != 0 {
+			start.Image = o.cfg.Image
+		}
+
 		// Redaction also masks map keys. Never let a masked choice turn a new
 		// session into a legacy run or change the model used on its next action.
 		raw, err := p.encode(start)

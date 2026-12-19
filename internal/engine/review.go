@@ -47,12 +47,9 @@ func (f *Facts) reviewEnded(p ReviewEndedPayload) {
 
 	switch p.Outcome {
 	case ReviewReviewed:
-		open, minor := bySeverity(p.Findings)
+		open, minor := p.NewFindings()
 		if p.Scoped {
 			open = append(unaddressed(r.Open, p.Addressed), open...)
-		} else if !p.Asked.Pass && len(open) == 0 {
-			// A failed first verdict always starts the fix loop with something to fix.
-			open = []Finding{{Severity: SeverityImportant, What: p.Asked.Reason}}
 		}
 
 		r.Head, r.FixRan, r.Failed, r.Open, r.Minor = p.Head, false, "", open, append(r.Minor, minor...)
@@ -64,14 +61,20 @@ func (f *Facts) reviewEnded(p ReviewEndedPayload) {
 	}
 }
 
-// bySeverity splits findings into those that start fix rounds and the minor ones.
-func bySeverity(findings []Finding) (open, minor []Finding) {
-	for _, x := range findings {
+// NewFindings splits a verdict's new findings into those that start fix
+// rounds and the minor ones. Replays count the same findings as the loop.
+func (p ReviewEndedPayload) NewFindings() (open, minor []Finding) {
+	for _, x := range p.Findings {
 		if x.Severity == SeverityMinor {
 			minor = append(minor, x)
 		} else {
 			open = append(open, x)
 		}
+	}
+
+	// A failed first verdict always starts the fix loop with something to fix.
+	if !p.Scoped && !p.Asked.Pass && len(open) == 0 {
+		open = []Finding{{Severity: SeverityImportant, What: p.Asked.Reason}}
 	}
 
 	return open, minor

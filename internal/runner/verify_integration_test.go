@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,59 @@ func TestVerificationProcessCannotReachNextGrant(t *testing.T) {
 	work, err = r.Work(t.Context(), c, startWork, noProgress)
 	require.NoError(t, err)
 	require.Equal(t, engine.OutcomeDone, work.Outcome, work.Detail)
+}
+
+func TestVerifyRejectsCorruptFrozenObjects(t *testing.T) {
+	r, c, _ := fixtureRun(t, map[string]string{"notes.txt": "original\n"})
+	c.Verify.Waived = true
+	prepared, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, prepared.FailedStep, prepared.Output)
+	c.Repo.BaseCommit, c.Ecosystems = prepared.BaseCommit, prepared.Ecosystems
+	c.Verify.Commit, c.Verify.Waived, c.WithoutModel = prepared.BaseCommit, false, true
+	c.Verify.Command, c.Verify.Timeout = "touch /home/agent/verified", time.Minute
+
+	// A loose object can shadow a packed one under the name recorded by the commit.
+	const corrupt = `path=$(git rev-parse HEAD:notes.txt | sed 's#^..#&/#')
+ other=$(echo changed | git hash-object -w --stdin | sed 's#^..#&/#')
+ mkdir -p ".git/objects/$(dirname "$path")"
+ cp -f ".git/objects/$other" ".git/objects/$path"
+ test "$(git show HEAD:notes.txt)" = changed`
+	require.Zero(t, runIn(t, r.state(c.RunID), "sh", "-ec", corrupt).ExitCode)
+	_, err = r.Verify(t.Context(), c)
+	require.Error(t, err)
+	require.Zero(t, runIn(t, r.state(c.RunID), "test", "!", "-e", "/home/agent/verified").ExitCode)
+}
+
+func TestVerifyIgnoresOldHistory(t *testing.T) {
+	r, c, _ := fixtureRun(t, map[string]string{"dir/notes.txt": "original\n"})
+	c.Verify.Waived = true
+	prepared, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, prepared.FailedStep, prepared.Output)
+	c.Repo.BaseCommit, c.Ecosystems = prepared.BaseCommit, prepared.Ecosystems
+	c.Verify.Waived, c.WithoutModel = false, true
+	c.Verify.Command, c.Verify.Timeout = "grep -Fxq original dir/notes.txt", time.Minute
+
+	// The old commit lacks a space before the author's email. Its child and
+	// the files to verify are intact.
+	const history = `tree=$(git rev-parse HEAD^{tree})
+bad=$(printf 'tree %s\nparent %s\nauthor A<a@b> 1700000000 +0000\ncommitter A <a@b> 1700000000 +0000\n\nlegacy\n' "$tree" "$(git rev-parse HEAD)" | git hash-object --literally -t commit -w --stdin)
+tip=$(git -c user.name=A -c user.email=a@b commit-tree "$tree" -p "$bad" -m current)
+git update-ref HEAD "$tip"
+if git fsck --no-reflogs --no-dangling "$tip" >/dev/null 2>&1; then exit 1; fi
+unused=$(echo unrelated | git hash-object -w --stdin | sed 's#^..#&/#')
+chmod u+w ".git/objects/$unused"
+: > ".git/objects/$unused"
+echo dirty >dir/notes.txt
+echo "$tip"`
+
+	out := runIn(t, r.state(c.RunID), "sh", "-ec", history)
+	require.Zero(t, out.ExitCode, out.Output)
+	c.Verify.Commit = strings.TrimSpace(out.Output)
+	res, err := r.Verify(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, engine.ResultPassed, res.Result, res.Output)
 }
 
 func TestVerifyChecksFrozenHeadAfterRestart(t *testing.T) {

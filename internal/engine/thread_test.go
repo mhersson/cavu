@@ -338,6 +338,8 @@ func TestThreadReplayIsolated(t *testing.T) {
 	require.Equal(t, engine.StatusInReview, status)
 
 	replay := h.lastCall("work")
+	require.Empty(t, payloadOf[engine.RunStartedPayload](t, h.recordedOf(original.task, engine.RunStarted)[0]).Image)
+	require.Equal(t, h.loop.Image, payloadOf[engine.RunStartedPayload](t, h.recordedOf(replay.task, engine.RunStarted)[0]).Image)
 	require.Equal(t, "replay-model", replay.cfg.Claim.Model)
 	require.NotEqual(t, original.work.SessionID, replay.work.SessionID)
 	require.NotEqual(t, original.cfg.MessageID, replay.cfg.MessageID)

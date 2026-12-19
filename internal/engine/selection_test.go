@@ -387,3 +387,74 @@ func TestInvalidSelectionCannotInheritClaudePausesOrCosts(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaySelectionStaysWithTheAccountAndRoles(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+	h.set("model_review", "review-b")
+	h.set("effort_work", "high")
+	h.set("effort_strong", "low")
+
+	selection, err := h.loop.ReplaySelection(ctx, nil)
+	require.NoError(t, err)
+
+	overrides := selection.ReplayOverrides(h.project(), map[string]string{"web_tools": "true", "publish": "true"})
+	assert.Equal(t, "false", overrides["publish"])
+
+	require.NoError(t, h.loop.ChangeSettings(ctx, map[string]string{"harness": engine.HarnessClaudeCode, "model_work": "other", "endpoint_mode": "subscription"}, nil, nil))
+	cfg, err := h.loop.BuildRunConfig(ctx, h.task, store.Run{}, overrides)
+	require.NoError(t, err)
+	assert.Equal(t, engine.HarnessCodex, cfg.Harness)
+	assert.Equal(t, "conn-a", cfg.Connection)
+	assert.Equal(t, "beta", cfg.Agent.Model)
+	assert.Equal(t, "review-b", cfg.Agent.Review.Model)
+	assert.Equal(t, "high", cfg.Agent.Review.Effort)
+	assert.Equal(t, "low", cfg.Agent.Strong.Effort)
+	assert.True(t, cfg.Agent.WebTools)
+	assert.Empty(t, cfg.Endpoint.Credential)
+
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "different", nil }
+	_, err = h.loop.BuildRunConfig(ctx, h.task, store.Run{}, overrides)
+	require.Error(t, err)
+
+	overrides["replay_connection"] = ""
+	_, err = h.loop.BuildRunConfig(ctx, h.task, store.Run{}, overrides)
+	require.Error(t, err)
+}
+
+func TestReplaySelectionRetainsClaudeMode(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+
+	h.keyMode()
+	require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "key-test-credential"))
+	picked, err := h.loop.ReplaySelection(ctx, map[string]string{"model_work": "reviewed"})
+	require.NoError(t, err)
+	h.selectCodex()
+	cfg, err := h.loop.BuildRunConfig(ctx, h.task, store.Run{}, picked.ReplayOverrides(h.project(), nil))
+	require.NoError(t, err)
+	assert.Equal(t, engine.HarnessClaudeCode, cfg.Harness)
+	assert.Equal(t, "reviewed", cfg.Agent.Model)
+	assert.Equal(t, "key", cfg.Endpoint.Mode)
+	assert.Equal(t, "key-test-credential", cfg.Endpoint.Credential)
+	assert.Empty(t, cfg.Connection)
+}
+
+func TestReplayBackToClaudeChecksItsCredential(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.keyMode()
+	h.selectCodex()
+
+	change := map[string]string{"harness": engine.HarnessClaudeCode, "model_work": "model-b"}
+	_, err := h.loop.ReplaySelection(ctx, change)
+	require.Error(t, err)
+	require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "key-example"))
+	_, err = h.loop.ReplaySelection(ctx, change)
+	require.NoError(t, err)
+	require.NoError(t, h.loop.ChangeSettings(ctx, map[string]string{"harness": engine.HarnessClaudeCode, "model_work": "model-a", "endpoint_mode": "subscription"}, nil, nil))
+	h.selectCodex()
+	_, err = h.loop.ReplaySelection(ctx, change)
+	require.Error(t, err)
+}

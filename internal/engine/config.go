@@ -35,8 +35,7 @@ const (
 
 // BuildRunConfig reads the project, settings and secrets and the instance's
 // files for every action of a run, but not the task's images, which only a
-// work or review action reads. overrides (may be nil) replace harness, model_work,
-// effort_work and switches for a replay.
+// work or review action reads. A replay can override the selection and switches.
 func (l *Loop) BuildRunConfig(ctx context.Context, t store.Task, r store.Run, overrides map[string]string) (RunConfig, error) {
 	return l.buildRunConfig(ctx, t, r, overrides, nil, KindWork)
 }
@@ -525,9 +524,17 @@ func resolveSwitches(p store.Project, overrides map[string]string) (Switches, er
 		}
 	}
 
+	_, frozen := overrides[replayConnection]
 	for k, v := range overrides {
 		if k == "harness" || k == keyModelWork || k == keyEffortWork {
 			continue
+		}
+
+		if frozen {
+			switch k {
+			case replayConnection, "endpoint_mode", "model_review", "effort_review", "model_strong", "effort_strong":
+				continue
+			}
 		}
 
 		f, ok := fields[k]

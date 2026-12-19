@@ -165,6 +165,17 @@ func runCodexTask(t *testing.T, loop *engine.Loop, projectID int64, title string
 func codexPipeline(t *testing.T, px *publishFixture) *engine.Loop {
 	t.Helper()
 
+	loop, _ := pipelineLoop(t, px, "dummy")
+	require.NoError(t, loop.ChangeSettings(t.Context(), map[string]string{
+		"harness": engine.HarnessCodex, "endpoint_mode": "subscription", "model_work": "gpt-6.2-sol",
+	}, nil, nil))
+
+	return loop
+}
+
+func pipelineLoop(t *testing.T, px *publishFixture, codexCredential string) (*engine.Loop, *store.Store) {
+	t.Helper()
+
 	ctx := t.Context()
 	dir := t.TempDir()
 	s, err := store.Open(ctx, filepath.Join(dir, "cavu.db"))
@@ -176,8 +187,7 @@ func codexPipeline(t *testing.T, px *publishFixture) *engine.Loop {
 	require.NoError(t, vault.Set(ctx, engine.SecretForgeToken, px.c.Repo.Access.Token))
 
 	for k, v := range map[string]string{
-		"instance_id": px.c.InstanceID, "harness": engine.HarnessCodex, "endpoint_mode": "subscription",
-		"model_work": "gpt-6.2-sol", "commit_name": px.c.Identity.Name, "commit_email": px.c.Identity.Email,
+		"instance_id": px.c.InstanceID, "commit_name": px.c.Identity.Name, "commit_email": px.c.Identity.Email,
 	} {
 		require.NoError(t, s.SetSetting(ctx, k, v))
 	}
@@ -194,11 +204,11 @@ func codexPipeline(t *testing.T, px *publishFixture) *engine.Loop {
 				return proxy.Authorization{Failure: proxy.Revoked}
 			}
 
-			return proxy.Authorization{Token: "dummy"}
+			return proxy.Authorization{Token: codexCredential}
 		}, nil
 	}
 
-	return loop
+	return loop, s
 }
 
 func pipelineEvents[T any](t *testing.T, events []store.Event, typ string) []T {

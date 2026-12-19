@@ -9,10 +9,7 @@ import (
 	"time"
 )
 
-// Replay is one run of the reference set under a named configuration. Config
-// holds the task overrides every shadow task of the replay carries. EndedAt is
-// nil until the replay has recorded every item. Image is the sandbox image the
-// replay ran under.
+// Replay holds the requested overrides and image. Each item records what ran.
 type Replay struct {
 	ID        int64
 	Name      string
@@ -24,6 +21,7 @@ type Replay struct {
 
 // ReplayItem is the outcome of one source task's shadow task within a replay.
 type ReplayItem struct {
+	ReplayDetails
 	ReplayID, SourceTaskID, TaskID int64
 	Verify                         string // passed, failed, timeout, waived, or "" when the run did not reach verify
 	Stop                           string // stop reason, "" if none
@@ -35,6 +33,27 @@ type ReplayItem struct {
 	Duration                       time.Duration
 	DiffPath                       string
 	Inputs                         ReplayInputs // read from the shadow task
+}
+
+// ReplayDetails holds the effective choices and observations for a shadow.
+// A missing harness means the replay predates these measurements.
+type ReplayDetails struct {
+	Harness      string          `json:"harness"`
+	Mode         string          `json:"mode"`
+	Image        string          `json:"image"`
+	Versions     []string        `json:"versions"`
+	Model        string          `json:"model_work"`
+	Effort       string          `json:"effort_work"`
+	ReviewModel  string          `json:"model_review"`
+	ReviewEffort string          `json:"effort_review"`
+	StrongModel  string          `json:"model_strong"`
+	StrongEffort string          `json:"effort_strong"`
+	Switches     map[string]bool `json:"switches"`
+	Active       time.Duration   `json:"active_ns"` // sessions and reviews, including those before an answer
+	Unanswered   int             `json:"unanswered"`
+	Review       string          `json:"review"` // latest review outcome
+	Findings     int             `json:"findings"`
+	OpenFindings int             `json:"open_findings"`
 }
 
 // ReplayInputs are the parts of the assignment copied to a shadow that affect its run.
@@ -80,11 +99,16 @@ func (s *Store) EndReplay(ctx context.Context, id int64, at time.Time) error {
 
 // PutReplayItem inserts i, replacing the row for the same replay and source task.
 func (s *Store) PutReplayItem(ctx context.Context, i ReplayItem) error {
+	details, err := json.Marshal(i.ReplayDetails)
+	if err != nil {
+		return fmt.Errorf("encode replay item: %w", err)
+	}
+
 	if _, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO replay_items (replay_id, source_task_id,
-		task_id, verify, stop, asked, turns, tokens, cost_estimate_usd, duration_ms, diff_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task_id, verify, stop, asked, turns, tokens, cost_estimate_usd, duration_ms, diff_path, details)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		i.ReplayID, i.SourceTaskID, i.TaskID, i.Verify, i.Stop, i.Asked, i.Turns, i.Tokens,
-		i.CostEstimateUSD, i.Duration.Milliseconds(), i.DiffPath); err != nil {
+		i.CostEstimateUSD, i.Duration.Milliseconds(), i.DiffPath, string(details)); err != nil {
 		return fmt.Errorf("put replay item: %w", err)
 	}
 
@@ -98,9 +122,10 @@ func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, 
 		(SELECT COUNT(*) FROM events e WHERE e.task_id = i.task_id AND
 			(json_extract(e.payload, '$.cost_missing') = 1 OR
 			 EXISTS (SELECT 1 FROM usage WHERE event_id = e.id AND source = 'subscription'))),
-		i.duration_ms, i.diff_path, t.title, t.body, t.base_commit,
+		i.duration_ms, i.diff_path, i.details, r.image, t.title, t.body, t.base_commit,
 		(SELECT json_group_array(json_array(name, type, sha256) ORDER BY id) FROM task_images WHERE task_id = t.id)
-		FROM replay_items i JOIN tasks t ON t.id = i.task_id WHERE i.replay_id = ? ORDER BY i.source_task_id`, replayID)
+		FROM replay_items i JOIN tasks t ON t.id = i.task_id JOIN replays r ON r.id = i.replay_id
+		WHERE i.replay_id = ? ORDER BY i.source_task_id`, replayID)
 	if err != nil {
 		return nil, fmt.Errorf("list replay items: %w", err)
 	}
@@ -110,14 +135,24 @@ func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, 
 
 	for rows.Next() {
 		var (
-			i  ReplayItem
-			ms int64
+			i       ReplayItem
+			ms      int64
+			details string
+			image   string
 		)
 
 		if err := rows.Scan(&i.ReplayID, &i.SourceTaskID, &i.TaskID, &i.Verify, &i.Stop, &i.Asked,
-			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &i.CostMissingSessions, &ms, &i.DiffPath,
+			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &i.CostMissingSessions, &ms, &i.DiffPath, &details, &image,
 			&i.Inputs.Title, &i.Inputs.Body, &i.Inputs.BaseCommit, &i.Inputs.Images); err != nil {
 			return nil, fmt.Errorf("list replay items: %w", err)
+		}
+
+		if err := json.Unmarshal([]byte(details), &i.ReplayDetails); err != nil {
+			return nil, fmt.Errorf("decode replay item %d: %w", i.TaskID, err)
+		}
+
+		if i.Image == "" {
+			i.Image = image
 		}
 
 		i.Duration = time.Duration(ms) * time.Millisecond

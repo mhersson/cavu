@@ -297,4 +297,7 @@ SELECT key, value FROM settings
 WHERE key IN ('endpoint_mode', 'model_work', 'effort_work', 'model_review', 'effort_review', 'model_strong', 'effort_strong')
 UNION ALL SELECT 'harness', 'claude-code' WHERE EXISTS (SELECT 1 FROM runs);
 `},
+	{Version: 18, SQL: `
+ALTER TABLE replay_items ADD COLUMN details TEXT NOT NULL DEFAULT '{}';
+`},
 }

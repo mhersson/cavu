@@ -34,6 +34,10 @@ func TestReplayRoundTrip(t *testing.T) {
 	require.Nil(t, r.EndedAt)
 
 	item := ReplayItem{
+		Harness: "agent", Mode: "key", Versions: []string{"1.2.3"}, Image: "image:a", Model: "b", Effort: "low",
+		ReviewModel: "c", ReviewEffort: "high", StrongModel: "d", StrongEffort: "medium",
+		Switches: map[string]bool{"publish": false}, Active: 20 * time.Second, Unanswered: 2,
+		Review: "reviewed", Findings: 3, OpenFindings: 1,
 		ReplayID: r.ID, SourceTaskID: src.ID, TaskID: shadow.ID, Verify: "passed", Stop: "question",
 		Asked: 3, Turns: 7, Tokens: 1234, CostEstimateUSD: 0.42, Duration: 90 * time.Second, DiffPath: "diff.patch",
 	}
@@ -50,6 +54,38 @@ func TestReplayRoundTrip(t *testing.T) {
 	got, err = s.ReplayItems(ctx, r.ID)
 	require.NoError(t, err)
 	require.Equal(t, []ReplayItem{item}, got)
+}
+
+func TestExistingReplayKeepsItsImageAndOutcomes(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "cavu.db")
+	ctx := t.Context()
+	old, err := open(ctx, path, migrations[:17])
+	require.NoError(t, err)
+
+	src := seedTask(t, old)
+	shadow := moreTask(t, old, src)
+	r, err := old.CreateReplay(ctx, Replay{Name: "old", Image: "original", Config: map[string]string{"model_work": "old-model"}})
+	require.NoError(t, err)
+	_, err = old.db.Exec(`INSERT INTO replay_items (replay_id, source_task_id, task_id, verify, stop, asked,
+		turns, tokens, cost_estimate_usd, duration_ms, diff_path) VALUES (?, ?, ?, 'passed', '', 1, 2, 100, 0.42, 1200, 'old.diff')`,
+		r.ID, src.ID, shadow.ID)
+	require.NoError(t, err)
+	require.NoError(t, old.EndReplay(ctx, r.ID, time.Now()))
+	require.NoError(t, old.Close())
+
+	s, err := Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	items, err := s.ReplayItems(ctx, r.ID)
+	require.NoError(t, err)
+	require.Equal(t, []ReplayItem{{
+		Image: "original", ReplayID: r.ID, SourceTaskID: src.ID, TaskID: shadow.ID,
+		Inputs: ReplayInputs{Title: shadow.Title, Images: "[]"}, Verify: "passed", Asked: 1, Turns: 2,
+		Tokens: 100, CostEstimateUSD: 0.42, Duration: 1200 * time.Millisecond, DiffPath: "old.diff",
+	}}, items)
 }
 
 func TestEndReplay(t *testing.T) {
