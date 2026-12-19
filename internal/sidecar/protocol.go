@@ -37,11 +37,12 @@ type PushRequest struct {
 
 // Line is one JSON line on standard output.
 type Line struct {
-	Type      string
-	Admission *Admission   `json:",omitempty"`
-	Host      string       `json:",omitempty"`
-	Usage     *proxy.Usage `json:",omitempty"`
-	Commit    string       `json:",omitempty"` // cloned: the base commit
-	Branch    string       `json:",omitempty"` // pushed, rejected: the branch the push was for
-	Error     string       `json:",omitempty"` // budget: why the spend cannot be counted, "" when the cap is spent; rejected: why the forge refused
+	Type       string
+	Admission  *Admission        `json:",omitempty"`
+	Host       string            `json:",omitempty"`
+	Usage      *proxy.Usage      `json:",omitempty"`
+	Diagnostic *proxy.Diagnostic `json:",omitempty"`
+	Commit     string            `json:",omitempty"` // cloned: the base commit
+	Branch     string            `json:",omitempty"` // pushed, rejected: the branch the push was for
+	Error      string            `json:",omitempty"` // budget: why the spend cannot be counted, "" when the cap is spent; rejected: why the forge refused
 }

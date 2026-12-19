@@ -162,14 +162,14 @@ func oauthRequest(ctx context.Context, client *http.Client, endpoint string, for
 
 // A failed transport or an unrecognized response does not establish whether
 // a rotating refresh token was consumed.
-func rejectedGrant(data []byte) bool {
+func grantFailure(data []byte) error {
 	var reply struct {
 		Error  json.RawMessage
 		Reason string `json:"error_reason"`
 	}
 
 	if json.Unmarshal(data, &reply) != nil {
-		return false
+		return ErrUnavailable
 	}
 
 	var code string
@@ -183,20 +183,22 @@ func rejectedGrant(data []byte) bool {
 
 	for _, value := range []string{code, reply.Reason} {
 		switch value {
-		case "invalid_client", "invalid_grant", "invalid_refresh_token", "token_expired",
+		case "invalid_client":
+			return ErrInvalidClient
+		case "invalid_grant", "invalid_refresh_token", "token_expired",
 			"refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused":
-			return true
+			return ErrReconnect
 		}
 	}
 
-	return false
+	return ErrUnavailable
 }
 
 func exchangeTokens(ctx context.Context, client *http.Client, req AccountRequest, form url.Values) (AccountReply, error) {
 	status, data := oauthRequest(ctx, client, oauthToken, form, "")
 	if status != http.StatusOK {
-		if (status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden) && rejectedGrant(data) {
-			return AccountReply{}, ErrReconnect
+		if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return AccountReply{}, grantFailure(data)
 		}
 
 		return AccountReply{}, ErrUnavailable

@@ -70,6 +70,7 @@ func TestViewWaitsOutAUsageLimit(t *testing.T) {
 	assert.False(t, v.NeedsYou, "the limit resets by itself")
 	require.NotNil(t, v.Stop)
 	assert.Equal(t, new(resets.UTC()), v.Stop.ResetsAt)
+	assert.Nil(t, v.Stop.NextCheck)
 	assert.NotEmpty(t, v.Waiting)
 	assert.Equal(t, new(resets.UTC()), v.WaitingUntil)
 
@@ -93,6 +94,18 @@ func TestViewWaitsOutAUsageLimit(t *testing.T) {
 	assert.Equal(t, new(resets.UTC()), v.WaitingUntil, "the scheduler tells Decide's own wait, whose end is known")
 }
 
+func TestViewShowsANextCheckWithoutAReset(t *testing.T) {
+	h := newHarness(t)
+	check := now.Add(30 * time.Minute).In(time.FixedZone("CET", 3600))
+	h.addTo(h.task.ID, now, engine.Stopped, engine.StoppedPayload{Reason: engine.StopUsageLimit, Action: engine.ClearNone, NextCheck: check})
+
+	v := h.viewOf(h.task.ID, nil)
+	require.NotNil(t, v.Stop)
+	assert.Nil(t, v.Stop.ResetsAt)
+	assert.Equal(t, new(check.UTC()), v.Stop.NextCheck)
+	assert.Contains(t, keys(t, v.Stop), "next_check")
+}
+
 func TestViewGivesEachDependencyWithItsStatus(t *testing.T) {
 	h := newHarness(t)
 	done, draft := h.draft(), h.draft()
@@ -114,6 +127,7 @@ func TestViewShowsMoneyUnderACapInForce(t *testing.T) {
 	h.keyMode()
 
 	h.spend(h.task.ID, "proxy", "model-a", 2_000_000, now)
+	h.spend(h.task.ID, "subscription", "model-a", 4_000_000, now)
 	h.spend(h.draft().ID, "proxy", "model-a", 1_000_000, now)
 
 	b := h.viewOf(h.task.ID, nil).Budget
@@ -156,6 +170,54 @@ func TestViewSumsUsageTurnsAndDuration(t *testing.T) {
 	assert.InDelta(t, 1.0, v.CostEstimateUSD, 1e-9)
 	assert.Equal(t, 9, v.Turns)
 	assert.EqualValues(t, 90_000, v.DurationMS)
+}
+
+func TestViewDistinguishesMissingCostsFromZeroAndMixedTotals(t *testing.T) {
+	h := newHarness(t)
+	a, b := h.draft(), h.draft()
+	batch := h.batch(a.ID, b.ID)
+	assert.False(t, h.batchView(batch.ID, nil).CostUnavailable)
+
+	h.addTo(a.ID, now, engine.SessionCut, engine.SessionCutPayload{CostMissing: true},
+		store.Usage{Source: "subscription", Model: "model-a", Input: 5, CacheRead: 3})
+	h.addTo(a.ID, now, engine.ReviewEnded, engine.ReviewEndedPayload{CostMissing: true})
+	v := h.viewOf(a.ID, nil)
+	require.Len(t, v.Usage, 1)
+	assert.Equal(t, int64(5), v.Usage[0].Input)
+	assert.Equal(t, int64(3), v.Usage[0].CacheRead)
+	assert.True(t, v.CostUnavailable)
+	assert.Equal(t, 2, v.CostMissingSessions)
+	assert.Contains(t, keys(t, v), "cost_unavailable")
+	assert.Equal(t, v.Estimate, h.batchView(batch.ID, nil).Estimate)
+
+	h.addTo(b.ID, now, engine.SessionEnded, engine.SessionEndedPayload{Outcome: engine.OutcomeDone},
+		store.Usage{Source: "proxy", Model: "model-b", CostEstimateUSD: 0.5})
+	mixed := h.batchView(batch.ID, nil)
+	assert.False(t, mixed.CostUnavailable)
+	assert.NotContains(t, keys(t, mixed), "cost_unavailable")
+	assert.Equal(t, 2, mixed.CostMissingSessions)
+	assert.InDelta(t, 0.5, mixed.CostEstimateUSD, 1e-9)
+}
+
+func TestViewCountsSubscriptionUsageOnAScreen(t *testing.T) {
+	h := newHarness(t)
+	id := h.draft().ID
+	h.addTo(id, now, engine.IssueImported, engine.IssueImportedPayload{Number: 2})
+	h.addTo(id, now, engine.ScreenEnded, engine.ScreenEndedPayload{Outcome: engine.ScreenPass},
+		store.Usage{Source: "subscription", Model: "model-a", Input: 8},
+		store.Usage{Source: "subscription", Model: "model-b", Input: 4})
+
+	v := h.viewOf(id, nil)
+	assert.True(t, v.CostUnavailable)
+	assert.Equal(t, 1, v.CostMissingSessions)
+	require.Len(t, v.Usage, 2)
+
+	h.addTo(id, now, engine.SessionEnded, engine.SessionEndedPayload{Outcome: engine.OutcomeDone},
+		store.Usage{Source: "agent", Model: "model-b", CostEstimateUSD: 0.125})
+	v = h.viewOf(id, nil)
+	assert.False(t, v.CostUnavailable)
+	assert.Equal(t, 1, v.CostMissingSessions)
+	assert.InDelta(t, 0.125, v.CostEstimateUSD, 1e-9)
 }
 
 func TestViewJSONHoldsNoHostPath(t *testing.T) {

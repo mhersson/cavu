@@ -115,6 +115,38 @@ func TestControllerPrivateReplies(t *testing.T) {
 	require.Equal(t, []sidecar.Line{{Type: "usage", Usage: &proxy.Usage{Input: 3}}, {Type: "inference", Error: proxy.Unavailable}}, p.lines.all())
 }
 
+func TestControllerChecksInferenceDiagnostics(t *testing.T) {
+	p, _ := startController(t.Context(), t, nil)
+	reset := time.Now().UTC().Add(time.Hour)
+	d := proxy.Diagnostic{Status: 429, Code: "usage_limit", RequestID: "req_123", ResetsAt: reset}
+
+	for _, line := range []sidecar.Line{
+		{Type: "inference", Error: proxy.UsageLimit, Diagnostic: &d, Host: "private"},
+		{Type: "inference", Error: proxy.Throttled, Diagnostic: &d},
+		{Type: "inference", Error: "private", Diagnostic: &d},
+		{Type: "inference", Error: proxy.Restricted, Diagnostic: &proxy.Diagnostic{
+			Status: 700, Code: "private\n", Param: "private?detail", RequestID: "private", ResetsAt: reset,
+		}},
+		{Type: "inference", Error: proxy.RejectedToken, Diagnostic: &proxy.Diagnostic{Status: 401}},
+		{Type: "usage", Usage: &proxy.Usage{Input: 3}, Diagnostic: &d},
+	} {
+		raw, err := json.Marshal(line)
+		require.NoError(t, err)
+
+		p.output <- raw
+	}
+
+	require.Eventually(t, func() bool { return len(p.lines.all()) == 6 }, time.Second, time.Millisecond)
+	require.Equal(t, []sidecar.Line{
+		{Type: "inference", Error: proxy.UsageLimit, Diagnostic: &d},
+		{Type: "inference", Error: proxy.Throttled, Diagnostic: &proxy.Diagnostic{Status: 429, Code: "usage_limit", RequestID: "req_123"}},
+		{Type: "inference", Error: proxy.Unavailable},
+		{Type: "inference", Error: proxy.Restricted},
+		{Type: "inference", Error: proxy.RejectedToken, Diagnostic: &proxy.Diagnostic{Status: 401}},
+		{Type: "usage", Usage: &proxy.Usage{Input: 3}},
+	}, p.lines.all())
+}
+
 func TestControllerRejectsUnboundRequests(t *testing.T) {
 	for _, mode := range []string{"wrong invocation", "wrong sequence", "expired", "extended", "duplicate"} {
 		t.Run(mode, func(t *testing.T) {

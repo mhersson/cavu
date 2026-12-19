@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/mhersson/cavu/internal/driver"
 	"github.com/mhersson/cavu/internal/proxy"
@@ -45,6 +48,7 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 
 	var (
 		live          atomic.Bool
+		rejected      func(context.Context) error
 		issued, count atomic.Int64
 	)
 
@@ -66,6 +70,9 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 
 		reply := authorize(permitCtx, base+seq)
 		if reply.Failure == "" && reply.Token != "" {
+			s.mu.Lock()
+			rejected, reply.Rejected = reply.Rejected, nil
+			s.mu.Unlock()
 			count.Add(1)
 		}
 
@@ -94,6 +101,7 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 	// A request still pending at revocation cannot change a completed result.
 	s.mu.Lock()
 	s.cut = nil
+	s.draining = runErr == nil && (dr.Reason != driver.ReasonDone || spec.NoTools)
 	s.mu.Unlock()
 	revoke()
 
@@ -105,14 +113,29 @@ func (s *session) runGranted(ctx context.Context, spec driver.Spec) (driver.Resu
 	}
 
 	s.admitted = base + int(count.Load())
-	dr.Turns = s.admitted
+	dr.Turns, dr.CostMissing = s.admitted, s.admitted > 0
 
 	s.mu.Lock()
-	failure := s.failure
+	failure, diagnostic, reject := s.failure, s.diagnostic, rejected
+	s.draining = false
 	s.mu.Unlock()
 
 	if failure != "" {
 		dr.Reason, dr.Detail = inferenceFailure(failure)
+		dr.Detail += diagnosticText(diagnostic)
+
+		dr.RateLimit = nil
+		if failure == proxy.UsageLimit && !diagnostic.ResetsAt.IsZero() {
+			dr.RateLimit = &driver.RateLimit{ResetsAt: diagnostic.ResetsAt}
+		}
+
+		if failure == proxy.RejectedToken && reject != nil {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+
+			err = errors.Join(err, reject(save))
+		}
+
 		runErr = nil
 	}
 
@@ -128,12 +151,45 @@ func inferenceFailure(failure string) (string, string) {
 	case proxy.LimitReached:
 		return driver.ReasonMaxTurns, ""
 	case proxy.UsageLimit:
-		return driver.ReasonUsageLimit, ""
-	case proxy.Reconnect:
-		return driver.ReasonAuth, "Reconnect the ChatGPT account and approve plan use."
+		return driver.ReasonUsageLimit, "Check plan usage and any app-specific limits."
+	case proxy.Reconnect, proxy.RejectedToken:
+		return driver.ReasonRestricted, "Reconnect the account and approve plan use."
 	case proxy.InvalidRequest:
-		return driver.ReasonEndpoint, "Check the selected model and supported tools."
+		return driver.ReasonUnsupported, "Check the model, tools and input format. Restore the task to a draft to change its model."
+	case proxy.Paused:
+		return driver.ReasonPaused, "Another task paused this connection."
+	case proxy.Registration:
+		return driver.ReasonRestricted, "Check the client registration before signing in again."
+	case proxy.Restricted:
+		return driver.ReasonRestricted, "Check app permissions, account eligibility and workspace policy before retrying."
+	case proxy.Throttled:
+		return driver.ReasonEndpointFailed, "The service is throttling requests. Retry later."
 	default:
 		return driver.ReasonEndpointFailed, "The model request could not be completed. Retry later."
 	}
+}
+
+func diagnosticText(d proxy.Diagnostic) string {
+	var fields []string
+	if d.Status != 0 {
+		fields = append(fields, fmt.Sprintf("HTTP %d", d.Status))
+	}
+
+	if d.Code != "" {
+		fields = append(fields, d.Code)
+	}
+
+	if d.Param != "" {
+		fields = append(fields, "parameter "+d.Param)
+	}
+
+	if d.RequestID != "" {
+		fields = append(fields, "request "+d.RequestID)
+	}
+
+	if len(fields) == 0 {
+		return ""
+	}
+
+	return " (" + strings.Join(fields, ", ") + ")"
 }

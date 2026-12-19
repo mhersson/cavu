@@ -154,10 +154,12 @@ func (r *session) call(ctx context.Context, method string, params object, reply 
 				return errors.New("the Codex app-server cannot find the saved thread")
 			}
 
-			if method == "turn/start" && m.Error.Code == -32602 && len(r.spec.Images) > 0 {
-				r.res.Reason = driver.ReasonEndpoint
+			if method == "turn/start" && m.Error.Code == -32602 {
+				r.res.Reason = driver.ReasonUnsupported
 
-				return errImage
+				if len(r.spec.Images) > 0 {
+					return errImage
+				}
 			}
 
 			return fmt.Errorf("the Codex app-server refused %s, check the model and saved session", method)

@@ -548,6 +548,27 @@ func TestReplayRecordsItems(t *testing.T) {
 	assert.Positive(t, got.Duration)
 }
 
+func TestReplayCountsUnpricedTokensOnceAndKeepsPaidCosts(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.runner.works = []engine.WorkResult{{
+		Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", CostMissing: true,
+		Usage: []store.Usage{
+			{Source: "subscription", Model: "model-a", Input: 7, CacheRead: 5, Output: 3},
+			{Source: "subscription", Model: "model-b", Input: 4, Output: 2},
+			{Source: "proxy", Model: "model-c", Input: 10, CostEstimateUSD: 0.25},
+		},
+	}}
+
+	_, items, _ := e.run(t, replay.Config{Name: "mixed"})
+	require.Len(t, items, 1)
+	assert.Equal(t, int64(31), items[0].Tokens)
+	assert.Equal(t, 1, items[0].CostMissingSessions)
+	assert.InDelta(t, 0.25, items[0].CostEstimateUSD, 1e-9)
+}
+
 func TestReplayQuestionCountsAsAsked(t *testing.T) {
 	t.Parallel()
 

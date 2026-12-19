@@ -11,7 +11,11 @@ cavu task show ID
 cavu task diff ID
 ```
 
-When a task begins its first run, CAVU records the harness, endpoint mode, and work, review and strong models and efforts. Answers, retries, reviews and fixes on the pull request keep those choices. Credentials and budget limits are read again as the task runs. Restoring a task to draft clears its choice. Each member of a batch chooses when its own run starts. An issue screen makes a separate choice. An endpoint failure or usage limit pauses sessions that share the harness, mode and account. To change a task's model after it has started, cancel it, restore it to draft and start it again with the new settings.
+When a task begins its first run, CAVU records the harness, endpoint mode, and work, review and strong models and efforts. Answers, retries, reviews and fixes on the pull request keep those choices. Credentials and budget limits are read again as the task runs. Restoring a task to draft clears its choice. Each member of a batch chooses when its own run starts. An issue screen makes a separate choice. A refusal of account access or a usage limit pauses new sessions that share the harness, mode and account. A Claude Code endpoint outage also pauses other Claude Code sessions using the same mode. To change a task's model after it has started, cancel it, restore it to draft and start it again with the new settings.
+
+When the provider confirms a usage limit, CAVU waits for its reset time. Without a future reset it checks again after 30 minutes, up to twice in a row. A task held back by another task on the same connection waits without spending a fault retry. Three consecutive interruptions by another task require a manual retry. If the limit persists, check the allowance and retry the task when usage is available. For ChatGPT check app limits as well as plan usage. Ordinary throttling and temporary service failures on Codex use the task's bounded fault retries. They do not pause other tasks. A rejected model or unsupported feature needs a correction before retrying.
+
+For Codex the proxy records each response's token counts once, separating cached input from other input. A call cut short can consume a turn without returning counts. CAVU never adds the thread's cumulative figures to those counts. The plan gives no per-session dollar estimate. Mixed totals include only the priced sessions and show how many were left out.
 
 For earlier tasks whose runs have no recorded choice, CAVU uses Claude Code with the defaults saved when the database was upgraded and any model or effort overrides on the task. If the work model or endpoint mode is missing, cancel and restore the task to draft or start another task.
 
@@ -73,7 +77,7 @@ While the issue is held its draft's title, body and images cannot change, since 
 
 - **Pass**: the draft is an ordinary one, with the images the screen read attached. Start it, edit it or add it to a batch as any draft.
 - **Flag**: the draft needs you, in **Needs you**, with what in the issue set off the flag. **Approve** (`cavu task approve ID`) makes it an ordinary draft, with the images the screen read; **Dismiss** (`cavu task dismiss ID`) cancels it for good: no restore brings it back, and the issue is never taken in again.
-- **No verdict**: a screen that fails, is cut off, or answers neither pass nor flag leaves the issue held, and another runs a minute later, then two minutes after the second. After three in a row the draft needs you with why; **Retry the screen** or `cavu task retry ID` screens it again.
+- **No verdict** keeps the issue on hold. A failed or interrupted screen normally retries after one minute, then two. A confirmed quota limit uses the reset or next check described above. A refusal of account access or an unsupported request needs attention immediately. After three failures, use **Retry the screen** or `cavu task retry ID`. The first two interruptions by a peer pause do not count as failures. Three consecutive interruptions need a manual retry.
 
 `cavu task show ID` prints the issue, where its screen stands and a flag's trigger. Neither the import, a pass nor an approval starts work: each leaves a draft for you to start. `cavu project set web --switch screen=off` turns the screen off, and then every issue is flagged for a person to approve or dismiss ([Assumptions](assumptions.md#screen)).
 

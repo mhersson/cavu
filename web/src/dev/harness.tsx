@@ -50,9 +50,9 @@ function rebuilt(b: Batch, ids: number[], name = b.name): Batch {
   })
   b.task_ids.forEach((id) => inBatch.delete(id))
   ids.forEach((id) => inBatch.add(id))
-  const { complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd } = b
+  const { complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, cost_missing_sessions, cost_unavailable } = b
   return makeBatch(b.id, b.project, name, b.status, b.started_at, members, {
-    complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, version: b.version + 1,
+    complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, cost_missing_sessions, cost_unavailable, version: b.version + 1,
   })
 }
 

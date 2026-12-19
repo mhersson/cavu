@@ -28,7 +28,7 @@ func controlFixture(t *testing.T) (*running, proxy.Authorize, string) {
 		Inference: &proxy.Policy{ID: "invocation", StandIn: "placeholder", Model: "test", Limit: 2, Deadline: time.Now().Add(5 * time.Hour)},
 	}}
 	factoryCall := make(chan proxy.Authorize, 1)
-	factory := func(p proxy.Policy, authorize proxy.Authorize, usage func(proxy.Usage), failure func(string)) (http.Handler, error) {
+	factory := func(p proxy.Policy, authorize proxy.Authorize, usage func(proxy.Usage), failure func(string, proxy.Diagnostic)) (http.Handler, error) {
 		factoryCall <- authorize
 
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +40,7 @@ func controlFixture(t *testing.T) (*running, proxy.Authorize, string) {
 				return
 			}
 
-			failure(approval.Failure)
+			failure(approval.Failure, proxy.Diagnostic{})
 			w.WriteHeader(http.StatusForbidden)
 		}), nil
 	}
@@ -163,6 +163,9 @@ func TestControlRefusesInvalidReply(t *testing.T) {
 }
 
 func TestControlRefusesUnknownFailuresAndBadTokens(t *testing.T) {
+	reply := (Admission{}).Result(proxy.Authorization{Token: "private-token", Rejected: func(context.Context) error { return nil }})
+	require.Nil(t, reply.Rejected)
+
 	for _, v := range []proxy.Authorization{
 		{Token: strings.Repeat("x", MaxReply)},
 		{Token: "secret\r\nnew-line"},

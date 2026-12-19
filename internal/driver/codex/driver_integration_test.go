@@ -336,17 +336,17 @@ func TestRejectLinkedSessionState(t *testing.T) {
 func TestAdapterCancelsReplacement(t *testing.T) {
 	rt := sandboxtest.Runtime(t)
 	held := make(chan struct{})
-	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt), mockresponses.Step{Hold: held})
+	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt), mockresponses.Step{Command: "pwd", CachedTokens: 8}, mockresponses.Step{Hold: held})
 	image := sandboxtest.ResponsesImage(t, rt, claudecode.Version, claudecode.SHA512, api.Host)
 	f := openFixture(t, rt, image, api)
 	cfg := f.config
 	cfg.Harness, cfg.Connection = engine.HarnessCodex, "account"
-	cfg.Agent.Model, cfg.Agent.Timeout, cfg.Agent.MaxTurns = model, 2*time.Minute, 1
+	cfg.Agent.Model, cfg.Agent.Timeout, cfg.Agent.MaxTurns = model, 2*time.Minute, 2
 	cfg.Task.Title = "original-marker"
 	cfg.PriorAnswers = []string{"first-marker", "second-marker"}
 	cfg.ThreadID, cfg.MessageID = engine.NewSessionID(), engine.NewSessionID()
 	cfg.Claim = engine.InferenceClaim{
-		ID: "replace", SessionID: engine.NewSessionID(), MessageID: cfg.MessageID, RunID: cfg.RunID, TaskID: cfg.TaskID, Connection: cfg.Connection, Model: model, Limit: 1,
+		ID: "replace", SessionID: engine.NewSessionID(), MessageID: cfg.MessageID, RunID: cfg.RunID, TaskID: cfg.TaskID, Connection: cfg.Connection, Model: model, Limit: 2,
 	}
 	r := runner.NewWithDrivers(rt, runner.Drivers{Codex: codex.New("test")}, nil)
 
@@ -370,7 +370,7 @@ func TestAdapterCancelsReplacement(t *testing.T) {
 	r.OpenInference = func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error) {
 		return func(_ context.Context, n int) proxy.Authorization {
 			assert.True(t, replaced.Load())
-			assert.Equal(t, 1, n)
+			assert.Contains(t, []int{1, 2}, n)
 
 			return proxy.Authorization{Token: "dummy"}
 		}, nil
@@ -389,13 +389,76 @@ func TestAdapterCancelsReplacement(t *testing.T) {
 
 	work, err := r.Work(ctx, cfg, engine.WorkRequest{Mode: engine.ModeAnswer, Resume: true, SessionID: cfg.Claim.SessionID, Detail: "second-marker"}, func(engine.Progress) {})
 	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, work.Turns)
+	require.Equal(t, 2, work.Turns)
+	require.Len(t, work.Usage, 1)
+	require.True(t, work.CostMissing)
+	require.EqualValues(t, 7, work.Usage[0].Input)
+	require.EqualValues(t, 8, work.Usage[0].CacheRead)
+	require.EqualValues(t, 5, work.Usage[0].Output)
 	require.Empty(t, work.HeadCommit)
 
 	reqs := api.Requests()
-	require.Len(t, reqs, 1)
+	require.Len(t, reqs, 2)
 
 	for _, marker := range []string{"original-marker", "first-marker", "second-marker"} {
 		assert.Equal(t, 1, strings.Count(string(reqs[0].Body["input"]), marker), marker)
+	}
+}
+
+func TestAdapterQuotaAndThrottling(t *testing.T) {
+	rt := sandboxtest.Runtime(t)
+	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt),
+		mockresponses.Step{Status: 429, ErrorCode: "rate_limit_exceeded"},
+		mockresponses.Step{Status: 429, ErrorCode: "subscription_sharing_usage_limit_exceeded"},
+		mockresponses.Step{ErrorCode: "subscription_sharing_usage_limit_exceeded"},
+		mockresponses.Step{Text: `{"status":"blocked","questions":[{"question":"port?","suggested_answer":"42"}]}`})
+	image := sandboxtest.ResponsesImage(t, rt, claudecode.Version, claudecode.SHA512, api.Host)
+	cfg := openFixture(t, rt, image, api).config
+	cfg.Harness, cfg.Connection = engine.HarnessCodex, "account"
+	cfg.Agent.Model, cfg.Agent.Timeout, cfg.Agent.MaxTurns = model, time.Minute, 2
+	cfg.Task.Title = "readiness-marker"
+	cfg.Claim = engine.InferenceClaim{SessionID: engine.NewSessionID(), RunID: cfg.RunID, TaskID: cfg.TaskID, Connection: cfg.Connection, Model: model, Limit: 2}
+	r := runner.NewWithDrivers(rt, runner.Drivers{Codex: codex.New("test")}, nil)
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		assert.NoError(t, r.Release(ctx, engine.RunRef{InstanceID: cfg.InstanceID, Image: image, RunID: cfg.RunID, TaskID: cfg.TaskID, ProjectID: cfg.ProjectID}, engine.KeepVolumes))
+	})
+
+	var thread string
+
+	r.BindThread = func(_ context.Context, _ engine.InferenceClaim, prior, id string) error {
+		require.Empty(t, prior)
+		require.Empty(t, thread)
+		thread = id
+
+		return nil
+	}
+	r.OpenInference = func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error) {
+		return func(_ context.Context, n int) proxy.Authorization {
+			assert.Equal(t, 1, n)
+
+			return proxy.Authorization{Token: "dummy"}
+		}, nil
+	}
+
+	for i, want := range []string{engine.OutcomeEndpointFailed, engine.OutcomeUsageLimit, engine.OutcomeUsageLimit, engine.OutcomeBlocked} {
+		cfg.ThreadID = thread
+		cfg.Claim.ID, cfg.MessageID = engine.NewSessionID(), engine.NewSessionID()
+		cfg.Claim.MessageID = cfg.MessageID
+		res, err := r.Work(t.Context(), cfg, engine.WorkRequest{Mode: engine.ModeReadiness, Resume: i > 0, SessionID: cfg.Claim.SessionID}, func(engine.Progress) {})
+		require.NoError(t, err)
+		require.Equal(t, want, res.Outcome, res.Detail)
+		require.Len(t, api.Requests(), i+1)
+		require.Equal(t, 1, res.Turns)
+		require.NotEmpty(t, thread)
+
+		if want != engine.OutcomeBlocked {
+			require.Contains(t, res.Detail, "req_fixture")
+			require.NotContains(t, res.Detail, "private-marker")
+			require.Zero(t, res.ResetsAt)
+		}
 	}
 }

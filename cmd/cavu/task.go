@@ -408,7 +408,7 @@ func printView(w io.Writer, v engine.View) {
 		fmt.Fprintf(w, "usage:   %s %s input=%d output=%d cache_read=%d cache_write=%d\n", u.Source, u.Model, u.Input, u.Output, u.CacheRead, u.CacheWrite)
 	}
 
-	printCost(w, v.CostEstimateUSD, v.CostMissingSessions)
+	printCost(w, v.Estimate)
 }
 
 // printStop prints the task's open stop with every question the agent asked
@@ -436,18 +436,33 @@ func printPullRequest(w io.Writer, pr *engine.PullRequest) {
 	fmt.Fprintf(w, "pr:      %s (%s)\nchecks:  %s\n", pr.URL, state, engine.ChecksText(pr.Checks, pr.Failed))
 }
 
-// printCost prints an estimate from list prices, not a bill, that leaves out
-// the sessions without a cost.
-func printCost(w io.Writer, usd float64, missing int) {
-	fmt.Fprintf(w, "cost (estimate): $%.4f", usd)
+func costText(e engine.Estimate) string {
+	if e.CostUnavailable {
+		return "unavailable"
+	}
 
-	if missing > 0 {
+	amount := fmt.Sprintf("$%.4f", e.CostEstimateUSD)
+	if e.CostEstimateUSD > 0 && e.CostEstimateUSD < 0.0001 {
+		amount = "<$0.0001"
+	}
+
+	if e.CostMissingSessions > 0 {
+		return amount + " (partial)"
+	}
+
+	return amount
+}
+
+func printCost(w io.Writer, e engine.Estimate) {
+	fmt.Fprintf(w, "cost (estimate): %s", costText(e))
+
+	if missing := e.CostMissingSessions; missing > 0 {
 		noun := "sessions"
 		if missing == 1 {
 			noun = "session"
 		}
 
-		fmt.Fprintf(w, ", leaving out %d %s that ended without one", missing, noun)
+		fmt.Fprintf(w, ", %d %s without an estimate", missing, noun)
 	}
 
 	fmt.Fprintln(w)

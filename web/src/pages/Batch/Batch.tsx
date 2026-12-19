@@ -4,6 +4,7 @@ import { actOnBatch, api, ApiError, editBatch, getBatch } from '../../api/client
 import { useStream } from '../../api/stream.ts'
 import type { Batch as BatchView, Task } from '../../api/types.ts'
 import Dialog from '../../components/Dialog.tsx'
+import { Estimate, EstimateSummary, MissingCost } from '../../components/Estimate.tsx'
 import { DraftPicker, NoDrafts } from '../../components/Drafts.tsx'
 import { cap, holds as holdsOf, prState as state, tasks } from '../../components/batch.ts'
 import { PullRequestFacts } from '../../components/Facts.tsx'
@@ -19,7 +20,6 @@ import '../Task/Task.css'
 import './Batch.css'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
-const usd = (n: number) => '$' + n.toFixed(2)
 const changed = 'The batch changed meanwhile, so that was not done. This is the batch as it is now.'
 
 type Asking = 'skip' | 'finish' | 'cancel' | 'delete' | 'add'
@@ -197,18 +197,11 @@ function Page({ id }: { id: number }) {
     <section>
       <h3>Cost and use</h3>
       <dl className="kv">
-        <dt>Estimate</dt>
-        <dd>
-          {usd(batch.cost_estimate_usd)} <span className="small">from list prices, not a bill</span>
-        </dd>
+        <Estimate view={batch} />
         <dt>Time</dt>
         <dd>{duration(batch.duration_ms) + (batch.status === 'running' ? ' so far' : '')}</dd>
       </dl>
-      {batch.cost_missing_sessions > 0 && (
-        <p className="small">
-          The estimate leaves out {batch.cost_missing_sessions} {batch.cost_missing_sessions === 1 ? 'session' : 'sessions'} without a cost.
-        </p>
-      )}
+      <MissingCost view={batch} />
     </section>
   )
   const fold = (title: string, facts: ReactNode) =>
@@ -280,7 +273,7 @@ function Page({ id }: { id: number }) {
                 </span>
               )}
               {!narrow && batch.started_at && <code>{batch.branch}</code>}
-              {batch.started_at && <span>{usd(batch.cost_estimate_usd)} estimated</span>}
+              {batch.started_at && <span><EstimateSummary view={batch} /></span>}
             </>
           }
         >

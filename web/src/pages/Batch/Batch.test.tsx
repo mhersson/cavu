@@ -515,3 +515,14 @@ test.each([
   await show({ batch: view('draft', [[51, 'draft']], can) })
   expect(document.querySelector('.cannot-start') !== null).toBe(said)
 })
+
+test('an unpriced batch has no dollar amount on either layout', async () => {
+  await show({ batch: { ...running(), cost_unavailable: true, cost_missing_sessions: 3 } })
+  expect(document.body).not.toHaveTextContent('$0.00')
+})
+
+test('a small partial estimate is still positive', async () => {
+  await show({ batch: { ...running(), cost_estimate_usd: 0.002, cost_missing_sessions: 1 } })
+  expect(document.body).toHaveTextContent('<$0.01')
+  expect(document.body).not.toHaveTextContent('$0.00')
+})

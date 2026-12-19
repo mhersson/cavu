@@ -59,6 +59,7 @@ var (
 	ErrNotSent              = errors.New("ChatGPT request could not start, check the runtime and rebuild the sandbox image with cavu image build")
 	ErrPendingIdentity      = errors.New("ChatGPT identity verification is pending, retry later")
 	ErrReconnect            = errors.New("reconnect the ChatGPT account")
+	ErrInvalidClient        = errors.New("check the ChatGPT client registration before signing in again")
 	ErrDeclined             = errors.New("authorize ChatGPT plan use before starting tasks")
 	ErrUnavailable          = errors.New("ChatGPT authorization service is unavailable, retry later")
 	ErrAccountChanged       = errors.New("the ChatGPT account changed, reconnect the original account")

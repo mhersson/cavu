@@ -33,7 +33,7 @@ func TestAccountPrivateProtocol(t *testing.T) {
 
 	want := codex.AccountReply{Tokens: codex.Tokens{Refresh: "replacement"}}
 
-	for _, outcome := range []error{nil, codex.ErrDeclined, codex.ErrAccountChanged, codex.ErrReconnect, codex.ErrUnavailable} {
+	for _, outcome := range []error{nil, codex.ErrInvalidClient, codex.ErrDeclined, codex.ErrAccountChanged, codex.ErrReconnect, codex.ErrUnavailable} {
 		var out bytes.Buffer
 
 		err := serveAccount(t.Context(), bytes.NewReader(buf), &out, func(ctx context.Context, got codex.AccountRequest) (codex.AccountReply, error) {

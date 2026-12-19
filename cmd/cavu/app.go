@@ -23,6 +23,7 @@ import (
 	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/push"
 	"github.com/mhersson/cavu/internal/runner"
 	"github.com/mhersson/cavu/internal/sandbox"
@@ -401,7 +402,9 @@ func (a *app) loop(rt containerRuntime) *engine.Loop {
 
 	l.Runner = rt.Runner()
 	if r, ok := l.Runner.(*runner.Runner); ok {
-		r.OpenInference = a.openInference
+		r.OpenInference = func(ctx context.Context, image string, claim engine.InferenceClaim) (proxy.Authorize, error) {
+			return a.openInference(ctx, l, image, claim)
+		}
 		r.BindThread = l.BindThread
 	}
 

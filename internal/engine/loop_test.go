@@ -2300,7 +2300,11 @@ func TestLoopActionCap(t *testing.T) {
 	h := newHarness(t)
 
 	// A usage limit that has reset by the time its stop is released never lets the task rest.
-	h.runner.works = slices.Repeat([]step[engine.WorkResult]{{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit}}}, 100)
+	for i := range 100 {
+		reset := h.clock.Now().Add(time.Duration(i+1) * time.Hour)
+		h.runner.works = append(h.runner.works, step[engine.WorkResult]{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit, ResetsAt: reset}})
+	}
+
 	h.runner.onCall = func(c call) {
 		if c.method == "release" {
 			h.clock.Advance(time.Hour)

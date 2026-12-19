@@ -333,7 +333,7 @@ export const BATCHES: Batch[] = [
     [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
     [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
     [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
-  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.62 }),
+  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.31, cost_missing_sessions: 1 }),
   batch(2, 'homelander', 'Phone navigation', 'blocked', '2026-11-19T16:10:00Z', [
     [61, 'Add the tab bar', 'verified', 16], [62, 'Move Settings under More', 'verified', 9], [63, 'Keep the tab bar above the keyboard', 'verified', 23],
     [64, 'Mark the tab of the page in view', 'blocked', 27, { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', stop_reason: 'verify_failed' }],
@@ -404,7 +404,7 @@ VIEWS[52] = member(BATCHES[0], 52, {
 })
 VIEWS[54] = member(BATCHES[0], 54, {
   body: 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with, and lets the browser cache them.',
-  turns: 9, cost_estimate_usd: 0.31, usage: [usage('claude-sonnet-5-5', 12000, 4100, 210000, 30000, 0.31)],
+  turns: 9, cost_unavailable: true, cost_missing_sessions: 1, usage: [{ ...usage('gpt-5.4', 12000, 4100, 210000, 0, 0), source: 'subscription' }],
 })
 VIEWS[56] = member(BATCHES[0], 56, { body: 'A button under the text field opens the file picker; the chosen images upload when the note is saved.' })
 VIEWS[67] = member(BATCHES[2], 67, {

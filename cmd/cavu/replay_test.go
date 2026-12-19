@@ -131,6 +131,52 @@ func TestReplayVerbPrintsOneRowPerSource(t *testing.T) {
 	assert.Equal(t, items[2][0].DiffPath, second[0][len(second[0])-1], "the diff path is this replay's")
 }
 
+func TestReplayTableDistinguishesUnknownCostsInBothColumns(t *testing.T) {
+	dir, id, fake := runSetup(t)
+	markWithBase(t, dir, id)
+
+	run := func(name string, work engine.WorkResult) (string, string) {
+		t.Helper()
+
+		work.Outcome, work.Changed, work.HeadCommit = engine.OutcomeDone, true, "head"
+		fake.runner.work = work
+		out := cavuIn(t, dir, "replay", "--name", name)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		require.GreaterOrEqual(t, len(lines), 2)
+		head, row := lines[len(lines)-2], lines[len(lines)-1]
+		start, end := strings.Index(head, "COST (ESTIMATE)"), strings.Index(head, "DURATION")
+		require.GreaterOrEqual(t, start, 0)
+		require.Greater(t, end, start)
+		prev := strings.LastIndex(head[:end], "PREV")
+		require.Greater(t, prev, start)
+		require.GreaterOrEqual(t, len(row), end)
+
+		return strings.TrimSpace(row[start:prev]), strings.TrimSpace(row[prev:end])
+	}
+
+	unpriced := engine.WorkResult{Usage: []store.Usage{{Source: "subscription", Model: "model-a", Input: 8}}}
+	unknown, before := run("subscription", unpriced)
+	assert.Empty(t, before)
+	assert.NotEmpty(t, unknown)
+	assert.NotContains(t, unknown, "$")
+
+	paid := engine.WorkResult{Usage: []store.Usage{{Source: "proxy", Model: "model-b", Input: 4, CostEstimateUSD: 0.25}}}
+	mixed := paid
+	mixed.CostMissing = true
+	subtotal, before := run("mixed", mixed)
+	assert.Equal(t, unknown, before)
+	assert.Contains(t, subtotal, "$0.2500")
+
+	current, before := run("missing", engine.WorkResult{CostMissing: true})
+	assert.Equal(t, subtotal, before)
+	assert.Equal(t, unknown, current)
+
+	current, before = run("paid", paid)
+	assert.Equal(t, unknown, before)
+	assert.Equal(t, "$0.2500", current)
+	assert.NotEqual(t, current, subtotal)
+}
+
 func TestReplayTablePrintsTheQuestionsAsked(t *testing.T) {
 	dir, id, _ := runSetup(t)
 

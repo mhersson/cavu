@@ -182,6 +182,24 @@ func underWay(t *testing.T, dir string) (id string, tasks []string, url string) 
 	return id, tasks, url
 }
 
+func TestBatchShowReportsOnlyKnownCosts(t *testing.T) {
+	dir := webData(t)
+	id, tasks, _ := underWay(t, dir)
+	seedEvents(t, dir, tasks[0], []store.Usage{{Source: "subscription", Model: "model-a", Input: 10}},
+		event(engine.SessionCut, "runner", engine.SessionCutPayload{CostMissing: true}))
+
+	cost := labelled(cavuIn(t, dir, "batch", "show", id), "cost (estimate):")
+	require.Len(t, cost, 1)
+	assert.NotContains(t, cost[0], "$")
+
+	seedEvents(t, dir, tasks[1], []store.Usage{{Source: "proxy", Model: "model-b", CostEstimateUSD: 0.25}},
+		event(engine.SessionEnded, "runner", engine.SessionEndedPayload{Outcome: engine.OutcomeDone}))
+	cost = labelled(cavuIn(t, dir, "batch", "show", id), "cost (estimate):")
+	require.Len(t, cost, 1)
+	assert.Contains(t, cost[0], "$0.2500")
+	assert.Equal(t, []string{"0", "2500", "1"}, numbers.FindAllString(cost[0], -1))
+}
+
 func TestBatchShowAStartedBatch(t *testing.T) {
 	dir := webData(t)
 	id, tasks, url := spreadUnderWay(t, dir)

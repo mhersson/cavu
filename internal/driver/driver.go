@@ -27,6 +27,9 @@ const (
 	ReasonMaxTurns       = "max_turns"
 	ReasonUsageLimit     = "usage_limit"
 	ReasonAuth           = "auth"
+	ReasonUnsupported    = "unsupported"
+	ReasonRestricted     = "restricted"
+	ReasonPaused         = "paused"
 	ReasonEndpoint       = "endpoint"        // the model endpoint refused the session's requests
 	ReasonEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
 	ReasonResumeRefused  = "resume_refused"

@@ -125,8 +125,8 @@ func runProxy(ctx context.Context, out *writer, stdin io.Reader, p *ProxyRequest
 
 		gate = &control{policy: *policy, out: out, done: ctx.Done(), revoke: revoke}
 
-		cfg.Inference, err = factory(*policy, gate.authorize, cfg.OnUsage, func(reason string) {
-			out.write(Line{Type: "inference", Error: Failure(reason)})
+		cfg.Inference, err = factory(*policy, gate.authorize, cfg.OnUsage, func(reason string, d proxy.Diagnostic) {
+			out.write(InferenceFailure(reason, &d))
 		})
 		if err != nil || cfg.Inference == nil {
 			return errors.New("proxy: invalid inference policy")

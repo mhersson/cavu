@@ -72,8 +72,11 @@ const (
 	OutcomeMaxTurns       = "max_turns"
 	OutcomeTimeout        = "timeout"
 	OutcomeUsageLimit     = "usage_limit"
+	OutcomePaused         = "paused"          // another task paused the connection before admission
 	OutcomeEndpoint       = "endpoint"        // the model endpoint refused the session's requests
-	OutcomeEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
+	OutcomeEndpointFailed = "endpoint_failed" // temporary failure or throttling
+	OutcomeRestricted     = "restricted"      // the connection needs the owner's attention
+	OutcomeUnsupported    = "unsupported"     // the selected model or request cannot be used
 	OutcomeReady          = "ready"           // a readiness turn found nothing missing
 	OutcomeBudget         = "budget"          // the proxy's count reached the budget the session was given
 	OutcomeUnmetered      = "unmetered"       // the proxy could not price or meter a model call; the detail says why
@@ -221,7 +224,8 @@ type (
 	// SessionCutPayload is the payload of the event that carries the usage of a
 	// session or review its caller cut. End events share its turn field.
 	SessionCutPayload struct {
-		Turns int `json:"turns"`
+		Turns       int  `json:"turns"`
+		CostMissing bool `json:"cost_missing,omitempty"`
 	}
 
 	SessionEndedPayload struct {
@@ -333,6 +337,8 @@ type (
 		Explanation string    `json:"explanation"`
 		Action      string    `json:"action"` // the one action that clears the stop
 		ResetsAt    time.Time `json:"resets_at,omitzero"`
+		NextCheck   time.Time `json:"next_check,omitzero"`
+		CostMissing bool      `json:"cost_missing,omitempty"`
 		Fault       bool      `json:"fault,omitempty"`  // an endpoint stop the endpoint's failure gave, which Decide retries; false when it refused
 		Why         string    `json:"why,omitempty"`    // empty for a runner fault, a run config that cannot be built, an export problem or a rejected push
 		Detail      string    `json:"detail,omitempty"` // the whole text of a runner fault, a run config that cannot be built, an export problem or a rejected push
@@ -386,14 +392,17 @@ type (
 	// verdict. Images is how many of the issue's images it screened and the
 	// task got.
 	ScreenEndedPayload struct {
-		Version         string  `json:"version,omitempty"`
-		Outcome         string  `json:"outcome"`
-		Trigger         string  `json:"trigger,omitempty"`
-		Detail          string  `json:"detail,omitempty"`
-		Images          int     `json:"images"`
-		LeftOut         int     `json:"left_out,omitempty"` // the issue's images left out for their size or type
-		Spent           bool    `json:"spent,omitempty"`    // an incomplete screen's: the task's money cap was spent, so none ran
-		Turns           int     `json:"turns"`
-		CostEstimateUSD float64 `json:"cost_estimate_usd"`
+		Version         string    `json:"version,omitempty"`
+		Outcome         string    `json:"outcome"`
+		Trigger         string    `json:"trigger,omitempty"`
+		Detail          string    `json:"detail,omitempty"`
+		Failure         string    `json:"failure,omitempty"`
+		ResetsAt        time.Time `json:"resets_at,omitzero"`
+		Images          int       `json:"images"`
+		LeftOut         int       `json:"left_out,omitempty"` // the issue's images left out for their size or type
+		Spent           bool      `json:"spent,omitempty"`    // an incomplete screen's: the task's money cap was spent, so none ran
+		Turns           int       `json:"turns"`
+		CostEstimateUSD float64   `json:"cost_estimate_usd"`
+		CostMissing     bool      `json:"cost_missing,omitempty"`
 	}
 )

@@ -179,7 +179,7 @@ func cells(i *store.ReplayItem) [7]string {
 	}
 
 	return [7]string{
-		verify, fmt.Sprint(i.Asked), fmt.Sprint(i.Turns), fmt.Sprint(i.Tokens), fmt.Sprintf("$%.4f", i.CostEstimateUSD),
+		verify, fmt.Sprint(i.Asked), fmt.Sprint(i.Turns), fmt.Sprint(i.Tokens), costText(engine.EstimateOf(i.CostEstimateUSD, i.CostMissingSessions)),
 		i.Duration.Round(time.Second).String(), i.DiffPath,
 	}
 }

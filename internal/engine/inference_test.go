@@ -66,6 +66,41 @@ func TestInferenceOneTurnLeft(t *testing.T) {
 	require.Equal(t, 1, count)
 }
 
+func TestInferenceHonorsPeerPauseBetweenTurns(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+
+	var pauses engine.Pauses
+
+	h.loop.Paused = pauses.Of
+	h.runner.onCall = func(c call) {
+		if c.method != "work" {
+			return
+		}
+
+		claim := c.cfg.Claim
+		require.NoError(t, h.loop.BindThread(ctx, claim, "", "worker"))
+		require.NoError(t, h.loop.ReserveInference(ctx, claim, 1))
+
+		peer := h.started()
+		h.addTo(peer.ID, now, engine.RunStarted, h.runStarts()[0])
+		h.stopTask(peer.ID, engine.StoppedPayload{Reason: engine.StopUsageLimit, NextCheck: now.Add(engine.UsageLimitFallback)})
+		require.NoError(t, pauses.Read(ctx, h.store))
+		require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 2), engine.ErrInferencePaused)
+		h.clock.Advance(engine.UsageLimitFallback)
+		require.NoError(t, h.loop.ReserveInference(ctx, claim, 2))
+
+		h.stopTask(peer.ID, engine.StoppedPayload{Reason: engine.StopEndpoint, Action: engine.ClearRetry})
+		require.NoError(t, pauses.Read(ctx, h.store))
+		require.ErrorIs(t, h.loop.ReserveInference(ctx, claim, 3), engine.ErrInferencePaused)
+		require.Len(t, h.eventsOf(engine.TurnReserved), 2)
+	}
+	_, err := h.run(ctx)
+	require.NoError(t, err)
+	require.Len(t, h.runner.callsOf("export"), 1)
+}
+
 func TestInferenceChecksBindingAndSequence(t *testing.T) {
 	ctx := t.Context()
 	h := newHarness(t)
@@ -366,10 +401,32 @@ func TestInferenceCutWithoutUsage(t *testing.T) {
 	cuts := h.eventsOf(engine.SessionCut)
 	require.Len(t, cuts, 1)
 	require.Equal(t, 1, payloadOf[engine.SessionCutPayload](t, cuts[0]).Turns)
+	require.Equal(t, 1, engine.Reduce(h.events()).CostMissing)
 	require.ErrorIs(t, h.loop.ReserveInference(t.Context(), h.lastCall("work").cfg.Claim, 2), engine.ErrInferenceStale)
 	turns, _ := engine.TurnsAndDuration(h.events())
 	require.Equal(t, 1, turns)
 	require.Equal(t, 1, engine.Reduce(h.events()).Turns)
+}
+
+func TestCutBeforeAdmissionHasNoMissingCost(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	h := newHarness(t)
+	h.selectCodex()
+	h.runner.gate = func(_ context.Context, c call) error {
+		if c.method == "work" {
+			cancel()
+
+			return ctx.Err()
+		}
+
+		return nil
+	}
+	_, err := h.run(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, h.eventsOf(engine.SessionCut), 1)
+	require.Zero(t, engine.Reduce(h.events()).CostMissing)
 }
 
 func TestInferenceScreenHasSeparateTurn(t *testing.T) {
@@ -400,5 +457,6 @@ func TestInferenceScreenHasSeparateTurn(t *testing.T) {
 	turns, _ := engine.TurnsAndDuration(events)
 	require.Zero(t, turns)
 	require.Zero(t, engine.Reduce(events).Turns)
+	require.Equal(t, 1, engine.Reduce(events).CostMissing)
 	require.ErrorIs(t, h.loop.ReserveInference(t.Context(), h.lastCall("screen").screen.Claim, 2), engine.ErrInferenceStale)
 }

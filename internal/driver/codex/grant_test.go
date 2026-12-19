@@ -25,7 +25,7 @@ func TestGrantBindsLoginAcrossRotation(t *testing.T) {
 	}
 	access, err := grant(ctx, admit)
 	require.NoError(t, err)
-	require.Equal(t, first.Tokens.Access, access)
+	require.Equal(t, first.Tokens.Access, access.Token)
 
 	f.clock = first.Tokens.ExpiresAt
 	f.call = func(_ context.Context, req AccountRequest) (AccountReply, error) {
@@ -39,7 +39,7 @@ func TestGrantBindsLoginAcrossRotation(t *testing.T) {
 	}
 	access, err = grant(ctx, admit)
 	require.NoError(t, err)
-	require.Equal(t, f.reply(2).Tokens.Access, access)
+	require.Equal(t, f.reply(2).Tokens.Access, access.Token)
 
 	refused := errors.New("limit")
 	access, err = grant(ctx, func() error { return refused })
@@ -99,7 +99,7 @@ func TestGrantReadsReplacementBeforeAdmission(t *testing.T) {
 	f.mu.Lock()
 	go func() {
 		token, _ := grant(ctx, func() error { return nil })
-		got <- token
+		got <- token.Token
 	}()
 
 	select {
@@ -111,4 +111,36 @@ func TestGrantReadsReplacementBeforeAdmission(t *testing.T) {
 	f.mu.Unlock()
 	require.NoError(t, err)
 	require.Equal(t, r.Tokens.Access, <-got)
+}
+
+func TestGrantRejectionMatchesOnlyIssuedToken(t *testing.T) {
+	ctx := t.Context()
+	f := newAccountFixture(t)
+	id := f.connect(t, f.reply(1))
+	grant, err := f.Grant(ctx, id.Reference)
+	require.NoError(t, err)
+	first, err := grant(ctx, func() error { return nil })
+	require.NoError(t, err)
+	r, err := f.load(ctx)
+	require.NoError(t, err)
+
+	r.Tokens = f.reply(2).Tokens
+	require.NoError(t, f.save(ctx, &r))
+	require.NoError(t, first.Rejected(ctx))
+	second, err := grant(ctx, func() error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, r.Tokens.Access, second.Token)
+	require.NoError(t, second.Rejected(ctx))
+	r, err = f.load(ctx)
+	require.NoError(t, err)
+	require.Equal(t, Reconnect, r.State)
+	require.Empty(t, r.Tokens)
+	require.Equal(t, id.Reference, r.Registration.Reference)
+
+	_, err = grant(ctx, func() error {
+		t.Error("reserved")
+
+		return nil
+	})
+	require.ErrorIs(t, err, ErrReconnect)
 }

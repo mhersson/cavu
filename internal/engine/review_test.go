@@ -338,7 +338,7 @@ func reviewCases(t *testing.T) []decideCase {
 			engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, ResetsAt: later}),
 		{
 			name: "a review halted by a usage limit with no reset time", snap: snapWith(halted(engine.OutcomeUsageLimit, time.Time{}), reviewOn),
-			want:  engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, ResetsAt: now.Add(engine.UsageLimitFallback)},
+			want:  engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, NextCheck: now.Add(engine.UsageLimitFallback)},
 			clock: true,
 		},
 		on("a review halted by the endpoint", halted(engine.OutcomeEndpoint, time.Time{}), halt(engine.StopEndpoint, engine.ClearRetry)),

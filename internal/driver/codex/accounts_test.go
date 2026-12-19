@@ -435,6 +435,49 @@ func TestAccountRenewalBeforeAndAfterSending(t *testing.T) {
 	require.Equal(t, f.reply(2).Tokens.Access, token)
 }
 
+func TestAccountRejectedRenewal(t *testing.T) {
+	for _, failure := range []error{ErrReconnect, ErrInvalidClient} {
+		f := newAccountFixture(t)
+		first := f.reply(1)
+		id := f.connect(t, first)
+		f.clock = first.Tokens.ExpiresAt
+
+		calls := 0
+		f.call = func(_ context.Context, req AccountRequest) (AccountReply, error) {
+			calls++
+
+			require.Equal(t, Renew, req.Operation)
+
+			return AccountReply{}, errors.Join(failure, errors.New(first.Tokens.Refresh))
+		}
+
+		token, err := f.Access(t.Context(), id.Reference)
+		require.Empty(t, token)
+		require.Equal(t, failure, err)
+
+		r, err := f.restart().load(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, Reconnect, r.State)
+		require.False(t, r.Rotating)
+		require.Equal(t, id, r.Registration)
+
+		if failure == ErrInvalidClient {
+			require.Equal(t, first.Tokens, r.Tokens)
+		} else {
+			require.Empty(t, r.Tokens)
+		}
+
+		_, err = f.restart().Access(t.Context(), id.Reference)
+		require.ErrorIs(t, err, failure)
+		_, err = f.restart().Grant(t.Context(), id.Reference)
+		require.ErrorIs(t, err, failure)
+		status, err := f.restart().Status(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, failure == ErrInvalidClient, status.InvalidClient)
+		require.Equal(t, 1, calls)
+	}
+}
+
 func TestAccountPendingIdentity(t *testing.T) {
 	for _, valid := range []bool{true, false} {
 		t.Run(strconv.FormatBool(valid), func(t *testing.T) {

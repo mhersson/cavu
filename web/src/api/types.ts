@@ -36,6 +36,7 @@ export type Stop = {
   explanation: string
   action: 'answer' | 'retry' | 'none'
   resets_at: string | null
+  next_check?: string
 }
 
 // How a task needs a person, as the server says: "" when it does not.
@@ -83,7 +84,7 @@ export type Change = {
 }
 
 export type Usage = {
-  source: 'proxy' | 'agent'
+  source: 'proxy' | 'agent' | 'subscription'
   model: string
   input: number
   output: number
@@ -131,6 +132,7 @@ export type Task = {
   duration_ms: number
   cost_estimate_usd: number
   cost_missing_sessions: number
+  cost_unavailable?: boolean
   usage: Usage[]
   budget: Budget
   images: Image[]
@@ -202,6 +204,7 @@ export type Batch = BatchRow & {
   duration_ms: number
   cost_estimate_usd: number
   cost_missing_sessions: number
+  cost_unavailable?: boolean
 }
 
 export type TaskEvent = {

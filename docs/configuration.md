@@ -49,7 +49,7 @@ Keep the sign-in address private. Open it in a browser on the CAVU machine withi
 
 For a remote host, run `ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 HOST` on the computer with your browser. Leave the tunnel open, run `cavu codex login --port 1455` on the host from another terminal, and open the printed address on the computer running the tunnel. Close the tunnel when finished. Both ends must use the same free port. A phone or another computer has its own loopback address.
 
-Plain `status` reads the saved connection state even while the service runs. The other operations need the runtime lock. Use `login` again to reconnect the same registration. Use `login --new-account` to replace it and confirm the new identity in the terminal. Replacing a registration changes its binding even if you choose the same email. Sign-out disconnects locally and attempts revocation. If revocation fails, check your connected apps in ChatGPT.
+Plain `status` reads the saved connection state even while the service runs. If the provider rejects the client registration, CAVU remembers that diagnosis across restarts and stops using the grant. Check the registration before reconnecting. The other operations need the runtime lock. Use `login` again to reconnect the same registration. Use `login --new-account` to replace it and confirm the new identity in the terminal. Replacing a registration changes its binding even if you choose the same email. Sign-out disconnects locally and attempts revocation. If revocation fails, check your connected apps in ChatGPT.
 
 ## Projects
 

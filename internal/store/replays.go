@@ -31,6 +31,7 @@ type ReplayItem struct {
 	Turns                          int
 	Tokens                         int64
 	CostEstimateUSD                float64
+	CostMissingSessions            int // read from the shadow's events and usage
 	Duration                       time.Duration
 	DiffPath                       string
 	Inputs                         ReplayInputs // read from the shadow task
@@ -93,7 +94,11 @@ func (s *Store) PutReplayItem(ctx context.Context, i ReplayItem) error {
 // ReplayItems returns the replay's items ordered by source task id.
 func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.replay_id, i.source_task_id, i.task_id, i.verify, i.stop, i.asked,
-		i.turns, i.tokens, i.cost_estimate_usd, i.duration_ms, i.diff_path, t.title, t.body, t.base_commit,
+		i.turns, i.tokens, i.cost_estimate_usd,
+		(SELECT COUNT(*) FROM events e WHERE e.task_id = i.task_id AND
+			(json_extract(e.payload, '$.cost_missing') = 1 OR
+			 EXISTS (SELECT 1 FROM usage WHERE event_id = e.id AND source = 'subscription'))),
+		i.duration_ms, i.diff_path, t.title, t.body, t.base_commit,
 		(SELECT json_group_array(json_array(name, type, sha256) ORDER BY id) FROM task_images WHERE task_id = t.id)
 		FROM replay_items i JOIN tasks t ON t.id = i.task_id WHERE i.replay_id = ? ORDER BY i.source_task_id`, replayID)
 	if err != nil {
@@ -110,7 +115,7 @@ func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, 
 		)
 
 		if err := rows.Scan(&i.ReplayID, &i.SourceTaskID, &i.TaskID, &i.Verify, &i.Stop, &i.Asked,
-			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &ms, &i.DiffPath,
+			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &i.CostMissingSessions, &ms, &i.DiffPath,
 			&i.Inputs.Title, &i.Inputs.Body, &i.Inputs.BaseCommit, &i.Inputs.Images); err != nil {
 			return nil, fmt.Errorf("list replay items: %w", err)
 		}

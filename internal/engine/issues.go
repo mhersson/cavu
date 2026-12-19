@@ -28,7 +28,7 @@ const (
 // The ways an imported issue needs a person.
 const (
 	NeedsFlagged = "flagged" // the screen flagged it: approve or dismiss it
-	NeedsScreen  = "screen"  // MaxScreenFailures screens in a row gave no verdict: retry
+	NeedsScreen  = "screen"  // the screen waits for a person's retry
 )
 
 // MaxScreenFailures is how many screens in a row may end with no verdict
@@ -59,6 +59,9 @@ type ImportFact struct {
 	Trigger     string    // a flag's: what in the issue set it off
 	FlaggedAt   time.Time // when the screen flagged it
 	screenTurns int
+	usageChecks int
+	selection   *Selection // the last screen's, independent of the task's first run
+	stop        *StopFact
 	Screening   bool      // a screen started and its end is not recorded
 	Failures    int       // screens in a row that gave no verdict, since the import or a person's retry
 	Failure     string    // why the newest of them gave none
@@ -74,11 +77,10 @@ func (im *ImportFact) Held() bool {
 	return im.State != ImportPassed && im.State != ImportApproved
 }
 
-// waitsForPerson reports whether the next screen of the issue waits for a
-// person's retry: too many screens in a row gave no verdict, or the screens
-// spent the task's money cap.
+// waitsForPerson also covers a refusal that retrying unchanged cannot fix.
 func (im *ImportFact) waitsForPerson() bool {
-	return im.State == ImportScreening && !im.Screening && (im.Failures >= MaxScreenFailures || im.Spent)
+	return im.State == ImportScreening && !im.Screening &&
+		(im.Failures >= MaxScreenFailures || im.Spent || im.stop != nil && im.stop.Action == ClearRetry)
 }
 
 // due is when the next screen of a held issue may start, the zero time for
@@ -91,9 +93,20 @@ func (im *ImportFact) due() (time.Time, bool) {
 		return time.Time{}, true
 	case im.waitsForPerson():
 		return time.Time{}, false
+	case im.stop != nil:
+		return im.stop.retryAt(), true
 	}
 
 	return im.FailedAt.Add(screenBackoff(im.Failures)), true
+}
+
+func (f *Facts) screenDueAt() (time.Time, bool) {
+	at, due := f.Import.due()
+	if due && !f.Import.Screening && at.Before(f.retryAfterPause) {
+		at = f.retryAfterPause
+	}
+
+	return at, due
 }
 
 // ScreenDue reports whether a screen of the task's issue may start at now: a
@@ -105,7 +118,7 @@ func ScreenDue(f Facts, now time.Time) bool {
 		return false
 	}
 
-	at, ok := f.Import.due()
+	at, ok := f.screenDueAt()
 
 	return ok && !now.Before(at)
 }
@@ -138,6 +151,7 @@ func (f *Facts) imported(e store.Event) {
 		}
 	case ScreenStarted:
 		im.screenTurns = 0
+		im.selection, im.stop = decode[ScreenStartedPayload](e.Payload).Selection, nil
 		im.Screening = im.State == ImportScreening
 	case ScreenEnded:
 		if im.State != ImportScreening {
@@ -148,18 +162,55 @@ func (f *Facts) imported(e store.Event) {
 		im.Screening, im.ScreenedAt = false, e.At
 		im.ScreenCount++
 
+		if p.CostMissing {
+			f.CostMissing++
+		}
+
+		f.recordPause(e.At, p.Failure == OutcomePaused)
+
+		if p.Failure == OutcomePaused && f.pauseAborts < maxPauseAborts {
+			return
+		}
+
 		switch p.Outcome {
 		case ScreenPass:
-			im.State = ImportPassed
+			im.State, im.usageChecks = ImportPassed, 0
 		case ScreenFlag:
+			im.usageChecks = 0
 			im.State, im.Trigger, im.FlaggedAt = ImportFlagged, p.Trigger, e.At
 		default:
 			im.Failures++
 			im.Failure, im.FailedAt, im.Spent = p.Detail, e.At, p.Spent
+
+			switch p.Failure {
+			case OutcomePaused:
+				im.stop = &StopFact{Reason: StopAgentError, Action: ClearRetry}
+				im.Failure = repeatedPauses
+			case OutcomeUsageLimit:
+				a := usageStop(e.At, p.ResetsAt, im.usageChecks, p.Detail)
+				if !a.NextCheck.IsZero() {
+					im.usageChecks++
+				}
+
+				im.stop = &StopFact{Reason: a.Stop, Action: a.Clear, ResetsAt: a.ResetsAt, NextCheck: a.NextCheck}
+
+				im.Failure = a.Explain
+				if im.waitsForPerson() {
+					// The connection may become available before this draft can run.
+					im.Failure = withDetail("Check the account's allowance and retry the screen when usage is available", p.Detail)
+				}
+			case OutcomeRestricted:
+				im.stop = &StopFact{Reason: StopEndpoint, Action: ClearRetry}
+				im.Failure = withDetail(restricted, p.Detail)
+			case OutcomeUnsupported:
+				im.stop = &StopFact{Reason: StopAgentError, Action: ClearRetry}
+				im.Failure = withDetail("Check the review model and supported features, then retry the screen", p.Detail)
+			}
 		}
 	case ScreenRetried:
 		// A person's action: the task's spend counts from here, as after a retry of a stop.
-		im.Failures, im.Spent, f.LastHumanEventID = 0, false, e.ID
+		im.Failures, im.Spent, im.stop, f.LastHumanEventID = 0, false, nil, e.ID
+		im.usageChecks, f.pauseAborts, f.retryAfterPause = 0, 0, time.Time{}
 	case IssueApproved:
 		if im.State == ImportFlagged {
 			im.State = ImportApproved
@@ -376,7 +427,12 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	}
 
 	if f.Import.Screening {
-		return pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Detail: screenCut, Turns: f.Import.screenTurns}})
+		cut := ScreenEndedPayload{
+			Outcome: ScreenIncomplete, Detail: screenCut, Turns: f.Import.screenTurns,
+			CostMissing: f.Import.screenTurns > 0 && f.Import.selection != nil && f.Import.selection.Harness == HarnessCodex,
+		}
+
+		return pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenEnded, actorEngine, cut})
 	}
 
 	p, err := l.Store.Project(ctx, t.ProjectID)
@@ -443,7 +499,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 
 	switch {
 	case ctx.Err() != nil:
-		res.Outcome, res.Detail = ScreenIncomplete, screenCut
+		res.Outcome, res.Detail, res.Failure = ScreenIncomplete, screenCut, ""
 	case err != nil:
 		res.Outcome, res.Detail = ScreenIncomplete, err.Error()
 	case res.Outcome != ScreenPass && res.Outcome != ScreenFlag:
@@ -464,8 +520,15 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	defer discard(staged)
 
 	end := ScreenEndedPayload{
-		Version: res.Version,
+		Version: res.Version, CostMissing: c.Harness == HarnessCodex && (res.Turns > 0 || len(res.Usage) > 0),
 		Outcome: res.Outcome, Detail: res.Detail, Images: len(staged), LeftOut: res.LeftOut, Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
+	}
+
+	if res.Outcome == ScreenIncomplete {
+		end.Failure = res.Failure
+		if res.Failure == OutcomeUsageLimit && res.ResetsAt.After(l.Now()) {
+			end.ResetsAt = res.ResetsAt
+		}
 	}
 
 	if res.Outcome == ScreenFlag {
@@ -484,12 +547,12 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	}
 
 	if _, err := l.Store.AppendKeeping(rctx, taskID, -1, staged, events, res.Usage); err != nil {
-		lost := ScreenEndedPayload{
-			Version: res.Version,
-			Outcome: ScreenIncomplete, Detail: "The screen's images and verdict could not be kept: " + err.Error(), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
+		if end.Outcome != ScreenIncomplete {
+			end.Outcome, end.Trigger, end.Images = ScreenIncomplete, "", 0
+			end.Detail = "The screen's images and verdict could not be kept: " + err.Error()
 		}
 
-		return errors.Join(err, pass.write(rctx, -1, 0, res.Usage, draft{ScreenEnded, actorRunner, lost}))
+		return errors.Join(err, pass.write(rctx, -1, 0, res.Usage, draft{ScreenEnded, actorRunner, end}))
 	}
 
 	return nil
@@ -664,7 +727,7 @@ func screenWait(s Snapshot) (why string, until *time.Time, ok bool) {
 		return "", nil, false
 	}
 
-	at, due := im.due()
+	at, due := f.screenDueAt()
 
 	switch {
 	case im.Screening:

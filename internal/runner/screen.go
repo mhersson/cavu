@@ -338,6 +338,10 @@ func (s *session) screenResult(dr driver.Result, limit error) engine.ScreenResul
 	}
 
 	if dr.Reason != driver.ReasonDone {
+		if s.c.Harness == engine.HarnessCodex {
+			res.Failure, res.ResetsAt = stopped(dr)
+		}
+
 		res.Detail = strings.TrimSpace("The screen's session ended: " + dr.Reason + ". " + s.mask(dr.Detail))
 
 		return res

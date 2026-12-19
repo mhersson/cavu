@@ -495,3 +495,38 @@ func TestRetryRechecksUnconfirmedTurn(t *testing.T) {
 
 	require.Len(t, h.runner.callsOf("work"), 2)
 }
+
+func TestQuotaRetryKeepsReadinessReadOnly(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+	h.withDefaultSwitches()
+	h.runner.works = []step[engine.WorkResult]{
+		{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit}},
+		{res: engine.WorkResult{Outcome: engine.OutcomeBlocked, Questions: []string{"Port?"}}},
+	}
+	h.runner.onCall = func(c call) {
+		if c.method != "work" {
+			return
+		}
+
+		if c.cfg.ThreadID == "" {
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "bound"))
+		}
+
+		require.NoError(t, h.loop.ReserveInference(ctx, c.cfg.Claim, 1))
+	}
+	_, err := h.run(ctx)
+	require.NoError(t, err)
+	h.clock.Advance(engine.UsageLimitFallback)
+	_, err = h.run(ctx)
+	require.NoError(t, err)
+
+	calls := h.runner.callsOf("work")
+	require.Len(t, calls, 2)
+	require.Equal(t, engine.ModeReadiness, calls[1].work.Mode)
+	require.True(t, calls[1].work.Resume)
+	require.Equal(t, "bound", calls[1].cfg.ThreadID)
+	require.NotEqual(t, calls[0].cfg.MessageID, calls[1].cfg.MessageID)
+	require.Equal(t, engine.StopQuestion, h.lastStop().Reason)
+}

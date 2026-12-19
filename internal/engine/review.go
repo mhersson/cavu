@@ -97,7 +97,7 @@ func unaddressed(open []Finding, addressed []bool) []Finding {
 func reviewLoop(s Snapshot, f Facts) Action {
 	r := f.Review
 
-	if r.Halt != nil {
+	if r.Halt != nil && r.Halt.Outcome != OutcomePaused {
 		if a, ok := sessionStop(r.Halt, s); ok {
 			return a
 		}

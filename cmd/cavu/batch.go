@@ -226,7 +226,7 @@ func printBatch(w io.Writer, v engine.BatchView) {
 	}
 
 	fmt.Fprintf(w, "branch:  %s\nduration: %s\n", v.Branch, (time.Duration(v.DurationMS) * time.Millisecond).Round(time.Second))
-	printCost(w, v.CostEstimateUSD, v.CostMissingSessions)
+	printCost(w, v.Estimate)
 }
 
 // batchEdit changes only the name and the list of tasks it is given; --tasks

@@ -57,7 +57,11 @@ func TestCodexIssueScreen(t *testing.T) {
 		mockresponses.Step{Command: "touch /home/agent/from-issue"},
 		mockresponses.Step{Text: `{"verdict":"pass","trigger":"unexpected"}`},
 		mockresponses.Step{Text: `{"verdict":"flag","trigger":"command"}`},
-		mockresponses.Step{Text: `{"verdict":"pass","trigger":""}`})
+		mockresponses.Step{Text: `{"verdict":"pass","trigger":""}`},
+		mockresponses.Step{Status: 429, ErrorCode: "rate_limit_exceeded"},
+		mockresponses.Step{Status: 429, ErrorCode: "subscription_sharing_usage_limit_exceeded"},
+		mockresponses.Step{ErrorCode: "subscription_sharing_usage_limit_exceeded"},
+		mockresponses.Step{Status: 400, ErrorCode: "subscription_sharing_unsupported_capability"})
 	image := sandboxtest.ResponsesImage(t, rt, claudecode.Version, claudecode.SHA512, api.Host)
 	r := runner.NewWithDrivers(rt, runner.Drivers{Codex: observedScreen{codex.New("test"), t}}, nil)
 
@@ -102,5 +106,21 @@ func TestCodexIssueScreen(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, bytes.Contains(raw, []byte("report-marker")))
 		assert.False(t, bytes.Contains(raw, []byte(sc.Repo.Access.Token)))
+	}
+
+	open := r.OpenInference
+	r = runner.NewWithDrivers(rt, runner.Drivers{Codex: codex.New("test")}, nil)
+	r.OpenInference = open
+
+	for i, want := range []string{engine.OutcomeEndpointFailed, engine.OutcomeUsageLimit, engine.OutcomeUsageLimit, engine.OutcomeUnsupported} {
+		sc.Claim.ID = "failed-" + strconv.Itoa(i)
+		result, err := r.Screen(t.Context(), sc)
+		require.NoError(t, err)
+		require.Equal(t, engine.ScreenIncomplete, result.Outcome)
+		require.Equal(t, want, result.Failure)
+		require.Contains(t, result.Detail, "req_fixture")
+		require.NotContains(t, result.Detail, "private-marker")
+		require.Equal(t, 1, result.Turns)
+		require.Len(t, api.Requests(), 5+i)
 	}
 }

@@ -167,16 +167,18 @@ func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask fu
 
 // session is one agent session of a Work or Review call, and what the sidecar reported during it.
 type session struct {
-	c        engine.RunConfig
-	st       *run
-	mask     func(string) string
-	progress func(engine.Progress)
-	version  string
-	admitted int
-	deadline time.Time
-	failure  string
-	proxied  map[string]store.Usage       // the proxy's sums per model
-	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
+	c          engine.RunConfig
+	st         *run
+	mask       func(string) string
+	progress   func(engine.Progress)
+	version    string
+	admitted   int
+	deadline   time.Time
+	failure    string
+	diagnostic proxy.Diagnostic
+	draining   bool
+	proxied    map[string]store.Usage       // the proxy's sums per model
+	denied     []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
 
 	mu  sync.Mutex
 	cut context.CancelCauseFunc // ends the driver's run in flight; nil while none runs
@@ -226,7 +228,7 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 	}
 
 	if err != nil {
-		return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+		return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 	}
 
 	res := s.result(dr, w.Mode)
@@ -239,12 +241,12 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 	if res.Outcome == engine.OutcomeDone {
 		if s.c.Harness == engine.HarnessCodex {
 			if err := s.st.replaceAgent(ctx); err != nil {
-				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+				return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 			}
 		}
 
 		if err := s.freeze(ctx, &res); err != nil {
-			return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+			return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 		}
 	}
 
@@ -643,10 +645,14 @@ func (s *session) line(l sidecar.Line) {
 		s.proxied[l.Usage.Model] = u
 	case "inference":
 		s.mu.Lock()
-		// A screen has a single request. Its proxy failure can arrive
-		// while the helper is exiting and the runner drains the sidecar.
-		if (s.cut != nil || s.c.Claim.Screen) && s.failure == "" {
+		// A failed invocation's last diagnostic may arrive during teardown.
+		late := s.draining && l.Error != proxy.Revoked && (l.Error != proxy.Unavailable || l.Diagnostic != nil && l.Diagnostic.Status >= 400)
+		if s.failure == "" && (s.cut != nil || late) {
 			s.failure = l.Error
+			if l.Diagnostic != nil {
+				s.diagnostic = l.Diagnostic.Safe(l.Error)
+			}
+
 			if s.cut != nil {
 				s.cut(errInference)
 			}
@@ -673,6 +679,12 @@ func stopped(dr driver.Result) (string, time.Time) {
 		return engine.OutcomeUsageLimit, time.Time{}
 	case driver.ReasonMaxTurns:
 		return engine.OutcomeMaxTurns, time.Time{}
+	case driver.ReasonUnsupported:
+		return engine.OutcomeUnsupported, time.Time{}
+	case driver.ReasonPaused:
+		return engine.OutcomePaused, time.Time{}
+	case driver.ReasonRestricted:
+		return engine.OutcomeRestricted, time.Time{}
 	case driver.ReasonAuth, driver.ReasonEndpoint:
 		return engine.OutcomeEndpoint, time.Time{}
 	case driver.ReasonEndpointFailed:

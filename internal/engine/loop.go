@@ -846,8 +846,8 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 
 	if q := f.pending; q != nil && q.request.Role != RoleReview {
 		w = q.request
-	} else if f.unbound != nil && w.Mode == ModeContinue && w.SessionID == f.unbound.SessionID {
-		w = *f.unbound
+	} else if f.retryWork != nil && w.Mode == ModeContinue && w.SessionID == f.retryWork.SessionID {
+		w = *f.retryWork
 	} else {
 		if a.Fresh {
 			w.Role = RoleStrong
@@ -1130,12 +1130,14 @@ func writeArtifact(dir, name string, data []byte) (string, error) {
 // session it cut. While ctx is done the error is not a fault: the usage is kept
 // on a session_cut event, the claim stays pending and the next RunTask redoes it.
 func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Usage, cause error) error {
+	missing := o.cfg.Harness == HarnessCodex && (turns > 0 || len(usage) > 0)
 	if err := ctx.Err(); err != nil {
 		if len(usage) == 0 && o.cfg.Claim.ID == "" {
 			return err
 		}
 
-		if werr := p.result(ctx, o, usage, draft{SessionCut, actorRunner, SessionCutPayload{Turns: turns}}); werr != nil {
+		cut := SessionCutPayload{Turns: turns, CostMissing: missing}
+		if werr := p.result(ctx, o, usage, draft{SessionCut, actorRunner, cut}); werr != nil {
 			return errors.Join(err, werr)
 		}
 
@@ -1150,12 +1152,12 @@ func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Us
 
 	return p.halt(ctx, -1, o.task, run, StoppedPayload{
 		Reason: StopSandbox, Explanation: line(p.mask("The runner failed: " + cause.Error())), Action: ClearRetry,
-		Detail: cause.Error(),
+		Detail: cause.Error(), CostMissing: missing,
 	}, usage)
 }
 
 func stopPayload(a Action) StoppedPayload {
-	return StoppedPayload{Reason: a.Stop, Explanation: a.Explain, Action: a.Clear, ResetsAt: a.ResetsAt, Fault: a.Fault, Why: a.Why}
+	return StoppedPayload{Reason: a.Stop, Explanation: a.Explain, Action: a.Clear, ResetsAt: a.ResetsAt, NextCheck: a.NextCheck, Fault: a.Fault, Why: a.Why}
 }
 
 // halt records a stop and usage tied to it, with the run's end when the stop

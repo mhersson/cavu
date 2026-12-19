@@ -335,8 +335,8 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 		}
 
 		s.mu.Lock()
-		if st := snap.Facts.OpenStop; st != nil {
-			s.stops[id] = pausedTask{*st, snap.Selection}
+		if st := snap.Facts.pause(snap.Selection); st != nil {
+			s.stops[id] = *st
 		} else {
 			delete(s.stops, id)
 		}

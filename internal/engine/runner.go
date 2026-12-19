@@ -380,6 +380,8 @@ type ScreenConfig struct {
 type ScreenResult struct {
 	Version                  string // the executable that started the screen
 	Outcome, Trigger, Detail string
+	Failure                  string // the session outcome that prevented a verdict
+	ResetsAt                 time.Time
 	Images                   []TaskImage
 	LeftOut                  int // the issue's images left out, as larger than a task's image may be or no image a task may have
 	Turns                    int

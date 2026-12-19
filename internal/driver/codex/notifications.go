@@ -118,7 +118,7 @@ func (r *session) failed(e *turnError) error {
 
 	switch kind {
 	case "unauthorized":
-		r.res.Reason = driver.ReasonAuth
+		r.res.Reason = driver.ReasonRestricted
 
 		return ErrReconnect
 	case "usageLimitExceeded":
@@ -130,11 +130,11 @@ func (r *session) failed(e *turnError) error {
 
 		return errors.New("the Codex service is unavailable, retry later")
 	case "modelNotFound":
-		r.res.Reason = driver.ReasonEndpoint
+		r.res.Reason = driver.ReasonUnsupported
 
 		return errors.New("the selected Codex model is unavailable, check its name and account access")
 	case "badRequest":
-		r.res.Reason = driver.ReasonEndpoint
+		r.res.Reason = driver.ReasonUnsupported
 		if len(r.spec.Images) > 0 {
 			return errImage
 		}

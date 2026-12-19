@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -36,14 +35,15 @@ type inferenceRoute struct {
 	policy    proxy.Policy
 	authorize proxy.Authorize
 	usage     func(proxy.Usage)
-	failure   func(string)
+	failure   func(string, proxy.Diagnostic)
 	transport http.RoundTripper
 	queue     chan struct{}
 	active    chan struct{}
 	sequence  int
+	failed    bool
 }
 
-func Inference(p proxy.Policy, authorize proxy.Authorize, usage func(proxy.Usage), failure func(string)) (http.Handler, error) {
+func Inference(p proxy.Policy, authorize proxy.Authorize, usage func(proxy.Usage), failure func(string, proxy.Diagnostic)) (http.Handler, error) {
 	if p.ID == "" || p.StandIn == "" || p.Model == "" || p.Limit < 1 || p.Deadline.IsZero() ||
 		(p.Screen && (p.WebTools || p.Limit != 1)) || authorize == nil {
 		return nil, errors.New("invalid inference grant")
@@ -133,7 +133,7 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || h.failed {
 		w.WriteHeader(http.StatusForbidden)
 
 		return
@@ -185,71 +185,77 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer res.Body.Close()
 
-	if res.StatusCode != http.StatusOK {
-		data, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-		if ctx.Err() == nil {
-			h.fail(w, responseFailure(res.StatusCode, data))
-		}
-
-		return
+	d := proxy.Diagnostic{Status: res.StatusCode}
+	if ids := res.Header.Values("X-Request-Id"); len(ids) == 1 {
+		d.RequestID = ids[0]
 	}
 
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if kind != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
-		h.fail(w, proxy.Unavailable)
 
-		return
+	var (
+		started bool
+		reason  string
+	)
+
+	switch {
+	case res.StatusCode != http.StatusOK:
+		data, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+		if err != nil || len(data) > 64<<10 {
+			data = nil
+		}
+
+		reason = responseFailure(&d, data)
+	case kind != "text/event-stream" || res.Header.Get("Content-Encoding") != "":
+		reason = proxy.Unavailable
+	default:
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+
+		started, reason = h.stream(w, res.Body, auth.Token, &d)
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-
-	started, reason := h.stream(w, res.Body, auth.Token)
 	if reason != "" && ctx.Err() == nil {
-		if !started {
-			h.fail(w, reason)
-		} else if h.failure != nil {
-			h.failure(reason)
+		if started {
+			w = nil // The status is committed. End the stream without an error body.
 		}
+
+		for _, field := range []*string{&d.Code, &d.Param, &d.RequestID} {
+			if strings.Contains(*field, auth.Token) || strings.Contains(*field, h.policy.StandIn) {
+				*field = ""
+			}
+		}
+
+		h.report(w, reason, d)
 	}
 }
 
 func (h *inferenceRoute) fail(w http.ResponseWriter, reason string) {
+	h.report(w, reason, proxy.Diagnostic{})
+}
+
+func (h *inferenceRoute) report(w http.ResponseWriter, reason string, d proxy.Diagnostic) {
+	// The host revokes the grant on failure. Deny a queued call even if
+	// it wakes before that revocation reaches the sidecar.
+	h.failed = true
+
 	var status int
 
 	switch reason {
-	case proxy.LimitReached, proxy.UsageLimit:
+	case proxy.LimitReached, proxy.UsageLimit, proxy.Throttled:
 		status = http.StatusTooManyRequests
 	case proxy.InvalidRequest:
 		status = http.StatusBadRequest
-	case proxy.Reconnect, proxy.Revoked:
+	case proxy.Reconnect, proxy.RejectedToken, proxy.Restricted, proxy.Revoked, proxy.Paused, proxy.Registration:
 		status = http.StatusForbidden
 	default:
 		reason, status = proxy.Unavailable, http.StatusBadGateway
 	}
 
 	if h.failure != nil {
-		h.failure(reason)
+		h.failure(reason, d.Safe(reason))
 	}
 
-	w.WriteHeader(status)
-}
-
-func responseFailure(status int, data []byte) string {
-	var res struct {
-		Error struct{ Code string }
-		Code  string
-	}
-
-	_ = json.Unmarshal(data, &res)
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return proxy.Reconnect
-	case res.Error.Code == "usage_limit_reached" || res.Code == "usage_limit_reached":
-		return proxy.UsageLimit
-	case status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout:
-		return proxy.InvalidRequest
-	default:
-		return proxy.Unavailable
+	if w != nil {
+		w.WriteHeader(status)
 	}
 }

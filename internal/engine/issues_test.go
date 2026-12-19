@@ -864,6 +864,138 @@ func TestScreenWaitsOnlyForItsSelectedEndpoint(t *testing.T) {
 	assert.Equal(t, engine.HarnessClaudeCode, calls[0].screen.Harness)
 }
 
+func TestScreenFailureFollowsItsConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure string
+		reset, wait   time.Duration
+		shared        bool
+	}{
+		{"quota", engine.OutcomeUsageLimit, time.Hour, time.Hour, true},
+		{"no reset", engine.OutcomeUsageLimit, 0, engine.UsageLimitFallback, true},
+		{"past reset", engine.OutcomeUsageLimit, -time.Hour, engine.UsageLimitFallback, true},
+		{"throttle", engine.OutcomeEndpointFailed, 0, time.Minute, false},
+		{"restricted", engine.OutcomeRestricted, 0, 0, true},
+		{"unsupported", engine.OutcomeUnsupported, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			h := newHarness(t)
+			h.importOn(false)
+			h.clock.Advance(time.Minute)
+			h.deliver(issueAt(7, 7, h.clock.Now()))
+			h.selectCodex()
+			task := h.imported(7)
+
+			res := engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: tc.failure}
+			if tc.reset != 0 {
+				res.ResetsAt = h.clock.Now().Add(tc.reset)
+			}
+
+			h.screen(task.ID, res)
+			end := payloadOf[engine.ScreenEndedPayload](t, h.recordedOf(task.ID, engine.ScreenEnded)[0])
+			require.Equal(t, tc.failure, end.Failure)
+			require.Equal(t, tc.reset <= 0, end.ResetsAt.IsZero())
+
+			snap, err := h.loop.Snapshot(ctx, task.ID)
+			require.NoError(t, err)
+			require.Zero(t, snap.Facts.CostMissing)
+			require.Equal(t, tc.wait == 0, engine.NeedsYou(snap))
+			require.False(t, engine.ScreenDue(snap.Facts, snap.Now))
+
+			if tc.wait > 0 {
+				require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(tc.wait-time.Second)))
+				require.True(t, engine.ScreenDue(snap.Facts, snap.Now.Add(tc.wait)))
+			} else {
+				require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(24*time.Hour)))
+			}
+
+			h.set("harness", engine.HarnessClaudeCode)
+
+			var p engine.Pauses
+			require.NoError(t, p.Read(ctx, h.store))
+			pause := p.Of(h.task.ID, snap.Selection)
+			require.Equal(t, tc.shared, pause != (engine.Pause{}))
+			require.Zero(t, p.Of(h.task.ID, nil))
+
+			if tc.shared && tc.wait > 0 {
+				require.True(t, snap.Now.Add(tc.wait).Equal(pause.LimitedUntil))
+			}
+
+			r := h.schedule(func(s *engine.Scheduler) { s.Only = func(store.Task) bool { return false } })
+			r.passes(t, 2)
+			require.Equal(t, pause, r.Paused(h.task.ID, snap.Selection))
+			require.Zero(t, r.Paused(h.task.ID, nil))
+			require.NoError(t, r.stop())
+			require.NoError(t, h.loop.Retry(ctx, task.ID))
+			require.NoError(t, p.Read(ctx, h.store))
+			require.Zero(t, p.Of(h.task.ID, snap.Selection))
+		})
+	}
+}
+
+func TestScreenQuotaChecksExcludeOtherFailuresAndPauses(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	h.selectCodex()
+	id := h.imported(7).ID
+
+	var hold engine.Pause
+
+	h.loop.Paused = func(int64, *engine.Selection) engine.Pause { return hold }
+	h.runner.onCall = func(c call) {
+		if c.method == "screen" {
+			hold = engine.Pause{EndpointTask: h.task.ID}
+			require.ErrorIs(t, h.loop.ReserveInference(ctx, c.screen.Claim, 1), engine.ErrInferencePaused)
+		}
+	}
+	h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomePaused})
+	h.screen(id)
+	require.Len(t, h.runner.callsOf("screen"), 1)
+	require.Zero(t, h.viewOf(id, nil).Issue.Failures)
+
+	snap, err := h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+
+	var p engine.Pauses
+	require.NoError(t, p.Read(ctx, h.store))
+	require.Zero(t, p.Of(h.task.ID, snap.Selection))
+	hold, h.runner.onCall = engine.Pause{}, nil
+	h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomePaused})
+	snap, err = h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+	require.False(t, engine.ScreenDue(snap.Facts, snap.Now))
+	h.clock.Advance(time.Minute)
+	require.True(t, engine.ScreenDue(snap.Facts, h.clock.Now()))
+
+	for _, failure := range []string{engine.OutcomeEndpointFailed, ""} {
+		h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: failure})
+		h.clock.Advance(2 * time.Minute)
+	}
+
+	quota := engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomeUsageLimit}
+	h.screen(id, quota)
+	require.Equal(t, engine.NeedsScreen, h.viewOf(id, nil).Needs)
+	require.NoError(t, p.Read(ctx, h.store))
+	require.True(t, p.Of(h.task.ID, snap.Selection).LimitedUntil.Equal(h.clock.Now().Add(engine.UsageLimitFallback)))
+	snap, err = h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+	require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(2*engine.UsageLimitFallback)))
+	require.Nil(t, h.viewOf(id, nil).WaitingUntil)
+	require.NoError(t, h.loop.Retry(ctx, id))
+
+	for i := range engine.MaxScreenFailures {
+		h.screen(id, quota)
+		require.NoError(t, p.Read(ctx, h.store))
+		pause := p.Of(h.task.ID, snap.Selection)
+		require.Equal(t, id, pause.LimitedBy)
+		require.Equal(t, i == engine.MaxScreenFailures-1, pause.LimitedUntil.IsZero())
+		h.clock.Advance(engine.UsageLimitFallback)
+	}
+}
+
 // lookHeld starts a look for the project's new issues that waits, once the
 // forge was asked, until the returned release is called or t ends. end gives
 // what the look ended with; each wait fails t after wait.

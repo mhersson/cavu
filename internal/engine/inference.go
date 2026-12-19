@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrInferenceLimit = errors.New("the action has used all its model requests")
-	ErrInferenceStale = errors.New("the model request no longer belongs to a live action")
+	ErrInferenceLimit  = errors.New("the action has used all its model requests")
+	ErrInferenceStale  = errors.New("the model request no longer belongs to a live action")
+	ErrInferencePaused = errors.New("another task has paused this connection")
 )
 
 // InferenceClaim binds requests to one action, even when several actions
@@ -120,6 +121,14 @@ func (l *Loop) recordInference(ctx context.Context, claim InferenceClaim, sequen
 
 		if err := l.checkConnection(ctx, HarnessCodex, claim.Connection); err != nil {
 			return errors.Join(ErrInferenceStale, err)
+		}
+
+		// A peer may have paused the connection since this session started.
+		if binding == nil && l.Paused != nil {
+			sel := &Selection{Harness: HarnessCodex, Mode: "subscription", Connection: claim.Connection}
+			if pause := l.Paused(claim.TaskID, sel); pause.EndpointTask != 0 || pause.limited(l.Now()) {
+				return ErrInferencePaused
+			}
 		}
 
 		event := store.Event{RunID: claim.RunID, At: l.Now(), Actor: actorEngine, Type: TurnReserved}

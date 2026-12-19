@@ -203,7 +203,7 @@ func TestInferenceForwardsOnlyFreshHeaders(t *testing.T) {
 	var usage []proxy.Usage
 
 	h.usage = func(u proxy.Usage) { usage = append(usage, u) }
-	h.failure = func(reason string) { t.Fatalf("unexpected failure %q", reason) }
+	h.failure = func(reason string, _ proxy.Diagnostic) { t.Fatalf("unexpected failure %q", reason) }
 
 	for range 2 {
 		req := inferenceRequest(t, `{"client_metadata":{"host":"private"},`+requestBody[1:])
@@ -258,7 +258,7 @@ func TestInferenceLastAnswer(t *testing.T) {
 	})
 	events := make(chan string, 3)
 	h.usage = func(proxy.Usage) { events <- "usage" }
-	h.failure = func(reason string) { events <- reason }
+	h.failure = func(reason string, _ proxy.Diagnostic) { events <- reason }
 
 	done := make(chan int, 2)
 
@@ -301,7 +301,7 @@ func TestInferenceDenialsAndDisconnect(t *testing.T) {
 
 		var got string
 
-		h.failure = func(reason string) { got = reason }
+		h.failure = func(reason string, _ proxy.Diagnostic) { got = reason }
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, inferenceRequest(t, requestBody))
 		require.GreaterOrEqual(t, w.Code, 400)
@@ -330,10 +330,18 @@ func TestInferenceUpstreamFailures(t *testing.T) {
 		{0, "", "", proxy.Unavailable},
 		{307, "", "private-token", proxy.Unavailable},
 		{401, "", "private-token", proxy.Reconnect},
+		{403, "", "private-token", proxy.Restricted},
+		{503, "", `{"error":{"code":"token_revoked"}}`, proxy.Unavailable},
+		{503, "", `{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}`, proxy.Unavailable},
 		{429, "", `{"error":{"code":"usage_limit_reached","message":"hidden-message"}}`, proxy.UsageLimit},
-		{429, "", "hidden-message", proxy.Unavailable},
+		{429, "", `{"error":{"message":"subscription_sharing_usage_limit_exceeded"}}`, proxy.Throttled},
+		{429, "", `{"error":{"code":null,"code":"usage_limit_reached"}}`, proxy.Throttled},
+		{429, "", "hidden-message", proxy.Throttled},
 		{200, "application/json", "private-token", proxy.Unavailable},
 		{200, "text/event-stream", `data: {"type":"error","message":"hidden-message"}`, proxy.Unavailable},
+		{200, "text/event-stream", `data: {"type":"error","status":429,"message":"hidden-message"}`, proxy.Throttled},
+		{200, "text/event-stream", `data: {"type":"error","code":"model_not_found"}`, proxy.InvalidRequest},
+		{200, "text/event-stream", `data: {"type":"error","error":{"code":"invalid_json_schema"}}`, proxy.InvalidRequest},
 		{200, "text/event-stream", `data: {"type":"response.failed","response":{"error":{"code":"usage_limit_reached","message":"hidden-message"}}}`, proxy.UsageLimit},
 		{200, "text/event-stream", `data: {"type":"response.completed","response":{"status":"failed"}}`, proxy.Unavailable},
 		{200, "text/event-stream", `data: {"type":"response.output_text.delta","delta":"private-token"}`, proxy.Unavailable},
@@ -360,7 +368,7 @@ func TestInferenceUpstreamFailures(t *testing.T) {
 
 		var got string
 
-		h.failure = func(reason string) { got = reason }
+		h.failure = func(reason string, _ proxy.Diagnostic) { got = reason }
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, inferenceRequest(t, requestBody))
 		require.Equal(t, 1, forwards)
@@ -368,6 +376,135 @@ func TestInferenceUpstreamFailures(t *testing.T) {
 		require.Empty(t, w.Header().Get("Location"))
 		require.NotContains(t, w.Body.String(), "private-token")
 		require.NotContains(t, w.Body.String(), "hidden-message")
+	}
+}
+
+func TestInferenceStructuredFailures(t *testing.T) {
+	reset := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+
+	for _, tc := range []struct {
+		status     int
+		code, want string
+	}{
+		{403, "subscription_sharing_user_not_eligible", proxy.Restricted},
+		{403, "chatpass_v2_scope_not_authorized", proxy.Restricted},
+		{403, "chatpass_v2_invalid_authorization_context", proxy.Restricted},
+		{429, "subscription_sharing_usage_limit_exceeded", proxy.UsageLimit},
+		{429, "rate_limit_exceeded", proxy.Throttled},
+		{503, "subscription_sharing_usage_unavailable", proxy.Unavailable},
+		{503, "subscription_sharing_user_unavailable", proxy.Unavailable},
+		{400, "subscription_sharing_unsupported_capability", proxy.InvalidRequest},
+		{403, "subscription_sharing_route_not_supported", proxy.InvalidRequest},
+		{404, "model_not_found", proxy.InvalidRequest},
+		{401, "subscription_sharing_invalid_user", proxy.Reconnect},
+		{401, "token_revoked", proxy.RejectedToken},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			for _, status := range []int{tc.status, http.StatusOK} {
+				fields := `{"code":"` + tc.code + `","message":"private-token","param":"tools[0].type","resets_at":` + strconv.FormatInt(reset.Unix(), 10) + `}`
+
+				body := `{"error":` + fields + `}`
+				if status == http.StatusOK {
+					body = screenCreated + screenEvent("failed", `"response":`+body) + terminal
+				}
+
+				p := samplePolicy()
+				p.Limit = 2
+				calls, reports := 0, 0
+				h := routeFor(t, p, func(context.Context, int) proxy.Authorization {
+					calls++
+
+					return proxy.Authorization{Token: "private-token"}
+				}, func(*http.Request) (*http.Response, error) {
+					res := streamReply(body)
+					res.StatusCode = status
+					res.Header.Set("X-Request-Id", "req_123")
+
+					return res, nil
+				})
+
+				h.failure = func(reason string, d proxy.Diagnostic) {
+					reports++
+
+					require.Equal(t, tc.want, reason)
+
+					want := proxy.Diagnostic{Status: status, Code: tc.code, Param: "tools[0].type", RequestID: "req_123"}
+					if reason == proxy.UsageLimit {
+						want.ResetsAt = reset
+					}
+
+					require.Equal(t, want, d)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, inferenceRequest(t, requestBody))
+				require.Empty(t, w.Header().Get("X-Request-Id"))
+
+				if status == http.StatusOK {
+					require.Equal(t, screenCreated, w.Body.String())
+				} else {
+					require.Empty(t, w.Body.String())
+				}
+
+				h.ServeHTTP(httptest.NewRecorder(), inferenceRequest(t, requestBody))
+				require.Equal(t, 1, calls)
+				require.Equal(t, 1, reports)
+			}
+		})
+	}
+}
+
+func TestInferenceDiagnosticDoesNotEcho(t *testing.T) {
+	h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization {
+		return proxy.Authorization{Token: "req_private"}
+	}, func(*http.Request) (*http.Response, error) {
+		res := streamReply(`{"error":{"code":"req_private","param":"text.format.schema.private","message":"req_private"}}`)
+		res.StatusCode = http.StatusBadRequest
+		res.Header.Set("X-Request-Id", "req_private")
+
+		return res, nil
+	})
+
+	var got proxy.Diagnostic
+
+	h.failure = func(reason string, d proxy.Diagnostic) {
+		require.Equal(t, proxy.InvalidRequest, reason)
+
+		got = d
+	}
+	h.ServeHTTP(httptest.NewRecorder(), inferenceRequest(t, requestBody))
+	require.Equal(t, proxy.Diagnostic{Status: 400}, got)
+}
+
+func TestInferenceFailedStreamUsage(t *testing.T) {
+	for _, kind := range []string{"failed", "incomplete"} {
+		for _, tc := range []struct {
+			usage string
+			valid bool
+		}{
+			{`{"input_tokens":15,"input_tokens_details":{"cached_tokens":8},"output_tokens":2}`, true},
+			{`{"input_tokens":1,"input_tokens_details":{"cached_tokens":2},"output_tokens":1}`, false},
+			{`{"input_tokens":2,"output_tokens":-1}`, false},
+			{`{"input_tokens":1,"output_tokens":9223372036854775807}`, false},
+			{`{"input_tokens":2}`, false},
+			{`{"input_tokens":2,"output_tokens":"bad"}`, false},
+		} {
+			h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization {
+				return proxy.Authorization{Token: "private-token"}
+			}, func(*http.Request) (*http.Response, error) {
+				return streamReply(screenCreated + screenEvent(kind, `"response":{"status":"`+kind+`","usage":`+tc.usage+`}`) + terminal), nil
+			})
+
+			var got []proxy.Usage
+
+			h.usage = func(u proxy.Usage) { got = append(got, u) }
+			h.ServeHTTP(httptest.NewRecorder(), inferenceRequest(t, requestBody))
+
+			if tc.valid {
+				require.Equal(t, []proxy.Usage{{Model: "my-model", Input: 7, CacheRead: 8, Output: 2}}, got)
+			} else {
+				require.Empty(t, got)
+			}
+		}
 	}
 }
 
@@ -414,10 +551,28 @@ func TestInferenceCancellationBeforeHeaders(t *testing.T) {
 
 				return nil, r.Context().Err()
 			})
-			h.failure = func(code string) { t.Errorf("unexpected failure %q", code) }
+			h.failure = func(code string, _ proxy.Diagnostic) { t.Errorf("unexpected failure %q", code) }
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, inferenceRequest(t, requestBody).WithContext(ctx))
 			require.Equal(t, http.StatusForbidden, w.Code)
 		})
+	}
+}
+
+func TestIncompleteOutputIsNotRetriedAsAnOutage(t *testing.T) {
+	for _, reason := range []string{"max_output_tokens", "content_filter"} {
+		h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization { return proxy.Authorization{Token: "private-token"} }, func(*http.Request) (*http.Response, error) {
+			return streamReply(screenCreated + screenEvent("incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"`+reason+`"}}`)), nil
+		})
+
+		var failure string
+
+		h.failure = func(kind string, d proxy.Diagnostic) {
+			failure = kind
+
+			require.Equal(t, reason, d.Code)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), inferenceRequest(t, requestBody))
+		require.Equal(t, proxy.InvalidRequest, failure)
 	}
 }

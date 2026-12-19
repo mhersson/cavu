@@ -368,7 +368,7 @@ func TestDriverBlockedPipes(t *testing.T) {
 func TestDriverServiceErrors(t *testing.T) {
 	for kind, want := range map[string]string{
 		"usageLimitExceeded": driver.ReasonUsageLimit, "rateLimitExceeded": driver.ReasonEndpointFailed,
-		"unauthorized": driver.ReasonAuth, "modelNotFound": driver.ReasonEndpoint,
+		"unauthorized": driver.ReasonRestricted, "modelNotFound": driver.ReasonUnsupported,
 	} {
 		f := newServer(t, started, `{"method":"error","params":{"threadId":"saved","turnId":"active","willRetry":false,"error":{"message":"private","codexErrorInfo":"`+kind+`"}}}`)
 		result := f.run(t, testSpec())
@@ -385,8 +385,8 @@ func TestDriverImageErrorAttribution(t *testing.T) {
 		kind, reason string
 		image        bool
 	}{
-		{"badRequest", driver.ReasonEndpoint, true},
-		{"modelNotFound", driver.ReasonEndpoint, false},
+		{"badRequest", driver.ReasonUnsupported, true},
+		{"modelNotFound", driver.ReasonUnsupported, false},
 		{"other", driver.ReasonCrashed, false},
 	} {
 		r := session{spec: s, res: driver.Result{Reason: driver.ReasonCrashed}}

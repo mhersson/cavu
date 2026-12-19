@@ -7,6 +7,7 @@ import type { Batch, BatchMark, Issue, TaskEvent, Task as TaskView } from '../..
 import AddToBatch from '../../components/AddToBatch.tsx'
 import { held, holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
+import { Estimate, EstimateSummary, MissingCost } from '../../components/Estimate.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
 import { GitHubIcon, ListIcon, SymbolIcon } from '../../components/icons.tsx'
@@ -45,16 +46,11 @@ function Cost({ task }: { task: TaskView }) {
     <section>
       <h3><SymbolIcon name="spend" />Cost and use</h3>
       <dl className="kv">
-        <dt>Estimate</dt>
-        <dd>
-          {usd(task.cost_estimate_usd)} <span className="small">from list prices, not a bill</span>
-        </dd>
+        <Estimate view={task} />
         <dt>Time</dt>
         <dd>{duration(task.duration_ms)}</dd>
       </dl>
-      {task.cost_missing_sessions > 0 && (
-        <p className="small">The estimate leaves out {task.cost_missing_sessions} {task.cost_missing_sessions === 1 ? 'session' : 'sessions'} without a cost.</p>
-      )}
+      <MissingCost view={task} />
       {task.usage.length > 0 && (
         <div className="usage-scroll">
           <table className="usage">
@@ -358,7 +354,7 @@ function Page({ id }: { id: number }) {
   const wait = !task.needs_you && task.waiting && (
     <>
       {task.waiting}
-      {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
+      {task.waiting_until && (task.stop?.next_check === task.waiting_until ? ` Next check at ${clock(task.waiting_until)}.` : ` Until ${clock(task.waiting_until)}.`)}
     </>
   )
   const addButton = whyNot(task, task.dependencies.length) === '' && (
@@ -400,7 +396,7 @@ function Page({ id }: { id: number }) {
     </button>
   )
   const set = (key: 'title' | 'body' | 'depends', value: string) => setEdit((e) => e && { ...e, [key]: value })
-  const cost = usd(task.cost_estimate_usd) + ' estimated'
+  const cost = <EstimateSummary view={task} />
   const fold = (title: string, has: unknown, facts: ReactNode) =>
     has ? (
       <details className="acc">

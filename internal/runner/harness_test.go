@@ -270,7 +270,7 @@ func TestGrantRevocationAndNewInvocation(t *testing.T) {
 }
 
 func TestInferenceRefusalOverridesDriverSuccess(t *testing.T) {
-	for reason, outcome := range map[string]string{proxy.LimitReached: engine.OutcomeMaxTurns, proxy.UsageLimit: engine.OutcomeUsageLimit, proxy.Reconnect: engine.OutcomeEndpoint, proxy.Unavailable: engine.OutcomeEndpointFailed} {
+	for reason, outcome := range map[string]string{proxy.LimitReached: engine.OutcomeMaxTurns, proxy.UsageLimit: engine.OutcomeUsageLimit, proxy.Reconnect: engine.OutcomeRestricted, proxy.Unavailable: engine.OutcomeEndpointFailed, proxy.Paused: engine.OutcomePaused, proxy.Registration: engine.OutcomeRestricted, proxy.InvalidRequest: engine.OutcomeUnsupported, proxy.Restricted: engine.OutcomeRestricted, proxy.Throttled: engine.OutcomeEndpointFailed} {
 		f, c := newFake(), codexConfig()
 		d := &fakeAgent{results: []driver.Result{readyResult()}}
 		r := f.runner()
@@ -441,8 +441,100 @@ func TestScreenPreservesFailureDuringProxyDrain(t *testing.T) {
 	s := session{c: codexConfig()}
 	s.line(sidecar.Line{Type: "inference", Error: proxy.Revoked})
 	require.Empty(t, s.failure)
+	s.draining = true
+	s.line(sidecar.Line{Type: "inference", Error: proxy.Revoked})
+	require.Empty(t, s.failure)
 	s.c.Claim.Screen = true
+	s.line(sidecar.Line{Type: "inference", Error: proxy.Unavailable})
+	require.Empty(t, s.failure)
 	s.line(sidecar.Line{Type: "inference", Error: proxy.UsageLimit})
 	s.line(sidecar.Line{Type: "inference", Error: proxy.Revoked})
 	require.Equal(t, proxy.UsageLimit, s.failure)
+}
+
+func TestSubscriptionFailureDiagnostics(t *testing.T) {
+	for _, failure := range []string{proxy.UsageLimit, proxy.RejectedToken, proxy.Throttled, proxy.InvalidRequest} {
+		t.Run(failure, func(t *testing.T) {
+			f, c := newFake(), codexConfig()
+			reset := time.Now().UTC().Add(time.Hour)
+			d := &fakeAgent{results: []driver.Result{readyResult()}}
+			r := f.runner()
+			r.drivers.Codex = otherAgent{d}
+			rejected := 0
+			r.OpenInference = func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error) {
+				return func(context.Context, int) proxy.Authorization {
+					return proxy.Authorization{Token: "bearer", Rejected: func(ctx context.Context) error {
+						rejected++
+
+						return ctx.Err()
+					}}
+				}, nil
+			}
+			d.during = func(ctx context.Context, _ func(driver.Event)) {
+				auth := f.ups[len(f.ups)-1].req.Authorize(ctx, 1)
+				require.Equal(t, "bearer", auth.Token)
+				require.Nil(t, auth.Rejected)
+				f.lines(sidecar.Line{Type: "inference", Error: failure, Diagnostic: &proxy.Diagnostic{Status: 429, RequestID: "req_123", Code: "secret\nvalue", ResetsAt: reset}})
+			}
+			res, err := r.Work(t.Context(), c, readinessWork, noProgress)
+			require.NoError(t, err)
+			require.True(t, res.CostMissing)
+			require.Contains(t, res.Detail, "req_123")
+			require.NotContains(t, res.Detail, "secret")
+			require.Equal(t, failure == proxy.RejectedToken, rejected == 1)
+
+			if failure == proxy.UsageLimit {
+				require.Equal(t, reset, res.ResetsAt)
+			} else {
+				require.Zero(t, res.ResetsAt)
+			}
+		})
+	}
+}
+
+func TestSubscriptionUsageOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	f, c := newFake(), codexConfig()
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonInterrupted, Usage: []driver.Usage{{Model: c.Agent.Model, Input: 123456}}}}}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+	d.during = func(ctx context.Context, _ func(driver.Event)) {
+		for i := 1; i <= 2; i++ {
+			require.NotEmpty(t, f.ups[len(f.ups)-1].req.Authorize(ctx, i).Token)
+			f.lines(sidecar.Line{Type: "usage", Usage: &proxy.Usage{Model: c.Agent.Model, Input: 5, CacheRead: 20, Output: 3}})
+		}
+
+		cancel()
+	}
+	res, err := r.Work(ctx, c, readinessWork, noProgress)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, res.Turns)
+	require.True(t, res.CostMissing)
+	require.Len(t, res.Usage, 1)
+	require.EqualValues(t, 10, res.Usage[0].Input)
+	require.EqualValues(t, 40, res.Usage[0].CacheRead)
+	require.EqualValues(t, 6, res.Usage[0].Output)
+}
+
+func TestScreenReportsConfirmedLimit(t *testing.T) {
+	f, c := newFake(), codexConfig()
+	sc := screenConfig()
+	sc.Harness, sc.Connection, sc.Endpoint = c.Harness, c.Connection, c.Endpoint
+	sc.Claim = engine.InferenceClaim{ID: "screen", TaskID: c.TaskID, Connection: c.Connection, Model: sc.Agent.Model, Limit: 1, Screen: true}
+	reset := time.Now().UTC().Add(time.Hour)
+	d := &fakeAgent{results: []driver.Result{answered(`{"verdict":"pass","trigger":""}`)}}
+	d.during = func(context.Context, func(driver.Event)) {
+		f.lines(sidecar.Line{Type: "inference", Error: proxy.UsageLimit, Diagnostic: &proxy.Diagnostic{ResetsAt: reset}})
+	}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+	result, err := r.Screen(t.Context(), sc)
+	require.NoError(t, err)
+	require.Equal(t, engine.ScreenIncomplete, result.Outcome)
+	require.Equal(t, engine.OutcomeUsageLimit, result.Failure)
+	require.Equal(t, reset, result.ResetsAt)
 }

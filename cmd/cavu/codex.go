@@ -129,6 +129,10 @@ func runCodex(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return err
 	}
 
+	if status.InvalidClient {
+		return codex.ErrInvalidClient
+	}
+
 	if !models {
 		_, err = fmt.Fprintln(stdout, strings.TrimSpace(status.State+" "+status.Label))
 

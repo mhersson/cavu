@@ -308,7 +308,9 @@ func record(ctx context.Context, s *store.Store, shadow store.Task) (store.Repla
 
 	for _, u := range usage {
 		item.Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
-		item.CostEstimateUSD += u.CostEstimateUSD
+		if u.Source != "subscription" {
+			item.CostEstimateUSD += u.CostEstimateUSD
+		}
 	}
 
 	return item, nil

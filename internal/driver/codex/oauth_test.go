@@ -311,10 +311,15 @@ func TestOAuthUncertainRotation(t *testing.T) {
 		want     error
 	}{
 		{400, `{"error":"invalid_grant","error_description":"unsafe"}`, ErrReconnect},
+		{400, `{"error":"invalid_client","error_description":"unsafe"}`, ErrInvalidClient},
+		{401, `{"error":{"code":"invalid_refresh_token"}}`, ErrReconnect},
+		{400, `{"error":"token_expired"}`, ErrReconnect},
+		{400, `{"error_reason":"refresh_token_expired"}`, ErrReconnect},
 		{401, `{"error":{"code":"refresh_token_reused"}}`, ErrReconnect},
 		{400, `{"error_reason":"refresh_token_invalidated"}`, ErrReconnect},
 		{400, `{"error":"unrecognized"}`, ErrUnavailable},
 		{500, `{"error":"invalid_grant"}`, ErrUnavailable},
+		{503, `{"error":"invalid_client"}`, ErrUnavailable},
 		{429, "", ErrUnavailable},
 		{200, `{"token_type":"Bearer","access_token":"next","expires_in":3600,"refresh_token":"old-refresh"}`, ErrUnavailable},
 		{200, `{"token_type":"Bearer","access_token":"next","expires_in":3600}`, ErrUnavailable},

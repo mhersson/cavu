@@ -45,30 +45,35 @@ func TestControllerOnlyReleasesReservedAccess(t *testing.T) {
 			return engine.ErrInferenceLimit
 		case 3:
 			return engine.ErrInferenceStale
+		case 5:
+			return engine.ErrInferencePaused
 		default:
 			return errors.New("private-error")
 		}
 	})
 	require.NoError(t, err)
 
-	for i, want := range []proxy.Authorization{{Token: "private-access"}, {Failure: proxy.LimitReached}, {Failure: proxy.Revoked}, {Failure: proxy.Unavailable}} {
-		require.Equal(t, want, authorize(ctx, i+1))
+	for i, want := range []proxy.Authorization{{Token: "private-access"}, {Failure: proxy.LimitReached}, {Failure: proxy.Revoked}, {Failure: proxy.Unavailable}, {Failure: proxy.Paused}} {
+		got := authorize(ctx, i+1)
+		require.Equal(t, want.Token, got.Token)
+		require.Equal(t, want.Failure, got.Failure)
+		require.Equal(t, got.Token != "", got.Rejected != nil)
 	}
 
-	require.Equal(t, 4, calls)
+	require.Equal(t, 5, calls)
 
-	_, err = a.openInference(ctx, sandbox.ImageName(version), claim)
+	_, err = a.openInference(ctx, a.actions(), sandbox.ImageName(version), claim)
 	require.Error(t, err)
 	require.NoError(t, a.lock(roleVerb))
 
 	rt := &fakeRuntime{}
 	useFakeRuntime(t, rt)
 
-	_, err = a.openInference(ctx, "custom", claim)
+	_, err = a.openInference(ctx, a.actions(), "custom", claim)
 	require.Error(t, err)
 
 	a.image = "override"
-	_, err = a.openInference(ctx, sandbox.ImageName(version), claim)
+	_, err = a.openInference(ctx, a.actions(), sandbox.ImageName(version), claim)
 	require.Error(t, err)
 	require.Empty(t, rt.image)
 }

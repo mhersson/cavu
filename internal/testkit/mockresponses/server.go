@@ -16,12 +16,15 @@ import (
 
 // Step answers one admitted request with a tool call, text or a held stream.
 type Step struct {
-	Credential  string
-	Command     string
-	Patch       string
-	Text        string
-	Hold        chan struct{}
-	InputTokens int
+	Credential   string
+	Command      string
+	Patch        string
+	Text         string
+	Hold         chan struct{}
+	InputTokens  int
+	CachedTokens int
+	Status       int
+	ErrorCode    string
 }
 
 // Request records what reached the endpoint, including rejected requests.
@@ -88,6 +91,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if step.ErrorCode != "" {
+		w.Header().Set("X-Request-ID", "req_fixture")
+	}
+
+	if step.Status != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(step.Status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": step.ErrorCode, "message": "private-marker"}})
+
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 
 	send := func(kind string, fields map[string]any) {
@@ -98,6 +113,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	id := fmt.Sprintf("resp_%d", n)
 	send("response.created", map[string]any{"response": map[string]any{"id": id, "status": "in_progress"}})
+
+	if step.ErrorCode != "" {
+		send("response.failed", map[string]any{"response": map[string]any{"id": id, "status": "failed", "error": map[string]string{"code": step.ErrorCode, "message": "private-marker"}}})
+
+		return
+	}
 
 	if step.Hold != nil {
 		close(step.Hold)
@@ -131,6 +152,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	tokens := max(15, step.InputTokens)
 	send("response.completed", map[string]any{"response": map[string]any{
 		"id": id, "status": "completed",
-		"usage": map[string]int{"input_tokens": tokens, "output_tokens": 5, "total_tokens": tokens + 5},
+		"usage": map[string]any{"input_tokens": tokens, "output_tokens": 5, "total_tokens": tokens + 5, "input_tokens_details": map[string]int{"cached_tokens": step.CachedTokens}},
 	}})
 }

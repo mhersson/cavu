@@ -26,8 +26,9 @@ const (
 // Status is safe for the signed-in owner. No identity claims or credentials
 // other than the display label belong in a status response.
 type Status struct {
-	Label string `json:"label,omitempty"`
-	State string `json:"state"`
+	Label         string `json:"label,omitempty"`
+	State         string `json:"state"`
+	InvalidClient bool   `json:"invalid_client,omitempty"`
 }
 
 var safeEmail = regexp.MustCompile(`^[a-zA-Z0-9._%+~-]{1,64}@[a-zA-Z0-9.-]{1,253}$`)
@@ -49,6 +50,7 @@ type accountRecord struct {
 	State           string
 	Rotating        bool
 	PendingIdentity bool
+	InvalidClient   bool
 	revision        []byte
 }
 
@@ -134,7 +136,7 @@ func (a *Accounts) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 
-	status := Status{State: a.state(r)}
+	status := Status{State: a.state(r), InvalidClient: r.InvalidClient}
 	if status.State != Disconnected {
 		status.Label = r.Registration.Label()
 	}
@@ -318,6 +320,10 @@ func (a *Accounts) Access(ctx context.Context, ref string) (string, error) {
 		return "", ErrAccountChanged
 	}
 
+	if r.InvalidClient {
+		return "", ErrInvalidClient
+	}
+
 	if r.State == Declined {
 		return "", ErrDeclined
 	}
@@ -409,6 +415,9 @@ func (a *Accounts) finishRotation(ctx context.Context, r *accountRecord, reply A
 		}
 	case ErrNotSent:
 		// The helper did not receive the grant. The same token is safe to retry.
+	case ErrInvalidClient:
+		// The client needs repair, but the grant was not reported revoked.
+		r.InvalidClient, r.State = true, Reconnect
 	case ErrAccountChanged, ErrReconnect:
 		r.State, r.Tokens = Reconnect, Tokens{}
 	case ErrDeclined:
@@ -462,7 +471,7 @@ func (a *Accounts) Logout(ctx context.Context) error {
 	r, err := a.load(ctx)
 	if err == nil {
 		r.Generation++
-		r.State, r.Rotating, r.PendingIdentity = Disconnected, false, false
+		r.State, r.Rotating, r.PendingIdentity, r.InvalidClient = Disconnected, false, false, false
 		err = a.save(ctx, &r)
 	}
 
@@ -533,7 +542,7 @@ func (a *Accounts) request(ctx context.Context, req AccountRequest) (AccountRepl
 		return reply, ErrPendingIdentity
 	}
 
-	for _, known := range []error{ErrNotSent, ErrUnavailable, ErrReconnect, ErrDeclined, ErrAccountChanged, context.Canceled, context.DeadlineExceeded} {
+	for _, known := range []error{ErrNotSent, ErrUnavailable, ErrReconnect, ErrInvalidClient, ErrDeclined, ErrAccountChanged, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return AccountReply{}, known
 		}

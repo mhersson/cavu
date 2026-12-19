@@ -159,7 +159,7 @@ func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.R
 	}
 
 	if err != nil {
-		return engine.ReviewResult{Turns: dr.Turns}, dr.Usage, err
+		return engine.ReviewResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 	}
 
 	return s.reviewResult(dr, rq, limit), dr.Usage, nil

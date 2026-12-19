@@ -139,7 +139,7 @@ func (s *Scheduler) screenNext(ctx context.Context, r *round, ids map[int64]int6
 
 		seen := screenSeen{last: snap.LastEventID}
 		if !ScreenSettled(snap.Facts) {
-			if at, ok := snap.Facts.Import.due(); ok {
+			if at, ok := snap.Facts.screenDueAt(); ok {
 				seen.due = at
 			}
 		}

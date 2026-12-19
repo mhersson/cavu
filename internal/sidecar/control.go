@@ -40,15 +40,30 @@ type Reply struct {
 // Failure permits only protocol codes on the progress stream.
 func Failure(code string) string {
 	switch code {
-	case proxy.LimitReached, proxy.Unavailable, proxy.Reconnect, proxy.InvalidRequest, proxy.UsageLimit, proxy.Revoked:
+	case proxy.LimitReached, proxy.Unavailable, proxy.Reconnect, proxy.InvalidRequest, proxy.UsageLimit, proxy.Revoked,
+		proxy.Restricted, proxy.Throttled, proxy.RejectedToken, proxy.Paused, proxy.Registration:
 		return code
 	default:
 		return proxy.Unavailable
 	}
 }
 
+// InferenceFailure is the only progress line that may carry a diagnostic.
+func InferenceFailure(reason string, diagnostic *proxy.Diagnostic) Line {
+	line := Line{Type: "inference", Error: Failure(reason)}
+	if diagnostic != nil && line.Error == reason {
+		if d := diagnostic.Safe(reason); d != (proxy.Diagnostic{}) {
+			line.Diagnostic = &d
+		}
+	}
+
+	return line
+}
+
 // Result caps the private message and keeps failure separate from success.
 func (a Admission) Result(auth proxy.Authorization) Reply {
+	auth.Rejected = nil
+
 	switch {
 	case auth.Failure != "":
 		auth = proxy.Authorization{Failure: Failure(auth.Failure)}

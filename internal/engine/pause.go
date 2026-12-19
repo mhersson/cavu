@@ -1,13 +1,41 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"time"
 )
 
 type pausedTask struct {
 	StopFact
 	selection *Selection
+}
+
+func (p Pause) limited(now time.Time) bool {
+	return now.Before(p.LimitedUntil) || p.LimitedBy != 0 && p.LimitedUntil.IsZero()
+}
+
+func (s StopFact) retryAt() time.Time {
+	return cmp.Or(s.ResetsAt, s.NextCheck)
+}
+
+// A draft's current defaults can differ from the connection its screen used.
+func (f Facts) pause(selection *Selection) *pausedTask {
+	st := f.OpenStop
+	if im := f.Import; im != nil && !f.Cancelled && !f.Started {
+		st, selection = im.stop, im.selection
+	}
+
+	if st == nil || st.Reason != StopEndpoint && st.Reason != StopUsageLimit {
+		return nil
+	}
+
+	if st.Fault && selection != nil && selection.Harness == HarnessCodex {
+		return nil
+	}
+
+	return &pausedTask{*st, selection}
 }
 
 // Untagged stops predate harness selection and can only belong to Claude.
@@ -52,18 +80,17 @@ func (p *Pauses) Read(ctx context.Context, s Store) error {
 		}
 
 		f := Reduce(events)
-		if st := f.OpenStop; st != nil {
-			selection := f.Selection
-			if selection == nil && f.LastRun != 0 && (st.Reason == StopEndpoint || st.Reason == StopUsageLimit) {
+		if st := f.pause(f.Selection); st != nil {
+			if st.selection == nil && f.LastRun != 0 {
 				old, err := s.LegacyAgentSettings(ctx)
 				if err != nil {
 					return err
 				}
 
-				selection = &Selection{Harness: HarnessClaudeCode, Mode: old["endpoint_mode"]}
+				st.selection = &Selection{Harness: HarnessClaudeCode, Mode: old["endpoint_mode"]}
 			}
 
-			p.stops[id] = pausedTask{*st, selection}
+			p.stops[id] = *st
 		} else {
 			delete(p.stops, id)
 		}
@@ -79,9 +106,7 @@ func (p *Pauses) Of(taskID int64, selection *Selection) Pause {
 	return pauseOf(p.stops, taskID, selection)
 }
 
-// pauseOf is what the open stops of tasks other than taskID mean for it: the
-// lowest task with an endpoint stop, and the latest usage-limit reset with the
-// lowest task that holds it, since one account's limits reset together.
+// A quota that needs a person outlasts any timed wait. Ties go to the lowest task.
 func pauseOf(stops map[int64]pausedTask, taskID int64, selection *Selection) Pause {
 	var p Pause
 
@@ -90,8 +115,16 @@ func pauseOf(stops map[int64]pausedTask, taskID int64, selection *Selection) Pau
 		case id == taskID || !st.applies(selection):
 		case st.Reason == StopEndpoint && (p.EndpointTask == 0 || id < p.EndpointTask):
 			p.EndpointTask = id
-		case st.Reason == StopUsageLimit && (st.ResetsAt.After(p.LimitedUntil) || st.ResetsAt.Equal(p.LimitedUntil) && id < p.LimitedBy):
-			p.LimitedUntil, p.LimitedBy = st.ResetsAt, id
+		case st.Reason == StopUsageLimit:
+			until := st.retryAt()
+			if until.IsZero() && st.Action != ClearRetry {
+				continue
+			}
+
+			if p.LimitedBy == 0 || until.Equal(p.LimitedUntil) && id < p.LimitedBy ||
+				!p.LimitedUntil.IsZero() && (until.IsZero() || until.After(p.LimitedUntil)) {
+				p.LimitedUntil, p.LimitedBy = until, id
+			}
 		}
 	}
 

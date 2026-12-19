@@ -1244,3 +1244,22 @@ test('an issue dismissal keeps the same focused dialog across layout changes', a
   }
   expect(posts().map((c) => c.body)).toEqual([{ action: 'dismiss' }])
 })
+
+test('an unpriced session shows token counts without a zero dollar estimate', async () => {
+  serve({ ...base, cost_unavailable: true, cost_estimate_usd: 0, cost_missing_sessions: 1,
+    usage: [{ source: 'subscription', model: 'gpt', input: 714, output: 22, cache_read: 305, cache_write: 0, cost_estimate_usd: 0 }] })
+  await show()
+  expect(document.body).not.toHaveTextContent('$0.00')
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('714')
+})
+
+test('a later hold from a peer supersedes a previous local check', async () => {
+  const local = '2030-01-02T08:00:00Z'
+  const peer = '2030-01-02T09:30:00Z'
+  serve({ ...base, waiting: 'peer-marker', waiting_until: peer,
+    stop: { reason: 'usage_limit', explanation: '', action: 'none', resets_at: null, next_check: local } })
+  await show()
+  const line = screen.getByText('peer-marker', { exact: false })
+  expect(line).toHaveTextContent(clock(peer))
+  expect(line).not.toHaveTextContent(clock(local))
+})

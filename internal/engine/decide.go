@@ -22,8 +22,8 @@ type Caps struct {
 // Pause is what other tasks' open stops mean for a task that wants a session.
 type Pause struct {
 	EndpointTask int64     // another task that holds an open endpoint stop, 0 when none
-	LimitedUntil time.Time // the reset time of another task's open usage_limit stop, zero when none
-	LimitedBy    int64     // the task whose usage_limit stop sets LimitedUntil
+	LimitedUntil time.Time // the latest reset or next check, zero while a person must act
+	LimitedBy    int64     // the task that holds the limit, zero when none
 }
 
 // Dep is one dependency of a task, with where it stands.
@@ -113,15 +113,18 @@ const (
 const (
 	firstFaultWait  = 30 * time.Second
 	secondFaultWait = 2 * time.Minute
+	maxPauseAborts  = 3
+	repeatedPauses  = "Other tasks repeatedly paused this connection. Check the account's access and usage, then retry."
 )
 
 // checksGrace is how long a pull request's head may show no check before CAVU
 // marks the pull request ready, and again after, before the task stops.
 const checksGrace = 3 * time.Minute
 
-// UsageLimitFallback is how long a usage limit holds when its reset time is
-// unknown or already past, so a usage-limit cycle never resumes without real time passing.
+// UsageLimitFallback is the wait before checking a quota with no future reset.
 const UsageLimitFallback = 30 * time.Minute
+
+const maxUsageChecks = 2
 
 // The actions that clear a stop.
 const (
@@ -147,6 +150,7 @@ type Action struct {
 	Explain   string    // stop: one line for a person
 	Clear     string    // stop: the one action that clears it
 	ResetsAt  time.Time // stop: when a usage limit resets, always after Now
+	NextCheck time.Time // stop: when to try again without a known reset
 	Fault     bool      // stop: an endpoint that failed, not refused, which Decide retries
 }
 
@@ -159,6 +163,10 @@ func Decide(s Snapshot) Action {
 	if a.Kind == KindWork || a.Kind == KindReview {
 		if stop, ok := overBudget(s); ok {
 			return stop
+		}
+
+		if s.Facts.pauseAborts >= maxPauseAborts {
+			return halt(StopAgentError, ClearRetry, "The connection repeatedly paused before admission.", repeatedPauses)
 		}
 	}
 
@@ -181,15 +189,23 @@ func sessionWait(s Snapshot) (Action, bool) {
 
 	// A task's own retry of its failed endpoint goes ahead: in an outage every
 	// running session fails, and the stops would hold each other's retries.
-	retrying := s.Facts.OpenStop != nil && s.Facts.OpenStop.Fault
+	retrying := s.Facts.OpenStop != nil && s.Facts.OpenStop.Fault && (s.Selection == nil || s.Selection.Harness != HarnessCodex)
 	if t := s.Pause.EndpointTask; t != 0 && !retrying {
 		return Action{Kind: KindWait, Why: fmt.Sprintf("Task %d stopped on the model endpoint; retrying it, or cancelling it or its batch, lifts the pause.", t)}, true
 	}
 
-	if s.Now.Before(s.Pause.LimitedUntil) {
+	if s.Pause.limited(s.Now) {
+		if s.Pause.LimitedUntil.IsZero() {
+			return Action{Kind: KindWait, Why: fmt.Sprintf("Check the account's usage limit, then retry or cancel task %d to lift the pause.", s.Pause.LimitedBy)}, true
+		}
+
 		return Action{
-			Kind: KindWait, Why: fmt.Sprintf("Task %d hit the usage limit, which has not reset yet.", s.Pause.LimitedBy), Until: s.Pause.LimitedUntil,
+			Kind: KindWait, Why: fmt.Sprintf("Task %d reached the usage limit. Waiting for the next check.", s.Pause.LimitedBy), Until: s.Pause.LimitedUntil,
 		}, true
+	}
+
+	if s.Now.Before(s.Facts.retryAfterPause) {
+		return Action{Kind: KindWait, Why: "The connection paused again. Waiting before the next attempt.", Until: s.Facts.retryAfterPause}, true
 	}
 
 	return Action{}, false
@@ -251,13 +267,13 @@ func decide(s Snapshot) Action {
 		return Action{Kind: KindNone, Why: "The change was merged."}
 	}
 
-	if f.stoppedFor(StopUsageLimit) && s.Now.Before(f.OpenStop.ResetsAt) {
-		return Action{Kind: KindWait, Why: "The usage limit has not reset yet.", Until: f.OpenStop.ResetsAt}
-	}
+	if f.stoppedFor(StopUsageLimit) && f.OpenStop.Action != ClearRetry {
+		if until := f.OpenStop.retryAt(); s.Now.Before(until) {
+			return Action{Kind: KindWait, Why: "Waiting for the next usage limit check.", Until: until}
+		}
 
-	if f.stoppedFor(StopUsageLimit) {
 		if h := f.Review.Halt; h == nil || h.Outcome != OutcomeUsageLimit {
-			return work(ModeContinue, "The usage limit has reset.")
+			return work(ModeContinue, "The next usage limit check is due.")
 		}
 
 		// The limit ended a review. The claim decided below closes the stop; the
@@ -440,6 +456,10 @@ func decide(s Snapshot) Action {
 	}
 
 	sess := f.Session
+	if sess.Outcome == OutcomePaused {
+		return work(ModeContinue, "The connection can accept requests again.")
+	}
+
 	cut := sess.Outcome == OutcomeUnfinished || sess.Outcome == OutcomeCrashed
 	failed := f.Verify == ResultFailed || f.Verify == ResultTimeout
 	passed := f.Verify == ResultPassed || f.Verify == ResultWaived
@@ -726,16 +746,12 @@ func takenOver(pr *PRFact, runOpen bool) string {
 func sessionStop(sess *SessionFact, s Snapshot) (Action, bool) {
 	switch sess.Outcome {
 	case OutcomeUsageLimit:
-		resets := sess.ResetsAt
-		if !resets.After(s.Now) {
-			resets = s.Now.Add(UsageLimitFallback)
-		}
-
-		a := halt(StopUsageLimit, ClearNone, "The session hit a usage limit.",
-			withDetail("The model's usage limit was reached; work resumes at "+resets.UTC().Format(time.RFC3339), sess.Detail))
-		a.ResetsAt = resets
-
-		return a, true
+		return usageStop(s.Now, sess.ResetsAt, s.Facts.UsageChecks, sess.Detail), true
+	case OutcomeRestricted:
+		return halt(StopEndpoint, ClearRetry, "The connection needs attention.", withDetail(restricted, sess.Detail)), true
+	case OutcomeUnsupported:
+		return halt(StopAgentError, ClearRetry, "The requested model or feature is unavailable.",
+			withDetail("Check the selected model and supported features. To change this task's model, cancel and restore it to a draft", sess.Detail)), true
 	case OutcomeEndpoint:
 		return halt(StopEndpoint, ClearRetry, "The session could not use the model endpoint.",
 			withDetail("The model endpoint refused the agent's requests. To change this task's model, cancel and restore it to a draft", sess.Detail)), true
@@ -755,6 +771,26 @@ func sessionStop(sess *SessionFact, s Snapshot) (Action, bool) {
 	}
 
 	return Action{}, false
+}
+
+const restricted = "Ask the account owner to enable plan access or reconnect the account, then retry"
+
+func usageStop(now, reset time.Time, checks int, detail string) Action {
+	a := halt(StopUsageLimit, ClearNone, "The session hit a usage limit.", "")
+
+	switch {
+	case reset.After(now):
+		a.ResetsAt = reset
+		a.Explain = withDetail("The usage limit resets at "+reset.UTC().Format(time.RFC3339), detail)
+	case checks < maxUsageChecks:
+		a.NextCheck = now.Add(UsageLimitFallback)
+		a.Explain = withDetail("The usage limit has no known reset. The next check is at "+a.NextCheck.UTC().Format(time.RFC3339), detail)
+	default:
+		a.Clear = ClearRetry
+		a.Explain = withDetail("The usage limit persists. Check the account's allowance and retry when usage is available", detail)
+	}
+
+	return a
 }
 
 func (f Facts) stoppedFor(reason string) bool {

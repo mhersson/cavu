@@ -884,13 +884,14 @@ func (sc *sidecarProc) read() {
 			}
 		case "inference":
 			if sc.control != nil {
-				sc.deliver(sidecar.Line{Type: "inference", Error: sidecar.Failure(l.Error)})
+				sc.deliver(sidecar.InferenceFailure(l.Error, l.Diagnostic))
 			}
 		case "denied", "usage", "budget":
 			if l.Type == "denied" && l.Host == probeHost {
 				continue
 			}
 
+			l.Diagnostic = nil
 			sc.deliver(l)
 		}
 	}

@@ -14,35 +14,34 @@ import (
 // View is what a person reads about a task, which the API and MCP serve as it
 // is. Its lists are never nil, so they go out as [], never null.
 type View struct {
-	ID                  int64        `json:"id"`
-	Project             string       `json:"project"`
-	Title               string       `json:"title"`
-	Body                string       `json:"body"`
-	Images              []Image      `json:"images"`
-	Requester           string       `json:"requester"`
-	CreatedAt           time.Time    `json:"created_at"`
-	Status              Status       `json:"status"`
-	Batch               *Place       `json:"batch"`
-	Restore             string       `json:"restore,omitempty"`
-	LastEventID         int64        `json:"last_event_id,omitempty"`
-	NeedsYou            bool         `json:"needs_you"`
-	Needs               string       `json:"needs"`
-	NeedsYouSince       *time.Time   `json:"needs_you_since"`
-	Waiting             string       `json:"waiting"`
-	WaitingUntil        *time.Time   `json:"waiting_until"`
-	Dependencies        []Dep        `json:"dependencies"`
-	Stop                *Stop        `json:"stop"`
-	Questions           []Question   `json:"questions"`
-	Review              *Review      `json:"review"`
-	PullRequest         *PullRequest `json:"pull_request"`
-	Change              *Change      `json:"change"`
-	Turns               int          `json:"turns"`
-	DurationMS          int64        `json:"duration_ms"`
-	CostEstimateUSD     float64      `json:"cost_estimate_usd"`
-	CostMissingSessions int          `json:"cost_missing_sessions"`
-	Usage               []UsageRow   `json:"usage"`
-	Budget              Budget       `json:"budget"`
-	Issue               *IssueView   `json:"issue"`
+	ID            int64        `json:"id"`
+	Project       string       `json:"project"`
+	Title         string       `json:"title"`
+	Body          string       `json:"body"`
+	Images        []Image      `json:"images"`
+	Requester     string       `json:"requester"`
+	CreatedAt     time.Time    `json:"created_at"`
+	Status        Status       `json:"status"`
+	Batch         *Place       `json:"batch"`
+	Restore       string       `json:"restore,omitempty"`
+	LastEventID   int64        `json:"last_event_id,omitempty"`
+	NeedsYou      bool         `json:"needs_you"`
+	Needs         string       `json:"needs"`
+	NeedsYouSince *time.Time   `json:"needs_you_since"`
+	Waiting       string       `json:"waiting"`
+	WaitingUntil  *time.Time   `json:"waiting_until"`
+	Dependencies  []Dep        `json:"dependencies"`
+	Stop          *Stop        `json:"stop"`
+	Questions     []Question   `json:"questions"`
+	Review        *Review      `json:"review"`
+	PullRequest   *PullRequest `json:"pull_request"`
+	Change        *Change      `json:"change"`
+	Turns         int          `json:"turns"`
+	DurationMS    int64        `json:"duration_ms"`
+	Estimate
+	Usage  []UsageRow `json:"usage"`
+	Budget Budget     `json:"budget"`
+	Issue  *IssueView `json:"issue"`
 }
 
 // IssueView is the issue a task was imported from, and its screen, as a person
@@ -93,6 +92,7 @@ type Stop struct {
 	Explanation string     `json:"explanation"`
 	Action      string     `json:"action"`
 	ResetsAt    *time.Time `json:"resets_at"`
+	NextCheck   *time.Time `json:"next_check,omitempty"`
 }
 
 // Question is one question the agent asked, with the answer it would assume.
@@ -130,6 +130,31 @@ type UsageRow struct {
 	CacheRead       int64   `json:"cache_read"`
 	CacheWrite      int64   `json:"cache_write"`
 	CostEstimateUSD float64 `json:"cost_estimate_usd"`
+}
+
+// Estimate is the known subtotal and the sessions it leaves out.
+type Estimate struct {
+	CostEstimateUSD     float64 `json:"cost_estimate_usd"`
+	CostMissingSessions int     `json:"cost_missing_sessions"`
+	CostUnavailable     bool    `json:"cost_unavailable,omitempty"`
+}
+
+// EstimateOf distinguishes a missing estimate from a known zero.
+func EstimateOf(usd float64, missing int) Estimate {
+	return Estimate{CostEstimateUSD: usd, CostMissingSessions: missing, CostUnavailable: missing > 0 && usd == 0}
+}
+
+func (e *Estimate) addCost(usage []store.Usage, missing int) {
+	for _, u := range usage {
+		if u.Source == "subscription" {
+			// A screen or interruption can have usage without a cost_missing event.
+			missing = max(1, missing)
+		} else {
+			e.CostEstimateUSD += u.CostEstimateUSD
+		}
+	}
+
+	*e = EstimateOf(e.CostEstimateUSD, e.CostMissingSessions+missing)
 }
 
 // Budget is what the task used since a person last acted, of what it may. The
@@ -199,7 +224,7 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 	v := View{
 		ID: t.ID, Project: p.Name, Title: t.Title, Body: t.Body, Images: make([]Image, len(images)), Requester: t.Requester,
 		CreatedAt: t.CreatedAt.UTC(), Status: StatusOf(f), Batch: placeOf(s.Batch), Dependencies: s.Deps, Questions: []Question{},
-		Turns: turns, DurationMS: d.Milliseconds(), CostMissingSessions: f.CostMissing,
+		Turns: turns, DurationMS: d.Milliseconds(),
 		Usage: make([]UsageRow, len(usage)), Budget: budgetOf(s), Issue: issueOf(f),
 	}
 	v.Needs, v.NeedsYouSince = needsOf(s)
@@ -222,6 +247,10 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 
 		if !st.ResetsAt.IsZero() {
 			v.Stop.ResetsAt = new(st.ResetsAt.UTC())
+		}
+
+		if !st.NextCheck.IsZero() {
+			v.Stop.NextCheck = new(st.NextCheck.UTC())
 		}
 
 		// The stop's explanation holds only the first question.
@@ -267,8 +296,9 @@ func (l *Loop) View(ctx context.Context, taskID int64, waiting func(int64) strin
 
 	for i, u := range usage {
 		v.Usage[i] = UsageRow{u.Source, u.Model, u.Input, u.Output, u.CacheRead, u.CacheWrite, u.CostEstimateUSD}
-		v.CostEstimateUSD += u.CostEstimateUSD
 	}
+
+	v.addCost(usage, f.CostMissing)
 
 	return v, nil
 }
@@ -587,14 +617,13 @@ type BatchRow struct {
 type BatchView struct {
 	BatchRow
 
-	Tasks               []BatchTask  `json:"tasks"`
-	Complete            bool         `json:"complete"`
-	PullRequest         *PullRequest `json:"pull_request"`
-	Branch              string       `json:"branch"`
-	Can                 BatchCan     `json:"can"`
-	DurationMS          int64        `json:"duration_ms"`
-	CostEstimateUSD     float64      `json:"cost_estimate_usd"`
-	CostMissingSessions int          `json:"cost_missing_sessions"`
+	Tasks       []BatchTask  `json:"tasks"`
+	Complete    bool         `json:"complete"`
+	PullRequest *PullRequest `json:"pull_request"`
+	Branch      string       `json:"branch"`
+	Can         BatchCan     `json:"can"`
+	DurationMS  int64        `json:"duration_ms"`
+	Estimate
 }
 
 // BatchTask is a task of a batch in the batch's view.
@@ -679,11 +708,7 @@ func (l *Loop) BatchView(ctx context.Context, id int64, waiting func(int64) stri
 
 		_, d := TurnsAndDuration(events)
 		v.Tasks[i] = BatchTask{Row: r, Mark: row.Marks[i], DurationMS: d.Milliseconds()}
-		v.CostMissingSessions += s.Facts.CostMissing
-
-		for _, u := range usage {
-			v.CostEstimateUSD += u.CostEstimateUSD
-		}
+		v.addCost(usage, s.Facts.CostMissing)
 
 		if len(events) > 0 && events[len(events)-1].At.After(newest) {
 			newest = events[len(events)-1].At
