@@ -5,7 +5,42 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
+
+// RegistrationPrefix reserves credentials whose rotation the application owns.
+const RegistrationPrefix = "registration."
+
+var ErrRegistration = errors.New("use the account login and logout commands to manage a registration")
+
+// ReplaceRegistration compares the sealed record itself, including its random
+// nonce. Only the first writer may rotate a given revision.
+func (s *Store) ReplaceRegistration(ctx context.Context, name string, previous, sealed []byte) error {
+	key := RegistrationPrefix + name
+	query := `UPDATE secrets SET sealed = ?2 WHERE name = ?1 AND sealed = ?3`
+
+	args := []any{key, sealed, previous}
+	if previous == nil {
+		query = `INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING`
+		args = args[:2]
+	}
+
+	result, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("save registration: %w", err)
+	}
+
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("save registration: %w", err)
+	}
+
+	if n == 0 {
+		return ErrConflict
+	}
+
+	return nil
+}
 
 // PutSecret stores the sealed bytes under name verbatim, replacing any previous value.
 func (s *Store) PutSecret(ctx context.Context, name string, sealed []byte) error {
@@ -13,6 +48,10 @@ func (s *Store) PutSecret(ctx context.Context, name string, sealed []byte) error
 }
 
 func putSecret(ctx context.Context, db settingsDB, name string, sealed []byte) error {
+	if strings.HasPrefix(name, RegistrationPrefix) {
+		return ErrRegistration
+	}
+
 	if sealed == nil {
 		sealed = []byte{}
 	}
@@ -63,6 +102,10 @@ func (s *Store) DeleteSecret(ctx context.Context, name string) error {
 }
 
 func deleteSecret(ctx context.Context, db settingsDB, name string) error {
+	if strings.HasPrefix(name, RegistrationPrefix) {
+		return ErrRegistration
+	}
+
 	if _, err := db.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name); err != nil {
 		return fmt.Errorf("delete secret: %w", err)
 	}

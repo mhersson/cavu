@@ -2,8 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/mhersson/cavu/internal/store"
 )
@@ -15,6 +18,60 @@ const purposeSecrets = "secrets"
 type Vault struct {
 	store *store.Store
 	key   []byte
+}
+
+// The adapter identifies sensitive fields. Treating every string as a secret
+// would also mask the opaque reference used to resume tasks.
+type registration struct {
+	Data   json.RawMessage
+	Redact []string
+}
+
+var errRegistration = errors.New("cannot decode the stored registration, check the data directory")
+
+// Registration opens a credential bundle and returns its sealed revision.
+// An absent registration leaves target untouched and has a nil revision.
+func (v *Vault) Registration(ctx context.Context, name string, target any) ([]byte, error) {
+	sealed, ok, err := v.store.Secret(ctx, store.RegistrationPrefix+name)
+	if err != nil || !ok {
+		return nil, err
+	}
+
+	plain, err := DecryptSecret(v.key, sealed)
+	if err != nil {
+		return nil, err
+	}
+
+	var entry registration
+	if json.Unmarshal(plain, &entry) != nil || json.Unmarshal(entry.Data, target) != nil {
+		return nil, errRegistration
+	}
+
+	return sealed, nil
+}
+
+// ReplaceRegistration seals the whole replacement before committing it.
+func (v *Vault) ReplaceRegistration(ctx context.Context, name string, revision []byte, data any, redact ...string) ([]byte, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, errors.New("cannot encode account credentials, reconnect the account")
+	}
+
+	plain, err := json.Marshal(registration{Data: raw, Redact: redact})
+	if err != nil {
+		return nil, errors.New("cannot encode the account registration, reconnect the account")
+	}
+
+	sealed, err := EncryptSecret(v.key, plain)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := v.store.ReplaceRegistration(ctx, name, revision, sealed); err != nil {
+		return nil, err
+	}
+
+	return sealed, nil
 }
 
 // NewVault returns a vault sealing with the "secrets" subkey of master.
@@ -89,6 +146,16 @@ func (v *Vault) Values(ctx context.Context, excludedNames ...string) ([]string, 
 
 		if ok {
 			out = append(out, val)
+
+			if strings.HasPrefix(name, store.RegistrationPrefix) {
+				var entry registration
+				if json.Unmarshal([]byte(val), &entry) != nil {
+					return nil, errRegistration
+				}
+
+				out = append(out, string(entry.Data))
+				out = append(out, entry.Redact...)
+			}
 		}
 	}
 

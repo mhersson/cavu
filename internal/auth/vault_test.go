@@ -116,3 +116,43 @@ func TestValuesSkipsOpeningExcludedSecret(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"secret"}, values)
 }
+
+func TestVaultRegistration(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	v := newVault(t, s, testKey(t))
+	key := store.RegistrationPrefix + "test"
+	entry := map[string]string{"token": "synthetic-credential", "reference": "public-reference"}
+
+	var target map[string]string
+
+	missing, err := v.Registration(ctx, "test", &target)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+	require.Empty(t, target)
+
+	first, err := v.ReplaceRegistration(ctx, "test", nil, entry, entry["token"])
+	require.NoError(t, err)
+	_, err = v.ReplaceRegistration(ctx, "test", nil, nil)
+	require.ErrorIs(t, err, store.ErrConflict)
+	require.ErrorIs(t, v.Set(ctx, key, "generic"), store.ErrRegistration)
+	require.ErrorIs(t, v.Delete(ctx, key), store.ErrRegistration)
+	require.ErrorIs(t, s.UpdateSettings(ctx, store.SettingsUpdate{Secrets: map[string][]byte{key: nil}}), store.ErrRegistration)
+
+	read, err := v.Registration(ctx, "test", &target)
+	require.NoError(t, err)
+	require.Equal(t, entry, target)
+	require.Equal(t, first, read)
+	require.False(t, bytes.Contains(read, []byte(entry["token"])))
+
+	values, err := v.Values(ctx)
+	require.NoError(t, err)
+	require.Contains(t, values, entry["token"])
+	require.NotContains(t, values, entry["reference"])
+
+	next, err := v.ReplaceRegistration(ctx, "test", read, entry, entry["token"])
+	require.NoError(t, err)
+	require.NotEqual(t, first, next)
+	_, err = v.ReplaceRegistration(ctx, "test", first, nil)
+	require.ErrorIs(t, err, store.ErrConflict)
+}

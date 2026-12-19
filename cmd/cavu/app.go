@@ -38,6 +38,7 @@ type app struct {
 	held       *os.File // the lock file, while the lock is held
 	image      string   // the image this process drives on, a person's choice and unchecked; "" for this binary's
 	pushKey    *ecdsa.PrivateKey
+	accounts   *codex.Accounts
 }
 
 // openApp opens the data directory, creating it, the master key, the instance
@@ -73,6 +74,8 @@ func openApp(ctx context.Context, dir string) (*app, error) {
 
 		return nil, err
 	}
+
+	a.accounts = codex.NewAccounts(a.vault, a.accountOperation)
 
 	return a, nil
 }
@@ -406,6 +409,7 @@ func (a *app) actions() *engine.Loop {
 }
 
 func (a *app) close() {
+	a.accounts.Shutdown()
 	_ = a.store.Close()
 
 	if a.held != nil {
