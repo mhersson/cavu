@@ -48,6 +48,37 @@ test("a session's steps fold after its start and the session's other rows stay",
   expect(steps(folds(root)[0])).toEqual(['agent_tool 3', 'agent_text 5', 'agent_tool 7'])
 })
 
+test('session details stay with the steps until work or review ends', async () => {
+  const events = [
+    ev(1, 'session_started'),
+    ev(2, 'agent_started', 'runner'),
+    ev(3, 'agent_tool', 'agent'),
+    ev(4, 'session_ended', 'runner'),
+    ev(5, 'review_started'),
+    ev(6, 'thread_bound'),
+    ev(7, 'agent_started', 'runner'),
+    ev(8, 'turn_reserved'),
+    ev(9, 'agent_text', 'agent'),
+    ev(10, 'egress_denied', 'runner'),
+    ev(11, 'turn_reserved'),
+    ev(12, 'review_ended', 'runner'),
+    ev(13, 'screen_started'),
+    ev(14, 'turn_reserved'),
+    ev(15, 'screen_ended', 'runner'),
+  ]
+  const { root, onStretch } = show(events)
+  expect(outline(root)).toEqual([
+    'session_started 1', 'fold', 'session_ended 4', 'review_started 5', 'fold', 'egress_denied 10', 'review_ended 12',
+    'screen_started 13', 'turn_reserved 14', 'screen_ended 15',
+  ])
+  for (const d of folds(root)) await toggle(d)
+  expect(onStretch.mock.calls).toEqual([[1, 4], [5, 12]])
+  expect(folds(root).map(steps)).toEqual([
+    ['agent_started 2', 'agent_tool 3'],
+    ['thread_bound 6', 'agent_started 7', 'turn_reserved 8', 'agent_text 9', 'turn_reserved 11'],
+  ])
+})
+
 test('a stop or a new start ends a session', async () => {
   const events = [
     ev(1, 'run_started'),
@@ -114,6 +145,22 @@ test('the live fold is open and asks for its stretch', () => {
   again([...events, ev(5, 'session_ended', 'runner')], [3])
   expect(folds(root).map((d) => d.open)).toEqual([false, false])
   expect(onStretch).toHaveBeenCalledTimes(1)
+})
+
+test('a live fold stays closed as more turns arrive', async () => {
+  const events = [ev(1, 'session_started'), ev(2, 'agent_started', 'runner'), ev(3, 'turn_reserved')]
+  const { root, again } = show(events, [1])
+  const [fold] = folds(root)
+  expect(fold.open).toBe(true)
+  expect(fold.querySelector('summary')).not.toHaveTextContent(/^0 /)
+  await toggle(fold)
+
+  again([...events, ev(4, 'agent_tool', 'agent'), ev(5, 'turn_reserved')], [1])
+  expect(fold.open).toBe(false)
+  expect(outline(root)).toEqual(['session_started 1', 'fold'])
+  await toggle(fold)
+  expect(steps(fold)).toEqual(['agent_started 2', 'turn_reserved 3', 'agent_tool 4', 'turn_reserved 5'])
+  expect(fold.querySelector('summary')).toHaveTextContent(/^1 /)
 })
 
 test('opening a fold asks for its stretch once', async () => {
