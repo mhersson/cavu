@@ -170,6 +170,7 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Authorization", "Bearer "+auth.Token)
 	req.Header.Set("User-Agent", "CAVU")
 
@@ -191,6 +192,7 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	encodings := res.Header.Values("Content-Encoding")
 
 	var (
 		started bool
@@ -205,8 +207,10 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		reason = responseFailure(&d, data)
-	case kind != "text/event-stream" || res.Header.Get("Content-Encoding") != "":
-		reason = proxy.Unavailable
+	case kind != "text/event-stream":
+		reason, d.Code = proxy.Unavailable, "unexpected_content_type"
+	case len(encodings) > 1 || (len(encodings) == 1 && !strings.EqualFold(encodings[0], "identity")):
+		reason, d.Code = proxy.Unavailable, "unexpected_content_encoding"
 	default:
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")

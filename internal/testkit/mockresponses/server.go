@@ -17,6 +17,7 @@ import (
 // Step answers one admitted request with a tool call, text or a held stream.
 type Step struct {
 	Credential   string
+	Metadata     bool
 	Command      string
 	Patch        string
 	ToolCall     map[string]any
@@ -112,6 +113,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
 		w.(http.Flusher).Flush()
 	}
+
+	if step.Metadata {
+		send("codex.rate_limits", map[string]any{"rate_limits": map[string]bool{"limit_reached": false}})
+		send("codex.response.metadata", map[string]any{"headers": map[string]string{"x-private": "private-marker"}})
+	}
+
 	id := fmt.Sprintf("resp_%d", n)
 	send("response.created", map[string]any{"response": map[string]any{"id": id, "status": "in_progress"}})
 

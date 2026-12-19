@@ -184,8 +184,9 @@ func TestInferenceForwardsOnlyFreshHeaders(t *testing.T) {
 		require.Equal(t, "POST", r.Method)
 		require.Nil(t, r.GetBody)
 		require.Equal(t, http.Header{
-			"Authorization": {"Bearer private-credential-" + strconv.Itoa(count)},
-			"Accept":        {"text/event-stream"}, "Content-Type": {"application/json"}, "User-Agent": {"CAVU"},
+			"Authorization":   {"Bearer private-credential-" + strconv.Itoa(count)},
+			"Accept-Encoding": {"identity"},
+			"Accept":          {"text/event-stream"}, "Content-Type": {"application/json"}, "User-Agent": {"CAVU"},
 		}, r.Header)
 
 		var sent map[string]any
@@ -196,6 +197,7 @@ func TestInferenceForwardsOnlyFreshHeaders(t *testing.T) {
 		res := streamReply(": heartbeat\r\n\r\ndata: {\"type\":\r\ndata: \"response.created\"}\r\n\r\n" + terminal + terminal)
 		res.Header.Set("Set-Cookie", "private-credential-1")
 		res.Header.Set("X-Secret", "private")
+		res.Header.Set("Content-Encoding", "identity")
 
 		return res, nil
 	})

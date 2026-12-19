@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -31,6 +32,58 @@ func (h *inferenceRoute) terminalUsage(raw json.RawMessage) {
 	h.usage(proxy.Usage{Model: h.policy.Model, Input: *u.Input - u.Details.Cached, CacheRead: u.Details.Cached, Output: *u.Output})
 }
 
+type streamEvent struct {
+	Type      string
+	RequestID string `json:"request_id"`
+	Error     json.RawMessage
+	Response  struct {
+		Status            string
+		Error             json.RawMessage
+		Usage             json.RawMessage
+		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
+	}
+}
+
+func (ev *streamEvent) failure(d *proxy.Diagnostic, data []byte) string {
+	nested := ev.Response.Error != nil && string(ev.Response.Error) != "null"
+	incomplete := ev.Type == "response.incomplete" || ev.Response.Status == "incomplete"
+
+	var fallback string
+
+	switch {
+	case ev.Type == "response.failed" || ev.Response.Status == "failed":
+		fallback = "response_failed"
+	case incomplete:
+		fallback = "response_incomplete"
+	case ev.Type == "error" || ev.Type == "response.error" || nested || (ev.Error != nil && string(ev.Error) != "null"):
+		fallback = "stream_error"
+	default:
+		return ""
+	}
+
+	if d.RequestID == "" {
+		d.RequestID = ev.RequestID
+	}
+
+	if nested {
+		data = ev.Response.Error
+	} else if incomplete {
+		switch reason := ev.Response.IncompleteDetails.Reason; reason {
+		case "max_output_tokens", "content_filter":
+			d.Code = reason
+
+			return proxy.InvalidRequest
+		}
+	}
+
+	reason := responseFailure(d, data)
+	if d.Code == "" {
+		d.Code = fallback
+	}
+
+	return reason
+}
+
 // Only forward complete JSON events. Upstream errors and headers can echo
 // credentials. Stop at the first terminal so repeated usage cannot be counted.
 func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token string, d *proxy.Diagnostic) (bool, string) {
@@ -40,71 +93,74 @@ func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token stri
 
 	rc := http.NewResponseController(w)
 
-	var data []byte
+	var pending []byte
 
 	for s.Scan() {
 		line := s.Bytes()
 		if len(line) > 0 {
 			if part, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				if len(data)+len(part)+1 > eventLimit {
+				if len(pending)+len(part)+1 > eventLimit {
+					d.Code = "stream_event_too_large"
+
 					return started, proxy.Unavailable
 				}
 
-				data = append(data, part...)
-				data = append(data, '\n')
+				pending = append(pending, part...)
+				pending = append(pending, '\n')
 			}
 
 			continue
 		}
+
+		data := bytes.TrimSpace(pending)
+		pending = pending[:0]
 
 		if len(data) == 0 {
 			continue
 		}
 
-		var ev struct {
-			Type      string
-			RequestID string `json:"request_id"`
-			Error     json.RawMessage
-			Response  struct {
-				Status            string
-				Error             json.RawMessage
-				Usage             json.RawMessage
-				IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
-			}
-		}
-		if json.Unmarshal(data, &ev) != nil || ev.Type == "" || strings.ContainsAny(ev.Type, "\r\n") {
+		if bytes.Equal(data, []byte("[DONE]")) {
+			d.Code = "stream_ended_early"
+
 			return started, proxy.Unavailable
 		}
 
-		nested := ev.Response.Error != nil && string(ev.Response.Error) != "null"
-		if ev.Type == "error" || ev.Type == "response.failed" || ev.Type == "response.incomplete" ||
-			ev.Response.Status == "failed" || ev.Response.Status == "incomplete" || nested || (ev.Error != nil && string(ev.Error) != "null") {
-			h.terminalUsage(ev.Response.Usage)
+		var ev streamEvent
+		if json.Unmarshal(data, &ev) != nil || ev.Type == "" || strings.ContainsAny(ev.Type, "\r\n") {
+			d.Code = "invalid_stream_event"
 
-			if d.RequestID == "" {
-				d.RequestID = ev.RequestID
-			}
-
-			if nested {
-				data = ev.Response.Error
-			} else if ev.Type == "response.incomplete" || ev.Response.Status == "incomplete" {
-				switch reason := ev.Response.IncompleteDetails.Reason; reason {
-				case "max_output_tokens", "content_filter":
-					d.Code = reason
-
-					return started, proxy.InvalidRequest
-				}
-			}
-
-			return started, responseFailure(d, data)
+			return started, proxy.Unavailable
 		}
 
-		if !strings.HasPrefix(ev.Type, "response.") || bytes.Contains(data, []byte(token)) {
+		if reason := ev.failure(d, data); reason != "" {
+			h.terminalUsage(ev.Response.Usage)
+
+			return started, reason
+		}
+
+		// Keep account snapshots and transport metadata out of the sandbox.
+		// A snapshot can accompany a successful turn even at the plan limit.
+		switch ev.Type {
+		case "codex.rate_limits", "codex.response.metadata", "response.metadata", "keepalive", "ping":
+			continue
+		}
+
+		if !strings.HasPrefix(ev.Type, "response.") {
+			d.Code = "unexpected_stream_event"
+
+			return started, proxy.Unavailable
+		}
+
+		if bytes.Contains(data, []byte(token)) {
+			d.Code = "filtered_stream_event"
+
 			return started, proxy.Unavailable
 		}
 
 		if ev.Type == "response.completed" {
 			if ev.Response.Status != "completed" {
+				d.Code = "invalid_completion"
+
 				return started, proxy.Unavailable
 			}
 
@@ -115,6 +171,8 @@ func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token stri
 		buf.WriteString("event: " + ev.Type + "\ndata: ")
 
 		if json.Compact(&buf, data) != nil {
+			d.Code = "invalid_stream_event"
+
 			return started, proxy.Unavailable
 		}
 
@@ -129,8 +187,15 @@ func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token stri
 		if ev.Type == "response.completed" {
 			return true, ""
 		}
+	}
 
-		data = data[:0]
+	switch {
+	case errors.Is(s.Err(), bufio.ErrTooLong):
+		d.Code = "stream_event_too_large"
+	case s.Err() != nil:
+		d.Code = "stream_read_failed"
+	default:
+		d.Code = "stream_ended_early"
 	}
 
 	return started, proxy.Unavailable

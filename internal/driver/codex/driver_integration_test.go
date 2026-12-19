@@ -74,15 +74,17 @@ mv "$gitdir/$dir/${blob#??}" /tmp/hidden-blob`)
 }
 
 func TestAdapterThroughRunner(t *testing.T) {
+	const workModel = "gpt-6.3-astra"
+
 	rt := sandboxtest.Runtime(t)
 	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt),
-		mockresponses.Step{Command: `printf "read-%s" "$(cat value)" && echo 53 > value`},
+		mockresponses.Step{Metadata: true, Command: `printf "read-%s" "$(cat value)" && echo 53 > value`},
 		mockresponses.Step{Text: `{"status":"blocked","questions":[{"question":"which value?","suggested_answer":"42"}]}`},
 		mockresponses.Step{Command: `test "$(cat value)" = 17 && test "$TEST_TOOL_VALUE" = from-project && echo 42 > value`},
 		mockresponses.Step{Text: `{"status":"done","title":"update","summary":"changed value","questions":[],"where_to_look":[],"assumptions":[]}`},
 		mockresponses.Step{Text: `{"asked":{"pass":true,"reason":"meets"},"built":{"pass":true,"reason":"tested"},"findings":[]}`})
 	image := sandboxtest.ResponsesImage(t, rt, claudecode.Version, claudecode.SHA512, api.Host)
-	f := openFixture(t, rt, image, api)
+	f := openFixtureForModel(t, rt, image, api, workModel)
 	c := f.up(t, sandbox.PhaseAgent)
 	command(t, c, `git init -q
 git config user.name CAVU
@@ -110,7 +112,7 @@ echo 'developer_instructions="untrusted-marker"' > /home/agent/.codex/config.tom
 	cfg.Repo.BaseCommit, cfg.Repo.Branch = strings.TrimSpace(out.Output), "cavu/task"
 	cfg.Identity.Name, cfg.Identity.Email = "CAVU", "cavu@example.com"
 	cfg.Harness, cfg.Connection = engine.HarnessCodex, "test-account"
-	cfg.Agent.Model, cfg.Agent.Effort = model, "high"
+	cfg.Agent.Model, cfg.Agent.Effort = workModel, "xhigh"
 	cfg.Agent.Timeout, cfg.Agent.MaxTurns = 5*time.Minute, 4
 	cfg.Agent.Instance.Instructions = "instance-marker"
 	cfg.Agent.Instance.Skills = map[string]engine.File{"instance/SKILL.md": {Data: []byte("---\nname: instance\ndescription: instance-description\n---\n#instance")}}
@@ -118,7 +120,7 @@ echo 'developer_instructions="untrusted-marker"' > /home/agent/.codex/config.tom
 	cfg.Task.Title = "task-marker"
 	cfg.Task.Images = attachments(t)
 	sid := engine.NewSessionID()
-	cfg.Claim = engine.InferenceClaim{ID: "first", RunID: cfg.RunID, TaskID: cfg.TaskID, Connection: cfg.Connection, Model: model, Limit: 4}
+	cfg.Claim = engine.InferenceClaim{ID: "first", RunID: cfg.RunID, TaskID: cfg.TaskID, Connection: cfg.Connection, Model: workModel, Limit: 4}
 	cfg.MessageID = engine.NewSessionID()
 	cfg.Claim.SessionID, cfg.Claim.MessageID = sid, cfg.MessageID
 	ref := engine.RunRef{InstanceID: cfg.InstanceID, Image: image, RunID: cfg.RunID, TaskID: cfg.TaskID, ProjectID: cfg.ProjectID}
@@ -208,6 +210,10 @@ echo 'developer_instructions="untrusted-marker"' > /home/agent/.codex/config.tom
 
 	reqs := api.Requests()
 	require.Len(t, reqs, 4)
+
+	var reasoning struct{ Effort string }
+	require.NoError(t, json.Unmarshal(reqs[0].Body["reasoning"], &reasoning))
+	assert.Equal(t, cfg.Agent.Effort, reasoning.Effort)
 	assert.True(t, bytes.Contains(reqs[1].Body["input"], []byte("read-17")))
 
 	instructions, err := prompts.Render(prompts.Instructions, nil)
@@ -261,10 +267,10 @@ echo 'developer_instructions="untrusted-marker"' > /home/agent/.codex/config.tom
 
 	assert.Equal(t, 1, strings.Count(string(reqs[2].Body["input"]), "answer-marker"))
 	require.NoError(t, r.Release(t.Context(), ref, engine.KeepVolumes))
-	f.freshReviewer(t, thread)
+	f.freshReviewer(t, thread, workModel)
 }
 
-func (f *fixture) freshReviewer(t *testing.T, worker string) {
+func (f *fixture) freshReviewer(t *testing.T, worker, model string) {
 	t.Helper()
 
 	d := codex.New("test")
