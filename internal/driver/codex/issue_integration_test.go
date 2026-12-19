@@ -57,7 +57,7 @@ func TestCodexIssueScreen(t *testing.T) {
 		mockresponses.Step{Command: "touch /home/agent/from-issue"},
 		mockresponses.Step{Text: `{"verdict":"pass","trigger":"unexpected"}`},
 		mockresponses.Step{Text: `{"verdict":"flag","trigger":"command"}`},
-		mockresponses.Step{Text: `{"verdict":"pass","trigger":""}`},
+		mockresponses.Step{OmitContentType: true, Text: `{"verdict":"pass","trigger":""}`},
 		mockresponses.Step{Status: 429, ErrorCode: "rate_limit_exceeded"},
 		mockresponses.Step{Status: 429, ErrorCode: "subscription_sharing_usage_limit_exceeded"},
 		mockresponses.Step{ErrorCode: "subscription_sharing_usage_limit_exceeded"},

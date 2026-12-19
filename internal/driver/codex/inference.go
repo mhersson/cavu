@@ -187,11 +187,18 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer res.Body.Close()
 
 	d := proxy.Diagnostic{Status: res.StatusCode}
-	if ids := res.Header.Values("X-Request-Id"); len(ids) == 1 {
+
+	ids := res.Header.Values("X-Request-Id")
+	if len(ids) == 0 {
+		ids = res.Header.Values("X-Oai-Request-Id")
+	}
+
+	if len(ids) == 1 {
 		d.RequestID = ids[0]
 	}
 
-	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	contentType := res.Header.Get("Content-Type")
+	kind, _, typeErr := mime.ParseMediaType(contentType)
 	encodings := res.Header.Values("Content-Encoding")
 
 	var (
@@ -207,7 +214,13 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		reason = responseFailure(&d, data)
-	case kind != "text/event-stream":
+	case len(res.Header.Values("Content-Type")) > 1 || (contentType != "" && typeErr != nil):
+		reason, d.Code = proxy.Unavailable, "invalid_content_type"
+	case kind == "application/json":
+		reason, d.Code = proxy.Unavailable, "unexpected_json_response"
+	case kind == "text/html":
+		reason, d.Code = proxy.Unavailable, "unexpected_html_response"
+	case contentType != "" && kind != "text/event-stream":
 		reason, d.Code = proxy.Unavailable, "unexpected_content_type"
 	case len(encodings) > 1 || (len(encodings) == 1 && !strings.EqualFold(encodings[0], "identity")):
 		reason, d.Code = proxy.Unavailable, "unexpected_content_encoding"
@@ -215,7 +228,7 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 
-		started, reason = h.stream(w, res.Body, auth.Token, &d)
+		started, reason = h.stream(w, res.Body, auth.Token, &d, contentType == "")
 	}
 
 	if reason != "" && ctx.Err() == nil {

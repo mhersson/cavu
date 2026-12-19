@@ -86,7 +86,7 @@ func (ev *streamEvent) failure(d *proxy.Diagnostic, data []byte) string {
 
 // Only forward complete JSON events. Upstream errors and headers can echo
 // credentials. Stop at the first terminal so repeated usage cannot be counted.
-func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token string, d *proxy.Diagnostic) (bool, string) {
+func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token string, d *proxy.Diagnostic, untyped bool) (bool, string) {
 	started := false
 	s := bufio.NewScanner(src)
 	s.Buffer(make([]byte, 64<<10), eventLimit)
@@ -98,7 +98,11 @@ func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token stri
 	for s.Scan() {
 		line := s.Bytes()
 		if len(line) > 0 {
-			if part, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			field, part, _ := bytes.Cut(line, []byte(":"))
+			switch string(field) {
+			case "", "event", "id", "retry":
+				continue
+			case "data":
 				if len(pending)+len(part)+1 > eventLimit {
 					d.Code = "stream_event_too_large"
 
@@ -107,6 +111,14 @@ func (h *inferenceRoute) stream(w http.ResponseWriter, src io.Reader, token stri
 
 				pending = append(pending, part...)
 				pending = append(pending, '\n')
+			default:
+				// Plan responses can omit Content-Type. Require SSE framing
+				// throughout those bodies so an unrelated page cannot supply events.
+				if untyped {
+					d.Code = "invalid_stream_framing"
+
+					return started, proxy.Unavailable
+				}
 			}
 
 			continue

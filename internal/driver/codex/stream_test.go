@@ -81,6 +81,9 @@ func TestInferenceStreamDiagnostics(t *testing.T) {
 
 func TestInferenceResponseDiagnostics(t *testing.T) {
 	for code, change := range map[string]func(*http.Response){
+		"invalid_content_type":        func(r *http.Response) { r.Header.Add("Content-Type", "text/plain") },
+		"unexpected_json_response":    func(r *http.Response) { r.Header.Set("Content-Type", "application/json") },
+		"unexpected_html_response":    func(r *http.Response) { r.Header.Set("Content-Type", "text/html; charset=utf-8") },
 		"unexpected_content_type":     func(r *http.Response) { r.Header.Set("Content-Type", "text/plain") },
 		"unexpected_content_encoding": func(r *http.Response) { r.Header["Content-Encoding"] = []string{"identity", "gzip"} },
 		"stream_read_failed":          func(r *http.Response) { r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)) },
@@ -89,7 +92,7 @@ func TestInferenceResponseDiagnostics(t *testing.T) {
 			h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization {
 				return proxy.Authorization{Token: "private-token"}
 			}, func(*http.Request) (*http.Response, error) {
-				r := streamReply("hidden")
+				r := streamReply(terminal)
 				change(r)
 
 				return r, nil
@@ -107,6 +110,61 @@ func TestInferenceResponseDiagnostics(t *testing.T) {
 			require.Equal(t, http.StatusBadGateway, w.Code)
 			require.Empty(t, w.Body.String())
 			require.Equal(t, proxy.Diagnostic{Status: 200, Code: code}, got)
+		})
+	}
+}
+
+func TestInferenceWithoutContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want, code string
+	}{
+		{"events", ": ping\r\n\r\nid: 1\r\nretry: 1000\r\n" + screenCreated + screenMessage + screenComplete, "", ""},
+		{"data only", terminal, "", ""},
+		{"quota", `data: {"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}` + "\n\n", proxy.UsageLimit, "usage_limit_reached"},
+		{"empty", "", proxy.Unavailable, "stream_ended_early"},
+		{"truncated", "event: response.completed\ndata: {", proxy.Unavailable, "stream_ended_early"},
+		{"html", "<html>private</html>\n\n" + terminal, proxy.Unavailable, "invalid_stream_framing"},
+		{"json", `{"status":"completed","output":"private"}`, proxy.Unavailable, "invalid_stream_framing"},
+		{"secret", `data: {"type":"response.output_text.delta","delta":"private-token"}` + "\n\n" + terminal, proxy.Unavailable, "filtered_stream_event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization {
+				return proxy.Authorization{Token: "private-token"}
+			}, func(*http.Request) (*http.Response, error) {
+				r := streamReply(tc.body)
+				r.Header.Del("Content-Type")
+				r.Header.Set("X-Oai-Request-Id", "req_test")
+
+				return r, nil
+			})
+
+			var (
+				usage []proxy.Usage
+				got   proxy.Diagnostic
+			)
+
+			h.usage = func(u proxy.Usage) { usage = append(usage, u) }
+			h.failure = func(reason string, d proxy.Diagnostic) {
+				require.Equal(t, tc.want, reason)
+
+				got = d
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, inferenceRequest(t, requestBody))
+			require.Empty(t, w.Header().Get("X-Oai-Request-Id"))
+
+			if tc.want == "" {
+				require.Equal(t, http.StatusOK, w.Code)
+				require.Equal(t, "text/event-stream", w.Header().Get("Content-Type"))
+				require.Contains(t, w.Body.String(), "response.completed")
+				require.Len(t, usage, 1)
+
+				return
+			}
+
+			require.Equal(t, proxy.Diagnostic{Status: 200, Code: tc.code, RequestID: "req_test"}, got)
+			require.Empty(t, w.Body.String())
+			require.Empty(t, usage)
 		})
 	}
 }

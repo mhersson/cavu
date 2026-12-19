@@ -78,7 +78,7 @@ func TestAdapterThroughRunner(t *testing.T) {
 
 	rt := sandboxtest.Runtime(t)
 	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt),
-		mockresponses.Step{Metadata: true, Command: `printf "read-%s" "$(cat value)" && echo 53 > value`},
+		mockresponses.Step{OmitContentType: true, Metadata: true, Command: `printf "read-%s" "$(cat value)" && echo 53 > value`},
 		mockresponses.Step{Text: `{"status":"blocked","questions":[{"question":"which value?","suggested_answer":"42"}]}`},
 		mockresponses.Step{Command: `test "$(cat value)" = 17 && test "$TEST_TOOL_VALUE" = from-project && echo 42 > value`},
 		mockresponses.Step{Text: `{"status":"done","title":"update","summary":"changed value","questions":[],"where_to_look":[],"assumptions":[]}`},

@@ -16,17 +16,18 @@ import (
 
 // Step answers one admitted request with a tool call, text or a held stream.
 type Step struct {
-	Credential   string
-	Metadata     bool
-	Command      string
-	Patch        string
-	ToolCall     map[string]any
-	Text         string
-	Hold         chan struct{}
-	InputTokens  int
-	CachedTokens int
-	Status       int
-	ErrorCode    string
+	Credential      string
+	Metadata        bool
+	OmitContentType bool
+	Command         string
+	Patch           string
+	ToolCall        map[string]any
+	Text            string
+	Hold            chan struct{}
+	InputTokens     int
+	CachedTokens    int
+	Status          int
+	ErrorCode       string
 }
 
 // Request records what reached the endpoint, including rejected requests.
@@ -105,7 +106,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
+	if step.OmitContentType {
+		w.Header()["Content-Type"] = nil // Suppress net/http's automatic type detection.
+	} else {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}
 
 	send := func(kind string, fields map[string]any) {
 		fields["type"] = kind
