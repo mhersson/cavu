@@ -226,7 +226,7 @@ func (c InferenceClaim) checkThread(f Facts, binding *ThreadBoundPayload) error 
 		return nil
 	}
 
-	if f.pending.admitted || f.pending.replaced || current != binding.Missing {
+	if f.pending.admitted || f.pending.replaced || f.pending.request.RequireThread || current != binding.Missing {
 		return ErrInferenceStale
 	}
 

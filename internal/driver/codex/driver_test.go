@@ -286,6 +286,8 @@ func TestDriverRecoversBoundTurn(t *testing.T) {
 		{"ambiguous", other, driver.ReasonRecovery, true, false},
 		{"not sent", other, driver.ReasonDone, false, true},
 		{"older interruption", interrupted, driver.ReasonDone, false, true},
+		{"matching interruption", strings.Replace(last, "completed", "interrupted", 1), driver.ReasonTurnStopped, true, false},
+		{"matching failure", strings.Replace(last, "completed", "failed", 1), driver.ReasonTurnStopped, true, false},
 		{"unknown interrupted input", strings.Replace(interrupted, `,"clientId":"previous"`, "", 1), driver.ReasonRecovery, false, false},
 		{"empty", `{"id":3,"result":{"data":[]}}`, driver.ReasonDone, false, true},
 		{"invalid answer", strings.Replace(last, "true", "12", 1), driver.ReasonRecovery, true, false},

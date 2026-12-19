@@ -458,6 +458,84 @@ func TestThreadFailureBeforeBinding(t *testing.T) {
 	}
 }
 
+func TestBoundThreadKeepsUnsentOpening(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+	h.runner.works = []step[engine.WorkResult]{
+		{res: engine.WorkResult{Outcome: engine.OutcomeCrashed}},
+		{res: engine.WorkResult{Outcome: engine.OutcomeBlocked, Questions: []string{"Port?"}}},
+	}
+	h.runner.onCall = func(c call) {
+		if c.method == "work" && c.cfg.ThreadID == "" {
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "worker"))
+		}
+	}
+	_, err := h.run(ctx)
+	require.NoError(t, err)
+
+	calls := h.runner.callsOf("work")
+	require.Len(t, calls, 2)
+	require.Equal(t, "worker", calls[1].cfg.ThreadID)
+	require.Equal(t, engine.ModeStart, calls[1].work.Mode)
+	require.False(t, calls[1].work.Resume)
+	require.Equal(t, calls[0].work, calls[1].work)
+}
+
+func TestRetryConfirmedInterruption(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+	h.withDefaultSwitches()
+
+	var original call
+
+	h.runner.onCall = func(c call) {
+		if c.method == "work" {
+			original = c
+			require.NoError(t, h.loop.BindThread(ctx, c.cfg.Claim, "", "original"))
+			require.NoError(t, h.loop.ReserveInference(ctx, c.cfg.Claim, 1))
+		}
+	}
+	lost := h.loseResult(engine.SessionEnded)
+	_, err := h.run(ctx)
+	require.ErrorIs(t, err, lost)
+
+	h.spy.failAppend = nil
+
+	h.runner.onCall = nil
+	for _, outcome := range []string{engine.OutcomeTimeout, engine.OutcomeCrashed, engine.OutcomeTurnStopped} {
+		h.runner.works = []step[engine.WorkResult]{{res: engine.WorkResult{Outcome: outcome}}}
+		status, err := h.run(ctx)
+		require.NoError(t, err)
+		require.Equal(t, engine.StatusBlocked, status)
+		require.Equal(t, engine.StopAgentError, h.lastStop().Reason)
+		require.True(t, h.lastCall("work").cfg.RecoverAdmitted)
+		require.Equal(t, original.cfg.MessageID, h.lastCall("work").cfg.MessageID)
+		require.NoError(t, h.loop.Retry(ctx, h.task.ID))
+	}
+
+	require.Len(t, h.runner.callsOf("work"), 4)
+	h.runner.works = []step[engine.WorkResult]{{res: engine.WorkResult{Outcome: engine.OutcomeBlocked, Questions: []string{"Port?"}}}}
+	h.runner.onCall = func(c call) {
+		if c.method == "work" {
+			require.Equal(t, engine.ModeReadiness, c.work.Mode)
+			require.True(t, c.work.Resume)
+			require.True(t, c.work.RequireThread)
+			require.False(t, c.cfg.Recover)
+			require.Equal(t, "original", c.cfg.ThreadID)
+			require.NotEqual(t, original.cfg.MessageID, c.cfg.MessageID)
+			require.ErrorIs(t, h.loop.BindThread(ctx, c.cfg.Claim, "original", "new"), engine.ErrInferenceStale)
+			require.NoError(t, h.loop.ReserveInference(ctx, c.cfg.Claim, 1))
+		}
+	}
+	status, err := h.run(ctx)
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusBlocked, status)
+	require.Equal(t, engine.StopQuestion, h.lastStop().Reason)
+	require.Len(t, h.eventsOf(engine.TurnReserved), 2)
+}
+
 func TestRetryRechecksUnconfirmedTurn(t *testing.T) {
 	ctx := t.Context()
 	h := newHarness(t)

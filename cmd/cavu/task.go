@@ -561,7 +561,7 @@ func taskRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			}
 
 			if a.held != nil { // this verb held the lock, so it drove the task itself
-				fmt.Fprintf(stderr, "interrupted; cavu task run %d carries on where this run stopped\n", id)
+				fmt.Fprintf(stderr, "interrupted. Run cavu task run %d to resume or check whether the task needs your attention.\n", id)
 			} else {
 				fmt.Fprintf(stderr, "interrupted; the server carries on with task %d\n", id)
 			}

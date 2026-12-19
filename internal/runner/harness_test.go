@@ -339,6 +339,7 @@ func TestMissingThreadAfterAdmissionStops(t *testing.T) {
 	result, err := r.Work(t.Context(), c, startWork, noProgress)
 	require.NoError(t, err)
 	require.Equal(t, engine.OutcomeRecovery, result.Outcome)
+	require.False(t, result.CostMissing)
 	require.Len(t, d.specs, 1)
 }
 
@@ -385,6 +386,24 @@ func TestRefuseMismatchedPromptIdentity(t *testing.T) {
 		}
 		_, err := r.Work(t.Context(), c, startWork, noProgress)
 		require.Error(t, err)
+	}
+}
+
+func TestBoundOpeningIncludesImagesBeforeFirstAdmission(t *testing.T) {
+	for _, mode := range []string{engine.ModeStart, engine.ModeReadiness} {
+		f, c := newFake(), codexConfig()
+		c.ThreadID = "bound"
+		c.Task.Images = []engine.TaskImage{{Name: "diagram.png", Type: "image/png", Data: []byte("pixels")}}
+		d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonInterrupted}}}
+		r := f.runner()
+		r.drivers.Codex = otherAgent{d}
+		r.OpenInference = fakeInference
+		_, err := r.Work(t.Context(), c, engine.WorkRequest{Mode: mode, SessionID: c.Claim.SessionID}, noProgress)
+		require.NoError(t, err)
+		require.Len(t, d.specs, 1)
+		require.Equal(t, c.ThreadID, d.specs[0].ThreadID)
+		require.Len(t, d.specs[0].Images, 1)
+		require.Equal(t, c.Task.Images[0].Data, d.specs[0].Images[0].Data)
 	}
 }
 

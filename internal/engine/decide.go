@@ -480,6 +480,11 @@ func decide(s Snapshot) Action {
 			lineOr(first(sess.Questions), "The agent is blocked and needs an answer."))
 	}
 
+	if sess.Outcome == OutcomeTurnStopped {
+		return halt(StopAgentError, ClearRetry, "The saved turn stopped before completing.",
+			"Inspect the workspace first. Retry sends the interrupted step again as a new turn on the same thread.")
+	}
+
 	if sess.Outcome == OutcomeRecovery {
 		return halt(StopAgentError, ClearRetry, "The saved turn could not be confirmed.",
 			withDetail("Retry checks the same turn. Inspect the workspace first. If the transcript is lost, cancel and restore the task when eligible", sess.Detail))

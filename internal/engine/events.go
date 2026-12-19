@@ -69,6 +69,7 @@ const (
 	OutcomeUnfinished     = "unfinished"
 	OutcomeCrashed        = "crashed"
 	OutcomeRecovery       = "recovery_failed"
+	OutcomeTurnStopped    = "turn_stopped"
 	OutcomeMaxTurns       = "max_turns"
 	OutcomeTimeout        = "timeout"
 	OutcomeUsageLimit     = "usage_limit"

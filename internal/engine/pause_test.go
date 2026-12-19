@@ -272,7 +272,7 @@ func TestPeerPauseRetriesTheUnsentStepWithoutFaults(t *testing.T) {
 			if method == "work" {
 				c := h.lastCall(method)
 				require.Equal(t, engine.ModeReadiness, c.work.Mode)
-				require.True(t, c.work.Resume)
+				require.False(t, c.work.Resume)
 				require.NotEmpty(t, c.cfg.ThreadID)
 			} else {
 				require.Len(t, h.runner.callsOf("work"), 1)

@@ -945,6 +945,12 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 		return p.fault(ctx, o, res.Turns, runUsage(o.row.ID, res.Usage), err)
 	}
 
+	// A failed history lookup says nothing about the admitted turn. Retrying
+	// must check that turn again before another prompt can be sent.
+	if o.cfg.RecoverAdmitted && (res.Outcome == OutcomeTimeout || res.Outcome == OutcomeCrashed) {
+		res.Outcome = OutcomeRecovery
+	}
+
 	return p.result(ctx, o, runUsage(o.row.ID, res.Usage), draft{SessionEnded, actorRunner, SessionEndedPayload{
 		Outcome: res.Outcome, Title: res.Title, Summary: res.Summary, Assumptions: res.Assumptions,
 		Questions: res.Questions, SuggestedAnswers: res.SuggestedAnswers, WhereToLook: res.WhereToLook, Changed: res.Changed,

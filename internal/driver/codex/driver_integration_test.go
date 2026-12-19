@@ -357,13 +357,18 @@ func TestAdapterCancelsReplacement(t *testing.T) {
 		assert.NoError(t, r.Release(ctx, engine.RunRef{InstanceID: cfg.InstanceID, Image: image, RunID: cfg.RunID, TaskID: cfg.TaskID, ProjectID: cfg.ProjectID}, engine.KeepVolumes))
 	})
 
-	var replaced atomic.Bool
+	var (
+		replaced    atomic.Bool
+		replacement string
+	)
 
 	r.BindThread = func(_ context.Context, claim engine.InferenceClaim, prior, id string) error {
 		assert.Equal(t, cfg.Claim, claim)
 		assert.Equal(t, cfg.ThreadID, prior)
 		assert.NotEqual(t, prior, id)
 		assert.False(t, replaced.Swap(true))
+
+		replacement = id
 
 		return nil
 	}
@@ -403,6 +408,15 @@ func TestAdapterCancelsReplacement(t *testing.T) {
 	for _, marker := range []string{"original-marker", "first-marker", "second-marker"} {
 		assert.Equal(t, 1, strings.Count(string(reqs[0].Body["input"]), marker), marker)
 	}
+
+	cfg.ThreadID, cfg.Claim.ID = replacement, "recover"
+	cfg.Recover, cfg.RecoverAdmitted, cfg.RecoverReplacement = true, true, true
+	lookup, err := r.Work(t.Context(), cfg, engine.WorkRequest{Mode: engine.ModeAnswer, Resume: true, SessionID: cfg.Claim.SessionID, Detail: "second-marker"}, func(engine.Progress) {})
+	require.NoError(t, err)
+	require.Equal(t, engine.OutcomeTurnStopped, lookup.Outcome, lookup.Detail)
+	require.Zero(t, lookup.Turns)
+	require.False(t, lookup.CostMissing)
+	require.Len(t, api.Requests(), 2)
 }
 
 func TestAdapterQuotaAndThrottling(t *testing.T) {

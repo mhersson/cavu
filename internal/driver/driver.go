@@ -34,6 +34,7 @@ const (
 	ReasonEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
 	ReasonResumeRefused  = "resume_refused"
 	ReasonRecovery       = "recovery_failed" // cannot safely repeat an interrupted turn
+	ReasonTurnStopped    = "turn_stopped"    // history confirms the saved turn ended without completing
 	ReasonInterrupted    = "interrupted"
 	ReasonCrashed        = "crashed"
 )

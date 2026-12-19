@@ -216,6 +216,7 @@ type PrepareResult struct {
 type WorkRequest struct {
 	Mode, SessionID string
 	Resume          bool
+	RequireThread   bool      // a human retry of an interrupted turn must stay on its original thread
 	Role            string    // work or strong, which picks the model and effort
 	Detail          string    // the verify output for fix_verify, the answer for answer
 	Findings        []Finding // fix_review: the open findings

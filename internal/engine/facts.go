@@ -382,9 +382,15 @@ func (f *Facts) apply(e store.Event) {
 		f.recordCost(decode[SessionCutPayload](e.Payload).CostMissing)
 	case SessionEnded:
 		p := decode[SessionEndedPayload](e.Payload)
-		if q := f.pending; q != nil && retryableSession(p.Outcome) && (!q.admitted || q.request.Mode == ModeReadiness) {
+		if q := f.pending; q != nil && q.canRetry(p.Outcome) {
 			w := q.request
-			w.Resume = f.threads[w.SessionID] != ""
+			// A binding alone does not mean the opening task or fresh fix
+			// reached the model. Keep the full input on an unsent retry.
+			if q.admitted {
+				w.Resume = f.threads[w.SessionID] != ""
+			}
+
+			w.RequireThread = w.RequireThread || p.Outcome == OutcomeTurnStopped
 			f.retryWork = &w
 		}
 
@@ -467,11 +473,14 @@ func (f *Facts) apply(e store.Event) {
 	}
 }
 
-// Keep an unsent prompt and keep readiness retries in the read-only phase.
-func retryableSession(outcome string) bool {
+// A confirmed interruption needs a human retry. Otherwise keep an unsent
+// prompt and keep readiness retries in the read-only phase.
+func (q *pendingPrompt) canRetry(outcome string) bool {
 	switch outcome {
-	case OutcomeUnfinished, OutcomeMaxTurns, OutcomeCrashed, OutcomeTimeout, OutcomeEndpointFailed, OutcomeUsageLimit, OutcomePaused, OutcomeRestricted, OutcomeUnsupported, OutcomeEndpoint:
+	case OutcomeTurnStopped:
 		return true
+	case OutcomeUnfinished, OutcomeMaxTurns, OutcomeCrashed, OutcomeTimeout, OutcomeEndpointFailed, OutcomeUsageLimit, OutcomePaused, OutcomeRestricted, OutcomeUnsupported, OutcomeEndpoint:
+		return !q.admitted || q.request.Mode == ModeReadiness
 	}
 
 	return false

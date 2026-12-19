@@ -134,7 +134,7 @@ func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.R
 	dr, limit, err := s.drive(ctx, spec)
 	if err == nil && limit == nil && dr.Reason == driver.ReasonResumeRefused && s.c.Harness == engine.HarnessCodex {
 		if spec.ThreadID == "" || spec.BindThread == nil || s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0 {
-			dr.Reason, dr.CostMissing = driver.ReasonRecovery, true
+			dr.Reason = driver.ReasonRecovery
 			dr.Detail = "CAVU could not safely resume the saved review. Inspect the change before merging."
 
 			return s.reviewResult(dr, rq, nil), dr.Usage, nil

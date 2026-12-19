@@ -335,13 +335,9 @@ func (r *session) recoverTurn(ctx context.Context) (bool, error) {
 				}
 
 				identified = true
-
 				match = i.ClientID == r.spec.MessageID
-				if match && (last.Status != "completed" || last.Error != nil) {
-					return false, errors.New("the previous Codex turn did not complete, inspect its changes before continuing")
-				}
 			case "agentMessage":
-				if !match {
+				if !match || last.Status != "completed" {
 					continue
 				}
 
@@ -358,6 +354,14 @@ func (r *session) recoverTurn(ctx context.Context) (bool, error) {
 		}
 
 		if match {
+			if last.Status != "completed" || last.Error != nil {
+				if last.Status == "interrupted" || last.Status == "failed" {
+					r.res.Reason = driver.ReasonTurnStopped
+				}
+
+				return false, errors.New("the previous Codex turn did not complete, inspect its changes before continuing")
+			}
+
 			return true, r.validateAnswer()
 		}
 	}

@@ -190,6 +190,10 @@ type session struct {
 // findings first gets the diff the review read; logs are what a fix of failed
 // checks opens with.
 func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
+	if w.RequireThread && s.c.ThreadID == "" {
+		return engine.WorkResult{Outcome: engine.OutcomeRecovery}, nil, nil
+	}
+
 	if w.Mode == engine.ModeFixReview && !w.Resume && !s.c.RecoverReplacement {
 		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
 		if err != nil || problem != "" {
@@ -215,8 +219,8 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 
 	dr, limit, err := s.drive(ctx, spec)
 	if err == nil && limit == nil && dr.Reason == driver.ReasonResumeRefused {
-		if s.c.Harness == engine.HarnessCodex && (s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0) {
-			dr.Reason, dr.CostMissing = driver.ReasonRecovery, true
+		if s.c.Harness == engine.HarnessCodex && (w.RequireThread || s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0) {
+			dr.Reason = driver.ReasonRecovery
 			dr.Detail = "CAVU could not safely resume the saved thread. Inspect the workspace before retrying."
 
 			return s.result(dr, w.Mode), dr.Usage, nil
@@ -705,6 +709,8 @@ func (s *session) result(dr driver.Result, mode string) engine.WorkResult {
 	switch dr.Reason {
 	case driver.ReasonRecovery:
 		res.Outcome, res.Summary = engine.OutcomeRecovery, res.Detail
+	case driver.ReasonTurnStopped:
+		res.Outcome, res.Summary = engine.OutcomeTurnStopped, res.Detail
 	case driver.ReasonDone:
 		if mode == engine.ModeReadiness {
 			s.readiness(dr.Structured, &res)
