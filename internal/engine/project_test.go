@@ -305,6 +305,63 @@ func TestCheckProjectKeepsTheBaselineOnARunnerError(t *testing.T) {
 	assert.Equal(t, store.CheckResult{VerifySuggestion: "go test ./...", Fault: fault.Error()}, h.project().CheckResult)
 }
 
+func TestProjectCheckWithoutChatGPT(t *testing.T) {
+	h := newHarness(t)
+	h.selectCodex()
+
+	reads := 0
+	h.loop.CodexConnection = func(context.Context) (string, error) {
+		reads++
+
+		return "", errors.New("offline")
+	}
+	_, _, err := h.loop.CheckProject(t.Context(), h.task.ProjectID)
+	require.NoError(t, err)
+	require.Zero(t, reads)
+
+	check := h.lastCall("check").cfg
+	require.Equal(t, engine.HarnessCodex, check.Harness)
+	require.True(t, check.WithoutModel)
+	require.Empty(t, check.Connection)
+	require.Empty(t, check.Endpoint.Credential)
+	require.Zero(t, check.Claim)
+
+	status, err := h.run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusBlocked, status)
+	require.Positive(t, reads)
+	require.Empty(t, h.runner.callsOf("prepare"))
+}
+
+func TestOnlySessionsReceiveEndpointCredentials(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.keyMode()
+	h.withReview()
+	require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "gateway-key"))
+
+	_, _, err := h.loop.CheckProject(ctx, h.task.ProjectID)
+	require.NoError(t, err)
+	_, err = h.run(ctx)
+	require.NoError(t, err)
+
+	for _, method := range []string{"check", "prepare", "verify"} {
+		c := h.lastCall(method).cfg
+		assert.True(t, c.WithoutModel)
+		assert.Empty(t, c.Endpoint.Credential)
+		assert.Empty(t, c.Endpoint.URL)
+		assert.Empty(t, c.Endpoint.AuthHeader)
+		assert.Zero(t, c.Claim)
+	}
+
+	for _, method := range []string{"work", "review"} {
+		c := h.lastCall(method).cfg
+		assert.False(t, c.WithoutModel)
+		assert.Equal(t, "gateway-key", c.Endpoint.Credential)
+		assert.Equal(t, "https://gateway.example", c.Endpoint.URL)
+	}
+}
+
 func TestCheckProjectRefusesAMissingSetting(t *testing.T) {
 	h := newHarness(t)
 	require.NoError(t, h.store.SetSetting(t.Context(), "model_work", ""))

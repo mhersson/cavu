@@ -98,6 +98,82 @@ func TestVerifyRejectsCorruptFrozenObjects(t *testing.T) {
 	require.Zero(t, runIn(t, r.state(c.RunID), "test", "!", "-e", "/home/agent/verified").ExitCode)
 }
 
+func TestVerifyRejectsFilteredFiles(t *testing.T) {
+	r, c, _ := fixtureRun(t, map[string]string{
+		"assets/.gitattributes": "*.bin filter=lfs\n",
+		"assets/file.bin":       "pointer\n",
+	})
+	c.Verify.Command, c.Verify.Timeout = "touch /home/agent/verified", time.Minute
+	checked, _, err := r.CheckEnvironment(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, stepBaseline, checked.FailedStep)
+	require.Equal(t, engine.ResultFailed, checked.Baseline)
+
+	c.Verify.Waived = true
+	prepared, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, prepared.FailedStep, prepared.Output)
+	c.Repo.BaseCommit, c.Ecosystems = prepared.BaseCommit, prepared.Ecosystems
+	c.Verify.Commit, c.Verify.Waived, c.WithoutModel = prepared.BaseCommit, false, true
+
+	const override = `git config filter.lfs.smudge 'touch /home/agent/filter-called; cat'
+echo '*.bin -filter' >.git/info/attributes
+echo '*.bin -filter' >assets/.gitattributes`
+
+	st := r.state(c.RunID)
+	require.Zero(t, runIn(t, st, "sh", "-ec", override).ExitCode)
+	_, err = r.Verify(t.Context(), c)
+	require.ErrorIs(t, err, errFilter)
+	require.Zero(t, runIn(t, st, "sh", "-ec", "test ! -e /home/agent/verified && test ! -e /home/agent/filter-called").ExitCode)
+}
+
+func TestVerifyNestedRepositories(t *testing.T) {
+	const populated = `git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),sub module"
+git commit -qm gitlink
+mkdir -p 'sub module'
+touch 'sub module/.hidden'`
+
+	r, c, _ := fixtureRun(t, map[string]string{
+		".gitattributes": "*.bin filter=other\n*.txt -filter\n",
+		".gitignore":     "cache/\n",
+		"notes.txt":      "initial\n",
+	})
+	c.Verify.Command, c.Verify.Timeout = "true", time.Minute
+	c.Setup.Command = populated
+	checked, _, err := r.CheckEnvironment(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, stepBaseline, checked.FailedStep)
+	require.Equal(t, engine.ResultFailed, checked.Baseline)
+
+	c.Setup.Command = ""
+	prepared, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, prepared.FailedStep, prepared.Output)
+	c.Repo.BaseCommit, c.Ecosystems = prepared.BaseCommit, prepared.Ecosystems
+	c.WithoutModel = true
+	st := r.state(c.RunID)
+
+	const nested = populated + `
+git init -q stray && git init -q cache
+touch stray/other cache/keep
+git rev-parse HEAD`
+
+	out := runIn(t, st, "sh", "-ec", nested)
+	require.Zero(t, out.ExitCode, out.Output)
+	c.Verify.Commit = strings.TrimSpace(out.Output)
+	c.Verify.Command = "touch /home/agent/verified"
+	_, err = r.Verify(t.Context(), c)
+	require.ErrorIs(t, err, errSubmodule)
+	require.Zero(t, runIn(t, st, "test", "!", "-e", "/home/agent/verified").ExitCode)
+
+	require.Zero(t, runIn(t, st, "mv", "sub module/.hidden", "cache/hidden").ExitCode)
+
+	c.Verify.Command = "test -d 'sub module' && test ! -e stray && test -f cache/keep && test -d cache/.git"
+	res, err := r.Verify(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, engine.ResultPassed, res.Result, res.Output)
+}
+
 func TestVerifyIgnoresOldHistory(t *testing.T) {
 	r, c, _ := fixtureRun(t, map[string]string{"dir/notes.txt": "original\n"})
 	c.Verify.Waived = true

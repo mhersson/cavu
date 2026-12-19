@@ -195,7 +195,7 @@ func (l *Loop) runConfig(ctx context.Context, p store.Project, t store.Task, r s
 		return RunConfig{}, err
 	}
 
-	all, err := l.Store.Settings(ctx)
+	values, err := l.Store.Settings(ctx)
 	if err != nil {
 		return RunConfig{}, err
 	}
@@ -212,24 +212,39 @@ func (l *Loop) runConfig(ctx context.Context, p store.Project, t store.Task, r s
 		}
 	}
 
-	values, selection, err := l.resolveSelection(ctx, all, overrides, pinned)
-	if err != nil {
-		return RunConfig{}, err
-	}
+	// A task pins its selection when preparation starts. Project checks
+	// have no task and must work without a live account.
+	session := kind == KindWork || kind == KindReview
+	needsSelection := kind == KindPrepare || session
 
-	withoutModel := kind == KindVerify || kind == KindExport || kind == KindPublish
-	if !withoutModel && pinned != nil {
-		if err := l.checkConnection(ctx, selection.Harness, selection.Connection); err != nil {
+	var connection string
+
+	if kind != KindPrepare || t.ID != 0 {
+		var selection *Selection
+
+		values, selection, err = l.resolveSelection(ctx, values, overrides, pinned)
+		if err != nil {
 			return RunConfig{}, err
+		}
+
+		connection = selection.Connection
+		if needsSelection && pinned != nil {
+			if err := l.checkConnection(ctx, selection.Harness, connection); err != nil {
+				return RunConfig{}, err
+			}
 		}
 	}
 
-	c, err := runSettings(values, withoutModel, "commit_name", "commit_email")
+	c, err := runSettings(values, !needsSelection, "commit_name", "commit_email")
 	if err != nil {
 		return RunConfig{}, err
 	}
 
-	c.WithoutModel, c.Connection = withoutModel, selection.Connection
+	c.WithoutModel, c.Connection = !session, connection
+	if c.WithoutModel {
+		c.Endpoint.URL, c.Endpoint.AuthHeader = "", ""
+	}
+
 	c.TaskID, c.RunID, c.ProjectID, c.Image = t.ID, r.ID, p.ID, l.Image
 	c.Repo.URL, c.Repo.BaseBranch, c.Repo.BaseCommit, c.Repo.Branch = p.RepoURL, p.BaseBranch, t.BaseCommit, BranchName(t.Title)
 	c.Repo.IgnoredChecks, c.Repo.ReviewBots = p.Forge.IgnoredChecks, p.Forge.ReviewBots

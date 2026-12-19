@@ -166,10 +166,10 @@ func TestVerifyAndExportStartTheAgentPhaseOnce(t *testing.T) {
 }
 
 func TestRestoreFaultDoesNotRunVerification(t *testing.T) {
-	for _, result := range []sandbox.Result{{TimedOut: true}, {ExitCode: 1}} {
+	for _, result := range []sandbox.Result{{TimedOut: true}, {ExitCode: 1}, {ExitCode: 80}, {ExitCode: 81}} {
 		f, c := newFake(), workConfig()
 		c.Verify.Commit = headCommit
-		f.results[stepName(scriptArgv(restoreFrozen, c.Verify.Commit))] = result
+		f.results[stepName(checkoutCommand(c.Verify.Commit).Argv)] = result
 		res, err := f.runner().Verify(t.Context(), c)
 		require.Error(t, err)
 		assert.Empty(t, res.Result)

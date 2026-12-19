@@ -73,7 +73,7 @@ cavu project add web --repo https://github.com/OWNER/REPO.git --verify "make tes
 
 `cavu project remove web` removes the project's cache and mirror volumes and its secrets, and the project leaves every list, including the API's and `list_projects`. Its tasks, with their events and artifacts, stay, and its finished tasks still show its name. It is refused while the project has an open task or a pending restoration, naming those tasks. Let a pending restoration finish, then use `cavu task cancel ID` to cancel an open task, or cancel the batch of a task in a started [batch](batches.md). It is refused with the container runtime's error when the runtime would not remove a volume, and the project and its secrets stay, and removing it again finishes the job. The name can be used again for a new project, which starts with none of the removed one's secrets. There is no undo.
 
-Check the project's environment. The check builds the workspace, runs the setup and verify commands once and stores the result as the project's baseline. A task runs only against a project with a passed baseline, or with verify waived.
+Check the project's environment. This requires no ChatGPT login or model credential. The check builds the workspace, runs the setup and verify commands once and stores the result as the project's baseline. A task runs only against a project with a passed baseline, or with verify waived.
 
 ```
 cavu project check web

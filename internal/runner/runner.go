@@ -115,12 +115,14 @@ func (d Drivers) Resolve(c engine.RunConfig) (driver.Driver, error) {
 
 		return d.ClaudeCode, nil
 	case engine.HarnessCodex:
+		projectCheck := c.WithoutModel && c.TaskID == 0 && c.RunID == 0
+
 		switch {
 		case d.Codex == nil:
 			return nil, errors.New("runner: Codex sessions are unavailable in this build")
 		case c.Endpoint.Mode != "subscription" || c.Endpoint.Credential != "" || c.Endpoint.URL != "" || c.Endpoint.AuthHeader != "":
 			return nil, errors.New("runner: Codex requires subscription mode without Claude endpoint settings")
-		case c.Connection == "":
+		case c.Connection == "" && !projectCheck:
 			return nil, errors.New("runner: connect the ChatGPT account before using Codex")
 		}
 
@@ -375,7 +377,13 @@ func (st *run) up(ctx context.Context, phase sandbox.Phase, p sidecar.ProxyReque
 func (st *run) down(ctx context.Context) error {
 	st.agent = nil
 
-	return st.sb.Down(ctx)
+	if err := st.sb.Down(ctx); err != nil {
+		return err
+	}
+
+	st.withoutModel = false
+
+	return nil
 }
 
 // serves reports whether the live sidecar still has the current budget
@@ -488,6 +496,14 @@ func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox
 	}
 
 	st.driver, st.harness, st.mode, st.connection = d, harness, c.Endpoint.Mode, c.Connection
+
+	// Up installs the new proxy before changing containers. Stop any
+	// processes left by setup or verification before opening a model route.
+	if st.withoutModel && !c.WithoutModel {
+		if err := st.down(ctx); err != nil {
+			return err
+		}
+	}
 
 	live := st.serves(c)
 

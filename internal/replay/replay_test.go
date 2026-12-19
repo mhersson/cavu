@@ -1216,13 +1216,19 @@ func TestClaudeReplayRestoresDormantKeyMode(t *testing.T) {
 	}))
 	before, err := e.store.Settings(ctx)
 	require.NoError(t, err)
+
+	var work engine.RunConfig
+
+	e.runner.beforeWork = func(c engine.RunConfig) { work = c }
 	e.run(t, replay.Config{Name: "back", Harness: engine.HarnessClaudeCode, Model: "model-a", Review: new(false)})
 	require.Len(t, e.runner.configs, 1)
-	c := e.runner.configs[0]
-	assert.Equal(t, engine.HarnessClaudeCode, c.Harness)
-	assert.Equal(t, "key", c.Endpoint.Mode)
-	assert.Equal(t, "claude-key-value", c.Endpoint.Credential)
-	assert.True(t, c.Budget.Capped)
+	prepare := e.runner.configs[0]
+	assert.True(t, prepare.WithoutModel)
+	assert.Empty(t, prepare.Endpoint.Credential)
+	assert.Equal(t, engine.HarnessClaudeCode, work.Harness)
+	assert.Equal(t, "key", work.Endpoint.Mode)
+	assert.Equal(t, "claude-key-value", work.Endpoint.Credential)
+	assert.True(t, work.Budget.Capped)
 
 	after, err := e.store.Settings(ctx)
 	require.NoError(t, err)

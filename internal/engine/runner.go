@@ -15,7 +15,7 @@ type RunConfig struct {
 	Recover, RecoverAdmitted bool   // interrupted prompt, and whether any attempt was admitted
 	RecoverReplacement       bool   // the interrupted prompt already replaced its missing thread
 	PriorAnswers             []string
-	WithoutModel             bool   // verify, export and publish need no model route or credentials
+	WithoutModel             bool   // only work and review use the run's model route or credentials
 	Harness, Connection      string // selected harness and opaque account reference, never a credential
 	TaskID, RunID, ProjectID int64
 	InstanceID, Image        string
