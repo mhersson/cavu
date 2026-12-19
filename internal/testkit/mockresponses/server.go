@@ -19,6 +19,7 @@ type Step struct {
 	Credential   string
 	Command      string
 	Patch        string
+	ToolCall     map[string]any
 	Text         string
 	Hold         chan struct{}
 	InputTokens  int
@@ -133,7 +134,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	var item map[string]any
 
-	if step.Command != "" || step.Patch != "" {
+	switch {
+	case step.ToolCall != nil:
+		item = step.ToolCall
+	case step.Command != "" || step.Patch != "":
 		args, _ := json.Marshal(map[string]string{"cmd": step.Command})
 		input := "text(await tools.exec_command(" + string(args) + "))"
 
@@ -143,7 +147,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		item = map[string]any{"type": "custom_tool_call", "namespace": "functions", "name": "exec", "call_id": fmt.Sprintf("call_%d", n), "input": input}
-	} else {
+	default:
 		item = map[string]any{"type": "message", "id": fmt.Sprintf("msg_%d", n), "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": step.Text}}}
 	}
 

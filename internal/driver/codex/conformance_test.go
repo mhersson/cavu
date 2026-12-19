@@ -46,6 +46,12 @@ func setup(t *testing.T, steps ...mockresponses.Step) *fixture {
 func openFixture(t *testing.T, rt sandbox.Runtime, image string, api *mockresponses.Server) *fixture {
 	t.Helper()
 
+	return openFixtureForModel(t, rt, image, api, model)
+}
+
+func openFixtureForModel(t *testing.T, rt sandbox.Runtime, image string, api *mockresponses.Server, expectedModel string) *fixture {
+	t.Helper()
+
 	var b [8]byte
 
 	_, _ = rand.Read(b[:])
@@ -67,7 +73,7 @@ func openFixture(t *testing.T, rt sandbox.Runtime, image string, api *mockrespon
 		assert.NoError(t, sb.Down(ctx))
 
 		for _, r := range api.Requests() {
-			checkRequest(t, r)
+			checkRequest(t, r, expectedModel)
 		}
 	})
 
@@ -265,18 +271,27 @@ func TestAutoCompaction(t *testing.T) {
 	assert.Contains(t, string(req[2].Body["input"]), "auto-summary")
 }
 
-// The subscription endpoint accepts local tools in additional_tools namespaces.
 // Pin the envelope so an upgrade cannot quietly add hosted tools or storage.
-func checkRequest(t *testing.T, r mockresponses.Request) {
+func checkRequest(t *testing.T, r mockresponses.Request, expectedModel string) {
 	t.Helper()
 	require.Equal(t, "/v1/responses", r.Path)
 	require.NotNil(t, r.Body)
 	assert.Equal(t, "true", string(r.Body["stream"]))
 	assert.Equal(t, "false", string(r.Body["store"]))
-	assert.JSONEq(t, `"`+model+`"`, string(r.Body["model"]))
+	assert.JSONEq(t, `"`+expectedModel+`"`, string(r.Body["model"]))
 
 	for field := range r.Body {
+		if expectedModel == directModel && field == "tools" {
+			continue
+		}
+
 		assert.Contains(t, []string{"model", "input", "text", "tool_choice", "parallel_tool_calls", "reasoning", "store", "stream", "include", "prompt_cache_key", "client_metadata"}, field)
+	}
+
+	if expectedModel == directModel {
+		checkDirectTools(t, r)
+
+		return
 	}
 
 	var input []struct {

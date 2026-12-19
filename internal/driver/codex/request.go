@@ -67,7 +67,7 @@ func permittedInput(v any, p proxy.Policy) bool {
 	input, _ := v.([]any)
 	for _, v := range input {
 		item, _ := v.(map[string]any)
-		if _, declares := item["tools"]; declares && item["type"] != "additional_tools" {
+		if _, declares := item["tools"]; declares && item["type"] != "additional_tools" && item["type"] != "tool_search_output" {
 			return false
 		}
 
@@ -82,8 +82,20 @@ func permittedInput(v any, p proxy.Policy) bool {
 				return false
 			}
 		case "custom_tool_call", "function_call":
-			if p.Screen || !localTool(item["namespace"], item["name"]) {
+			if p.Screen || !localTool(item["namespace"], item["name"]) && !directTool(item) {
 				return false
+			}
+		case "tool_search_call", "tool_search_output":
+			if p.Screen || !clientSearch(item) {
+				return false
+			}
+
+			// CAVU enables no deferred tools. A search can return no new capabilities.
+			if item["type"] == "tool_search_output" {
+				tools, ok := item["tools"].([]any)
+				if !ok || len(tools) != 0 {
+					return false
+				}
 			}
 		case "custom_tool_call_output", "function_call_output":
 			if p.Screen || !permittedContent(item["output"]) {
@@ -143,9 +155,21 @@ func permittedTools(tools []any, p proxy.Policy) bool {
 
 	for _, item := range tools {
 		group, _ := item.(map[string]any)
+		if _, nested := group["tools"]; nested && group["type"] != "namespace" {
+			return false
+		}
+
 		switch group["type"] {
 		case "web_search":
-			if !p.WebTools || group["tools"] != nil {
+			if !p.WebTools {
+				return false
+			}
+		case "function", "custom":
+			if !directTool(group) {
+				return false
+			}
+		case "tool_search":
+			if !clientSearch(group) {
 				return false
 			}
 		case "namespace":
@@ -166,6 +190,30 @@ func permittedTools(tools []any, p proxy.Policy) bool {
 	}
 
 	return true
+}
+
+func clientSearch(tool map[string]any) bool {
+	return tool["execution"] == "client" && tool["namespace"] == nil && tool["name"] == nil
+}
+
+// Some models expose the local tools directly. Match both the name and
+// the wire type on the declaration and on subsequent calls in the history.
+func directTool(tool map[string]any) bool {
+	if tool["namespace"] != nil || tool["execution"] != nil {
+		return false
+	}
+
+	switch tool["type"] {
+	case "function", "function_call":
+		switch tool["name"] {
+		case "exec_command", "write_stdin", "view_image":
+			return true
+		}
+	case "custom", "custom_tool_call":
+		return tool["name"] == "apply_patch"
+	}
+
+	return false
 }
 
 func localTool(namespace, name any) bool {
