@@ -139,10 +139,11 @@ const endTimeout = time.Minute
 // RunTask per task by holding the data-directory lock or a per-task lock: the
 // compare-and-swap guards claims, not actions in flight.
 func (l *Loop) RunTask(ctx context.Context, taskID int64) (Status, error) {
-	p, err := l.newPass(ctx, taskID)
+	p, stop, err := l.runningPass(ctx, taskID, nil)
 	if err != nil {
 		return "", err
 	}
+	defer stop()
 
 	var status Status
 
@@ -205,12 +206,55 @@ type pass struct {
 }
 
 func (l *Loop) newPass(ctx context.Context, taskID int64) (*pass, error) {
-	return l.passFor(ctx, taskID, nil)
+	secrets, err := l.maskValues(ctx, taskID, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pass{Loop: l, taskID: taskID, mask: redact.New(secrets...)}, nil
+}
+
+// Work, review and screening can outlive several token rotations. Keep
+// earlier values covered until the last event has been recorded.
+func (l *Loop) runningPass(ctx context.Context, id int64, screen *Selection) (*pass, func(), error) {
+	var (
+		mu    sync.RWMutex
+		added []string
+		mask  func(string) string
+	)
+
+	add := func(values ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		added = append(added, values...)
+		mask = redact.New(added...)
+	}
+
+	stop := l.Vault.WatchRegistrations(add)
+
+	secrets, err := l.maskValues(ctx, id, screen)
+	if err != nil {
+		stop()
+
+		return nil, nil, err
+	}
+
+	add(secrets...)
+
+	live := func(text string) string {
+		mu.RLock()
+		defer mu.RUnlock()
+
+		return mask(text)
+	}
+
+	return &pass{Loop: l, taskID: id, mask: live}, stop, nil
 }
 
 // A screen has its own selection. For other actions the task's run, replay
 // overrides, then instance defaults decide which credentials can be in use.
-func (l *Loop) passFor(ctx context.Context, taskID int64, screen *Selection) (*pass, error) {
+func (l *Loop) maskValues(ctx context.Context, taskID int64, screen *Selection) ([]string, error) {
 	var harness string
 	if screen != nil {
 		harness = screen.Harness
@@ -233,7 +277,7 @@ func (l *Loop) passFor(ctx context.Context, taskID int64, screen *Selection) (*p
 		return nil, fmt.Errorf("task %d: %w", taskID, err)
 	}
 
-	return &pass{Loop: l, taskID: taskID, mask: redact.New(secrets...)}, nil
+	return secrets, nil
 }
 
 // view is a snapshot with what the loop needs beside it.
@@ -676,6 +720,12 @@ func (p *pass) unconfigured(ctx context.Context, v view, a Action, run *store.Ru
 	sp := StoppedPayload{
 		Reason: StopSandbox, Explanation: line(p.mask("The run cannot be configured: " + cause.Error())), Action: ClearRetry,
 		Detail: cause.Error(),
+	}
+
+	// Before the first run there is no account to pause. A missing login
+	// needs the owner, so don't spend the sandbox's automatic retries.
+	if a.NewRun && v.Facts.LastRun == 0 && errors.Is(cause, errLoginRequired) {
+		sp.Reason = StopEnvironment
 	}
 
 	if full, ok := errors.AsType[imagesFull](cause); ok {

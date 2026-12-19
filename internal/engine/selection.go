@@ -171,6 +171,8 @@ func (l *Loop) resolveSelection(ctx context.Context, values, overrides map[strin
 	return values, s, nil
 }
 
+var errLoginRequired = errors.New("connect a ChatGPT account and retry")
+
 func (l *Loop) activeConnection(ctx context.Context) (string, error) {
 	if l.CodexConnection == nil {
 		return "", errors.New("this build cannot run Codex tasks, select claude-code and its work model")
@@ -182,7 +184,7 @@ func (l *Loop) activeConnection(ctx context.Context) (string, error) {
 	}
 
 	if ref == "" {
-		return "", errors.New("connect a ChatGPT account and retry")
+		return "", errLoginRequired
 	}
 
 	return ref, nil
@@ -201,7 +203,7 @@ func (l *Loop) checkConnection(ctx context.Context, harness, saved string) error
 	}
 
 	if ref != saved {
-		return errors.New("reconnect the original ChatGPT account before retrying this task")
+		return errors.New("this task's ChatGPT registration was replaced, start a new task or cancel and restore this one to draft if eligible")
 	}
 
 	return nil

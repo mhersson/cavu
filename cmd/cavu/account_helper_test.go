@@ -33,7 +33,7 @@ func TestAccountPrivateProtocol(t *testing.T) {
 
 	want := codex.AccountReply{Tokens: codex.Tokens{Refresh: "replacement"}}
 
-	for _, outcome := range []error{nil, codex.ErrInvalidClient, codex.ErrDeclined, codex.ErrAccountChanged, codex.ErrReconnect, codex.ErrUnavailable} {
+	for _, outcome := range []error{nil, codex.ErrInvalidClient, codex.ErrDeclined, codex.ErrAccountChanged, codex.ErrReconnect, codex.ErrUnavailable, codex.ErrRetryRenewal} {
 		var out bytes.Buffer
 
 		err := serveAccount(t.Context(), bytes.NewReader(buf), &out, func(ctx context.Context, got codex.AccountRequest) (codex.AccountReply, error) {
@@ -63,6 +63,26 @@ func TestAccountPrivateProtocol(t *testing.T) {
 		assert.NotContains(t, out.String(), "private diagnostic")
 		assert.NotContains(t, err.Error(), "private diagnostic")
 	}
+}
+
+func TestAccountHelperCatalogRejection(t *testing.T) {
+	req := codex.AccountRequest{Operation: codex.ListModels, Tokens: codex.Tokens{Access: "catalog-token"}}
+	buf, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+
+	err = serveAccount(t.Context(), bytes.NewReader(buf), &out, func(_ context.Context, got codex.AccountRequest) (codex.AccountReply, error) {
+		require.Equal(t, req, got)
+
+		return codex.AccountReply{Tokens: got.Tokens}, errors.Join(codex.ErrRejectedToken, errors.New(got.Tokens.Access))
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, out.String(), req.Tokens.Access)
+
+	reply, err := accountReply(out.Bytes())
+	require.ErrorIs(t, err, codex.ErrRejectedToken)
+	assert.Empty(t, reply)
 }
 
 func TestAccountHelperPreflightFailure(t *testing.T) {

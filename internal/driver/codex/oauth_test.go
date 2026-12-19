@@ -320,7 +320,7 @@ func TestOAuthUncertainRotation(t *testing.T) {
 		{400, `{"error":"unrecognized"}`, ErrUnavailable},
 		{500, `{"error":"invalid_grant"}`, ErrUnavailable},
 		{503, `{"error":"invalid_client"}`, ErrUnavailable},
-		{429, "", ErrUnavailable},
+		{429, "", ErrRetryRenewal},
 		{200, `{"token_type":"Bearer","access_token":"next","expires_in":3600,"refresh_token":"old-refresh"}`, ErrUnavailable},
 		{200, `{"token_type":"Bearer","access_token":"next","expires_in":3600}`, ErrUnavailable},
 		{200, `{"access_token":"secret"`, ErrUnavailable},
@@ -332,6 +332,9 @@ func TestOAuthUncertainRotation(t *testing.T) {
 			calls++
 
 			if tc.status == 0 {
+				_, err := io.Copy(io.Discard, r.Body)
+				require.NoError(t, err)
+
 				return nil, errors.New("unsafe transport details")
 			}
 
@@ -344,6 +347,86 @@ func TestOAuthUncertainRotation(t *testing.T) {
 		require.Equal(t, tc.want, err)
 		require.Empty(t, reply)
 		require.Equal(t, 1, calls)
+	}
+}
+
+func TestOAuthRenewalRetryAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		received bool
+		status   int
+		retry    bool
+	}{
+		{"before send", false, 0, true},
+		{"throttled", true, 429, true},
+		{"after send", true, 0, false},
+		{"server error", true, 503, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAccountFixture(t)
+			first := f.reply(1)
+			id := f.connect(t, first)
+			f.clock = first.Tokens.ExpiresAt
+			calls := 0
+
+			var late io.Reader
+
+			f.call = func(ctx context.Context, req AccountRequest) (AccountReply, error) {
+				require.Equal(t, Renew, req.Operation)
+				require.Equal(t, first.Tokens.Refresh, req.Tokens.Refresh)
+
+				calls++
+				if calls > 1 {
+					return f.reply(2), nil
+				}
+
+				return accountOperation(ctx, req, oauthHandler(func(r *http.Request) (*http.Response, error) {
+					require.Nil(t, r.GetBody)
+
+					if tc.received {
+						require.NoError(t, r.ParseForm())
+						require.Equal(t, first.Tokens.Refresh, r.PostForm.Get("refresh_token"))
+					} else {
+						late = r.Body
+					}
+
+					if tc.status == 0 {
+						return nil, errors.New("transport failure")
+					}
+
+					return oauthResponse(tc.status, ""), nil
+				}))
+			}
+
+			token, err := f.Access(ctx, id.Reference)
+			require.ErrorIs(t, err, ErrUnavailable)
+			require.Empty(t, token)
+			require.Equal(t, 1, calls)
+
+			if late != nil {
+				data, err := io.ReadAll(late)
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+				require.Empty(t, data)
+			}
+
+			restarted := f.restart()
+			r, err := restarted.load(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, !tc.retry, r.Rotating)
+			assert.Equal(t, first.Tokens, r.Tokens)
+
+			token, err = restarted.Access(ctx, id.Reference)
+			if tc.retry {
+				require.NoError(t, err)
+				assert.Equal(t, f.reply(2).Tokens.Access, token)
+				assert.Equal(t, 2, calls)
+			} else {
+				require.ErrorIs(t, err, ErrReconnect)
+				assert.Empty(t, token)
+				assert.Equal(t, 1, calls)
+			}
+		})
 	}
 }
 
@@ -402,6 +485,64 @@ func TestOAuthCatalog(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnavailable)
 }
 
+func TestOAuthCatalogRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		err    error
+		revoke bool
+	}{
+		{"revoked", 401, `{"error":{"code":"token_revoked"}}`, ErrReconnect, true},
+		{"invalidated", 403, `{"error":{"code":"access_token_invalidated"}}`, ErrReconnect, true},
+		{"expired", 401, `{"error":{"code":"token_expired"}}`, ErrReconnect, false},
+		{"message only", 401, `{"error":{"message":"token_revoked"}}`, ErrReconnect, false},
+		{"restricted", 403, `{"error":{"code":"subscription_sharing_user_not_eligible"}}`, ErrDeclined, false},
+		{"outage", 503, `{"error":{"code":"token_revoked"}}`, ErrUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAccountFixture(t)
+			first := f.reply(1)
+			id := f.connect(t, first)
+			f.call = func(ctx context.Context, req AccountRequest) (AccountReply, error) {
+				require.Equal(t, ListModels, req.Operation)
+
+				return accountOperation(ctx, req, oauthHandler(func(r *http.Request) (*http.Response, error) {
+					require.Equal(t, oauthModels, r.URL.String())
+					require.Equal(t, "Bearer "+first.Tokens.Access, r.Header.Get("Authorization"))
+
+					return oauthResponse(tc.status, tc.body), nil
+				}))
+			}
+
+			list, err := f.Models(ctx, id.Reference)
+			require.ErrorIs(t, err, tc.err)
+			require.Empty(t, list)
+
+			a := f.restart()
+			r, err := a.load(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, id, r.Registration)
+
+			ref, err := a.Connection(ctx)
+			require.NoError(t, err)
+
+			if tc.revoke {
+				assert.Empty(t, ref)
+				assert.Equal(t, Reconnect, r.State)
+				assert.Empty(t, r.Tokens)
+
+				_, err = a.Grant(ctx, id.Reference)
+				require.ErrorIs(t, err, ErrReconnect)
+			} else {
+				assert.Equal(t, id.Reference, ref)
+				assert.Equal(t, first.Tokens, r.Tokens)
+			}
+		})
+	}
+}
+
 func TestOAuthRetriesOnlyTransientRevocation(t *testing.T) {
 	req := renewRequest()
 	req.Operation = Revoke
@@ -447,7 +588,7 @@ func TestOAuthCancellation(t *testing.T) {
 		return nil, r.Context().Err()
 	})
 	reply, err := accountOperation(ctx, renewRequest(), transport)
-	require.ErrorIs(t, err, ErrUnavailable)
+	require.ErrorIs(t, err, ErrRetryRenewal)
 	require.Empty(t, reply)
 }
 

@@ -208,6 +208,62 @@ func TestAccountLifecycle(t *testing.T) {
 	require.Equal(t, id, again)
 }
 
+func TestAccountLateCatalogRejection(t *testing.T) {
+	for _, change := range []string{"cancel", "rotate", "reconnect"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+
+			caller, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			f := newAccountFixture(t)
+			first := f.reply(1)
+			id := f.connect(t, first)
+			f.call = func(_ context.Context, req AccountRequest) (AccountReply, error) {
+				switch req.Operation {
+				case Renew:
+					return f.reply(2), nil
+				case Revoke:
+					return AccountReply{}, nil
+				}
+
+				require.Equal(t, ListModels, req.Operation)
+				require.Equal(t, first.Tokens.Access, req.Tokens.Access)
+
+				switch change {
+				case "cancel":
+					cancel()
+				case "rotate":
+					f.clock = first.Tokens.ExpiresAt
+					_, err := f.Access(ctx, id.Reference)
+					require.NoError(t, err)
+				case "reconnect":
+					require.NoError(t, f.Logout(ctx))
+					require.Equal(t, id, f.connect(t, first))
+				}
+
+				return AccountReply{}, ErrRejectedToken
+			}
+
+			_, err := f.Models(caller, id.Reference)
+			require.ErrorIs(t, err, ErrReconnect)
+			token, err := f.restart().Access(ctx, id.Reference)
+
+			switch change {
+			case "cancel":
+				require.ErrorIs(t, err, ErrReconnect)
+				assert.Empty(t, token)
+			case "rotate":
+				require.NoError(t, err)
+				assert.Equal(t, f.reply(2).Tokens.Access, token)
+			case "reconnect":
+				require.NoError(t, err)
+				assert.Equal(t, first.Tokens.Access, token)
+			}
+		})
+	}
+}
+
 func TestAccountDeclinedAndReplacement(t *testing.T) {
 	ctx := t.Context()
 	f := newAccountFixture(t)

@@ -65,6 +65,10 @@ func serveAccount(ctx context.Context, stdin io.Reader, stdout io.Writer, perfor
 		result = accountResult{Status: "pending-identity", Reply: &reply}
 	case errors.Is(err, codex.ErrInvalidClient):
 		result.Status = "invalid-client"
+	case errors.Is(err, codex.ErrRejectedToken):
+		result.Status = "rejected-token"
+	case errors.Is(err, codex.ErrRetryRenewal):
+		result.Status = "retry-renewal"
 	case errors.Is(err, codex.ErrReconnect):
 		result.Status = "reconnect"
 	case errors.Is(err, codex.ErrDeclined):
@@ -119,6 +123,10 @@ func accountReply(buf []byte) (codex.AccountReply, error) {
 			}
 		case "invalid-client":
 			return codex.AccountReply{}, codex.ErrInvalidClient
+		case "rejected-token":
+			return codex.AccountReply{}, codex.ErrRejectedToken
+		case "retry-renewal":
+			return codex.AccountReply{}, codex.ErrRetryRenewal
 		case "reconnect":
 			return codex.AccountReply{}, codex.ErrReconnect
 		case "declined":

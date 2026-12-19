@@ -433,6 +433,9 @@ func (a *Accounts) finishRotation(ctx context.Context, r *accountRecord, reply A
 		}
 	case ErrNotSent:
 		// The helper did not receive the grant. The same token is safe to retry.
+	case ErrRetryRenewal:
+		// The helper confirmed the refresh token was not consumed.
+		err = ErrUnavailable
 	case ErrInvalidClient:
 		// The client needs repair, but the grant was not reported revoked.
 		r.InvalidClient, r.State = true, Reconnect
@@ -470,12 +473,29 @@ func (a *Accounts) finishRotation(ctx context.Context, r *accountRecord, reply A
 }
 
 func (a *Accounts) Models(ctx context.Context, ref string) ([]Model, error) {
-	token, err := a.Access(ctx, ref)
+	grant, err := a.Grant(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 
-	reply, err := a.request(ctx, AccountRequest{Operation: ListModels, Tokens: Tokens{Access: token}})
+	// Discovery uses the same login and token checks without spending a turn.
+	auth, err := grant(ctx, func() error { return nil })
+	if err != nil {
+		return nil, err
+	}
+
+	reply, err := a.request(ctx, AccountRequest{Operation: ListModels, Tokens: Tokens{Access: auth.Token}})
+	if err == ErrRejectedToken {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+
+		if err := auth.Rejected(save); err != nil {
+			return nil, err
+		}
+
+		return nil, ErrReconnect
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -558,6 +578,14 @@ func (a *Accounts) request(ctx context.Context, req AccountRequest) (AccountRepl
 
 	if errors.Is(err, ErrPendingIdentity) && (req.Operation == Renew || req.Operation == VerifyPending) {
 		return reply, ErrPendingIdentity
+	}
+
+	if errors.Is(err, ErrRejectedToken) && req.Operation == ListModels {
+		return AccountReply{}, ErrRejectedToken
+	}
+
+	if errors.Is(err, ErrRetryRenewal) && req.Operation == Renew {
+		return AccountReply{}, ErrRetryRenewal
 	}
 
 	for _, known := range []error{ErrNotSent, ErrUnavailable, ErrReconnect, ErrInvalidClient, ErrDeclined, ErrAccountChanged, context.Canceled, context.DeadlineExceeded} {

@@ -178,6 +178,29 @@ func TestChangeDefaultDuringPrepareAndRestore(t *testing.T) {
 	assert.Nil(t, view.Agent)
 }
 
+func TestFirstCodexRunWaitsForLoginWithoutFaultRetries(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "", nil }
+	status, err := h.run(ctx)
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusBlocked, status)
+
+	snap, err := h.loop.Snapshot(ctx, h.task.ID)
+	require.NoError(t, err)
+	require.Zero(t, snap.Facts.Faults)
+	require.Equal(t, engine.KindNone, engine.Decide(snap).Kind)
+	require.Empty(t, h.runner.callsOf("prepare"))
+
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "conn-a", nil }
+	require.NoError(t, h.loop.Retry(ctx, h.task.ID))
+	status, err = h.run(ctx)
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusInReview, status)
+	require.Len(t, h.runner.callsOf("prepare"), 1)
+}
+
 func TestCodexResumeRequiresOriginalConnection(t *testing.T) {
 	h := newHarness(t)
 	ctx := t.Context()

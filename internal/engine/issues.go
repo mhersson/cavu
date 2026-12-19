@@ -421,10 +421,11 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 		return nil
 	}
 
-	pass, err := l.passFor(ctx, taskID, s.Selection)
+	pass, stop, err := l.runningPass(ctx, taskID, s.Selection)
 	if err != nil {
 		return err
 	}
+	defer stop()
 
 	if f.Import.Screening {
 		cut := ScreenEndedPayload{

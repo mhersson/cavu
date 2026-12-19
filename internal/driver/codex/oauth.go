@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
+	"github.com/mhersson/cavu/internal/proxy"
 )
 
 const (
@@ -117,8 +119,37 @@ func accountOperation(ctx context.Context, req AccountRequest, transport http.Ro
 	}
 }
 
-// A zero status means the helper did not receive a complete HTTP response.
-func oauthRequest(ctx context.Context, client *http.Client, endpoint string, form url.Values, access string) (int, []byte) {
+// The refresh token is only in the form. A transport can still read the
+// body after returning an error, so seal it before declaring it unsent.
+type refreshBody struct {
+	io.ReadCloser
+	mu              sync.Mutex
+	started, sealed bool
+}
+
+func (b *refreshBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.sealed {
+		return 0, io.ErrClosedPipe
+	}
+
+	b.started = true
+
+	return b.ReadCloser.Read(p)
+}
+
+func (b *refreshBody) sealUnsent() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.sealed = true
+
+	return !b.started
+}
+
+func oauthRequest(ctx context.Context, client *http.Client, endpoint string, form url.Values, access string) (int, []byte, error) {
 	method := http.MethodGet
 
 	var body io.Reader
@@ -130,11 +161,18 @@ func oauthRequest(ctx context.Context, client *http.Client, endpoint string, for
 
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return 0, nil
+		return 0, nil, ErrUnavailable
 	}
+
+	var refresh *refreshBody
 
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		if form.Get("grant_type") == "refresh_token" {
+			refresh = &refreshBody{ReadCloser: req.Body}
+			req.Body, req.GetBody = refresh, nil
+		}
 	}
 
 	if access != "" {
@@ -143,21 +181,29 @@ func oauthRequest(ctx context.Context, client *http.Client, endpoint string, for
 
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, nil
+		if refresh != nil && refresh.sealUnsent() {
+			return 0, nil, ErrRetryRenewal
+		}
+
+		return 0, nil, ErrUnavailable
 	}
 	defer res.Body.Close()
 
+	if refresh != nil && res.StatusCode == http.StatusTooManyRequests {
+		return res.StatusCode, nil, ErrRetryRenewal
+	}
+
 	if endpoint == oauthRevoke {
 		// RFC 7009 section 2.2 says to ignore the response body.
-		return res.StatusCode, nil
+		return res.StatusCode, nil, nil
 	}
 
 	data, err := io.ReadAll(res.Body)
 	if err != nil {
-		return 0, nil
+		return 0, nil, ErrUnavailable
 	}
 
-	return res.StatusCode, data
+	return res.StatusCode, data, nil
 }
 
 // A failed transport or an unrecognized response does not establish whether
@@ -195,7 +241,11 @@ func grantFailure(data []byte) error {
 }
 
 func exchangeTokens(ctx context.Context, client *http.Client, req AccountRequest, form url.Values) (AccountReply, error) {
-	status, data := oauthRequest(ctx, client, oauthToken, form, "")
+	status, data, err := oauthRequest(ctx, client, oauthToken, form, "")
+	if err != nil {
+		return AccountReply{}, err
+	}
+
 	if status != http.StatusOK {
 		if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {
 			return AccountReply{}, grantFailure(data)
@@ -264,7 +314,7 @@ func exchangeTokens(ctx context.Context, client *http.Client, req AccountRequest
 
 	reg.ClientID = req.Exchange.ClientID
 
-	reg, err := verifyIdentity(ctx, client, reg, tokens, req.Exchange.Nonce)
+	reg, err = verifyIdentity(ctx, client, reg, tokens, req.Exchange.Nonce)
 	if err != nil {
 		if tokens.Refresh != "" {
 			_ = revokeTokens(ctx, client, req.Exchange.ClientID, tokens.Refresh)
@@ -312,7 +362,7 @@ func verifyIdentity(ctx context.Context, client *http.Client, reg Registration, 
 
 	// A remote key set reports fetch and signature failures alike. Fetch
 	// once here so only a failed lookup can defer identity verification.
-	status, data := oauthRequest(ctx, client, metadata.JWKS, nil, "")
+	status, data, _ := oauthRequest(ctx, client, metadata.JWKS, nil, "")
 
 	var keys jose.JSONWebKeySet
 
@@ -380,13 +430,13 @@ func revokeTokens(ctx context.Context, client *http.Client, id, refresh string) 
 	}
 
 	// Revocation is idempotent, including when the initial response is lost.
-	status, _ := oauthRequest(ctx, client, metadata.Endpoint, form, "")
+	status, _, _ := oauthRequest(ctx, client, metadata.Endpoint, form, "")
 	if status == 0 || status >= 500 {
 		select {
 		case <-ctx.Done():
 			return ErrUnavailable
 		case <-time.After(250 * time.Millisecond):
-			status, _ = oauthRequest(ctx, client, metadata.Endpoint, form, "")
+			status, _, _ = oauthRequest(ctx, client, metadata.Endpoint, form, "")
 		}
 	}
 
@@ -402,12 +452,18 @@ func listModels(ctx context.Context, client *http.Client, access string) (Accoun
 		return AccountReply{}, ErrReconnect
 	}
 
-	status, data := oauthRequest(ctx, client, oauthModels, nil, access)
+	status, data, _ := oauthRequest(ctx, client, oauthModels, nil, access)
 	switch status {
 	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return AccountReply{}, ErrReconnect
-	case http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		if responseFailure(&proxy.Diagnostic{Status: status}, data) == proxy.RejectedToken {
+			return AccountReply{}, ErrRejectedToken
+		}
+
+		if status == http.StatusUnauthorized {
+			return AccountReply{}, ErrReconnect
+		}
+
 		return AccountReply{}, ErrDeclined
 	default:
 		return AccountReply{}, ErrUnavailable

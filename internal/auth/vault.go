@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mhersson/cavu/internal/store"
 )
@@ -16,8 +17,9 @@ const purposeSecrets = "secrets"
 // Vault keeps named secrets sealed in the store under a key derived from the
 // master key.
 type Vault struct {
-	store *store.Store
-	key   []byte
+	store   *store.Store
+	key     []byte
+	watches sync.Map // active redactors, keyed by callback address
 }
 
 // The adapter identifies sensitive fields. Treating every string as a secret
@@ -71,7 +73,22 @@ func (v *Vault) ReplaceRegistration(ctx context.Context, name string, revision [
 		return nil, err
 	}
 
+	v.watches.Range(func(k, _ any) bool {
+		add := k.(*func(...string))
+		(*add)(append([]string{string(plain), string(raw)}, redact...)...)
+
+		return true
+	})
+
 	return sealed, nil
+}
+
+// WatchRegistrations extends a running action's redaction set before a
+// replacement credential can be used. Subscribe before taking the snapshot.
+func (v *Vault) WatchRegistrations(add func(...string)) func() {
+	v.watches.Store(&add, true)
+
+	return func() { v.watches.Delete(&add) }
 }
 
 // NewVault returns a vault sealing with the "secrets" subkey of master.

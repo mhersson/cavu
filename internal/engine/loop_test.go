@@ -1911,6 +1911,40 @@ func TestLoopClaimConflict(t *testing.T) {
 	})
 }
 
+func TestLoopRedactsRotatedRegistrations(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+
+	tokens := []string{"original-token", "rotated-token", "latest-token"}
+	revision, err := h.vault.ReplaceRegistration(ctx, "test", nil, tokens[0], tokens[0])
+	require.NoError(t, err)
+
+	h.runner.onCall = func(c call) {
+		if c.method == "work" {
+			for _, token := range tokens[1:] {
+				revision, err = h.vault.ReplaceRegistration(ctx, "test", revision, token, token)
+				require.NoError(t, err)
+			}
+		}
+	}
+	res := workDone
+	res.Summary = strings.Join(tokens, " ")
+	h.runner.works = []step[engine.WorkResult]{{res: res}}
+	h.runner.progress = []engine.Progress{{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: res.Summary}}}
+	_, err = h.run(ctx)
+	require.NoError(t, err)
+
+	for _, typ := range []string{engine.AgentText, engine.SessionEnded} {
+		events := h.eventsOf(typ)
+		require.Len(t, events, 1)
+
+		for _, token := range tokens {
+			require.NotContains(t, string(events[0].Payload), token)
+		}
+	}
+}
+
 func TestLoopRedactsPayloads(t *testing.T) {
 	for _, secret := range []string{"sk-ant-api03-plainsecretvalue", `sk-ant<api>&"quoted"secret`} {
 		t.Run(secret, func(t *testing.T) {
