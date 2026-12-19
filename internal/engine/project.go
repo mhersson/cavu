@@ -219,7 +219,7 @@ func (l *Loop) checkEnvironment(ctx context.Context, projectID int64) (store.Pro
 		return started, PrepareResult{}, "", fmt.Errorf("project %d: %w", projectID, err)
 	}
 
-	c, err := l.runConfig(ctx, started, store.Task{ProjectID: projectID}, store.Run{}, nil)
+	c, err := l.runConfig(ctx, started, store.Task{ProjectID: projectID}, store.Run{}, nil, nil, KindPrepare)
 	if err != nil {
 		return started, PrepareResult{}, "", err
 	}

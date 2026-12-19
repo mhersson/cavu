@@ -2,14 +2,17 @@ import { Brand } from '../../components/Horizon.tsx'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client.ts'
-import type { Project, Settings as Saved } from '../../api/types.ts'
+import type { ChatGPTAccount, Project, Settings as Saved } from '../../api/types.ts'
+import ChatGPT from '../../components/ChatGPT.tsx'
 import EnvCheck from '../../components/EnvCheck.tsx'
 import Field from '../../components/Field.tsx'
 import { NewTaskDialog } from '../../components/NewTaskDialog.tsx'
 import Segments from '../../components/Segments.tsx'
 import PageHead from '../../components/PageHead.tsx'
+import { useChatGPT } from '../../components/useChatGPT.ts'
 import { useVersion } from '../../components/useVersion.ts'
 import { NewProjectForm } from '../Projects/NewProject.tsx'
+import { canKeepCredential, claudeMode, claudeReady, harnesses, modes } from '../Settings/harness.ts'
 import './Setup.css'
 
 type Body = { settings?: Record<string, string | null>; secrets?: Record<string, string> }
@@ -24,18 +27,14 @@ const text = (s: Saved, k: string) => {
 
 const pick = (s: Saved, keys: string[]) => Object.fromEntries(keys.map((k) => [k, text(s, k)]))
 
-const modes: [string, string][] = [
-  ['subscription', 'A subscription'],
-  ['key', 'A key and an endpoint'],
-]
-
 // A set secret's field is empty and says so; left empty, it is not sent.
 const kept = (set: boolean) => (set ? 'Set. Left empty, it is kept.' : undefined)
 
 function endpointSet(s: Saved) {
+  if (s.chatgpt?.attempt || !text(s, 'model_work').trim()) return false
   const mode = text(s, 'endpoint_mode')
-  const reached = mode !== 'key' || (text(s, 'endpoint_url') !== '' && text(s, 'endpoint_auth_header') !== '')
-  return mode !== '' && text(s, 'model_work') !== '' && s.secrets.endpoint_credential && reached
+  if (s.settings.harness === 'codex') return mode === 'subscription' && s.chatgpt?.state === 'connected'
+  return claudeReady(mode, canKeepCredential(s, mode), text(s, 'endpoint_url'), text(s, 'endpoint_auth_header'))
 }
 
 // The default credential as the server reads it, an App id before a token, else the named ones; "" for none.
@@ -57,12 +56,13 @@ function body(s: Saved, typed: Record<string, string>, more: Body = {}): Body {
 }
 
 // Save sends what build gives, and nothing when that is empty; a refusal keeps what was typed.
-function StepForm({ build, onSaved, children }: { build: () => Promise<Body>; onSaved: (s?: Saved) => void; children: ReactNode }) {
+function StepForm({ build, onSaved, disabled, children }: { build: () => Promise<Body>; onSaved: (s?: Saved) => void; disabled?: boolean; children: ReactNode }) {
   const [refused, setRefused] = useState('')
   const [sending, setSending] = useState(false)
 
   async function save(e: FormEvent) {
     e.preventDefault()
+    if (disabled || sending) return
     setRefused('')
     setSending(true)
     try {
@@ -82,29 +82,58 @@ function StepForm({ build, onSaved, children }: { build: () => Promise<Body>; on
           {refused}
         </p>
       )}
-      <button className="btn primary" disabled={sending}>
+      <button className="btn primary" disabled={sending || disabled}>
         Save and go on
       </button>
     </form>
   )
 }
 
-function Endpoint({ saved, onSaved }: StepProps) {
-  const [f, setF] = useState(() => pick(saved, ['endpoint_mode', 'endpoint_url', 'endpoint_auth_header', 'model_work']))
+function Endpoint({ saved, onSaved, onAccount }: StepProps & { onAccount: (account: ChatGPTAccount) => void }) {
+  const current = text(saved, 'harness') || 'claude-code'
+  const [harness, setHarness] = useState(saved.chatgpt?.attempt ? 'codex' : current)
+  const codex = harness === 'codex'
+  const switching = harness !== current
+  const chat = useChatGPT(saved.chatgpt, onAccount)
+  const [mode, setMode] = useState(claudeMode(saved))
+  const [f, setF] = useState(() => pick(saved, ['endpoint_url', 'endpoint_auth_header']))
+  const [models, setModels] = useState({ [current]: text(saved, 'model_work') })
+  const work = models[harness] ?? ''
   const [secret, setSecret] = useState('')
   const set = (k: string) => (e: ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
-  const key = f.endpoint_mode === 'key'
+  const key = mode === 'key'
+  const keep = canKeepCredential(saved, mode)
+  const ready = codex ? chat.ready : claudeReady(mode, keep || !!secret, f.endpoint_url, f.endpoint_auth_header)
 
-  // The address and the header are the key mode's alone.
-  const build = async () =>
-    body(saved, key ? f : { endpoint_mode: f.endpoint_mode, model_work: f.model_work }, secret ? { secrets: { endpoint_credential: secret } } : {})
+  async function build() {
+    const endpoint_mode = codex ? 'subscription' : mode
+    const values = { ...(!codex && key ? f : {}), endpoint_mode, model_work: work }
+    return body(saved, values, {
+      settings: {
+        ...(switching ? { harness, endpoint_mode, model_work: work } : {}),
+        ...(!codex && secret ? { harness, endpoint_mode, ...(key ? f : {}) } : {}),
+      },
+      secrets: !codex && secret ? { endpoint_credential: secret } : undefined,
+    })
+  }
+
+  function chooseMode(value: string) {
+    if (mode !== value) setSecret('')
+    setMode(value)
+  }
 
   return (
-    <StepForm build={build} onSaved={onSaved}>
+    <StepForm build={build} onSaved={onSaved} disabled={!ready || !work.trim() || chat.busy || !!saved.chatgpt?.attempt}>
       <div className="field">
-        <Segments label="Mode" options={modes} value={f.endpoint_mode} onChange={(endpoint_mode) => setF({ ...f, endpoint_mode })} />
+        <Segments label="Harness" options={harnesses} value={harness} onChange={setHarness} />
       </div>
-      {key && (
+      {(codex || saved.chatgpt?.attempt) && <ChatGPT {...chat} />}
+      {!codex && (
+        <div className="field">
+          <Segments label="Mode" options={modes} value={mode} onChange={chooseMode} />
+        </div>
+      )}
+      {!codex && key && (
         <>
           <Field label="Endpoint address">
             <input className="mono" spellCheck={false} value={f.endpoint_url} onChange={set('endpoint_url')} />
@@ -114,17 +143,19 @@ function Endpoint({ saved, onSaved }: StepProps) {
           </Field>
         </>
       )}
-      {f.endpoint_mode !== '' && (
+      {!codex && mode !== '' && (
         <Field label={key ? 'The key' : "The subscription's token"}>
-          <input type="password" autoComplete="new-password" placeholder={kept(saved.secrets.endpoint_credential)} value={secret} onChange={(e) => setSecret(e.target.value)} />
+          <input type="password" autoComplete="new-password" placeholder={kept(keep)} value={secret} onChange={(e) => setSecret(e.target.value)} />
         </Field>
       )}
+      {!codex && mode && !keep && saved.secrets.endpoint_credential && <p className="small">Enter a credential for the selected mode.</p>}
       <Field label="Work model">
-        <input value={f.model_work} onChange={set('model_work')} />
+        <input list={codex && saved.chatgpt?.models?.length ? 'chatgpt-models' : undefined} value={work} onChange={(e) => setModels({ ...models, [harness]: e.target.value })} />
       </Field>
-      <p className="small">CAVU seals a secret and never shows it again.</p>
+      {switching && text(saved, 'model_work') && <p className="small">Switching resets all efforts. Reviews and late fixes will use the work model.</p>}
+      {!codex && <p className="small">CAVU seals a secret and never shows it again.</p>}
       <p className="small">
-        <code>cavu doctor</code> on the server tests the endpoint while <code>cavu serve</code> is stopped.
+        To verify access, stop <code>cavu serve</code> and run <code>cavu doctor</code> on the server. The test counts toward model usage.
       </p>
     </StepForm>
   )
@@ -206,6 +237,11 @@ export default function Setup() {
     setSaves((n) => n + 1)
   }
 
+  function onAccount(chatgpt: ChatGPTAccount) {
+    setSaved((s) => s && { ...s, chatgpt })
+    setChanging(1)
+  }
+
   function created(name: string) {
     setMade(name)
     read()
@@ -228,10 +264,13 @@ export default function Setup() {
         title: 'The model endpoint',
         sum: (
           <>
-            {text(s, 'endpoint_mode') === 'key' ? `A key and the endpoint ${text(s, 'endpoint_url')}` : 'A subscription'}, with the work model {text(s, 'model_work')}. {change(1)}
+            {s.settings.harness === 'codex'
+              ? `Codex with ChatGPT ${s.chatgpt?.label ?? ''}`
+              : text(s, 'endpoint_mode') === 'key' ? `Claude Code with a key at ${text(s, 'endpoint_url')}` : 'Claude Code with a subscription'}.
+            {' '}Work model {text(s, 'model_work')}. {change(1)}
           </>
         ),
-        form: <Endpoint key={saves} saved={s} onSaved={onSaved} />,
+        form: <Endpoint key={saves} saved={s} onSaved={onSaved} onAccount={onAccount} />,
       },
       {
         title: 'GitHub',

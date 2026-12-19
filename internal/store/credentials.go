@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -35,7 +36,11 @@ func (s *Store) Credentials(ctx context.Context) ([]Credential, error) {
 
 // PutCredential stores c, replacing the row of the same name in place.
 func (s *Store) PutCredential(ctx context.Context, c Credential) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO forge_credentials (name, kind, app_id) VALUES (?, ?, ?)
+	return putCredential(ctx, s.db, c)
+}
+
+func putCredential(ctx context.Context, db settingsDB, c Credential) error {
+	if _, err := db.ExecContext(ctx, `INSERT INTO forge_credentials (name, kind, app_id) VALUES (?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, app_id = excluded.app_id`, c.Name, c.Kind, c.AppID); err != nil {
 		return fmt.Errorf("write credential: %w", err)
 	}
@@ -45,13 +50,23 @@ func (s *Store) PutCredential(ctx context.Context, c Credential) error {
 
 // RemoveCredential deletes the credential name and every secret whose name
 // starts with secretPrefix, in one transaction. An unknown name returns
-// ErrNotFound; one a project names fails on the foreign key, removing nothing.
+// ErrNotFound. A project still using it causes ErrConflict.
 func (s *Store) RemoveCredential(ctx context.Context, name, secretPrefix string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.UpdateSettings(ctx, SettingsUpdate{RemoveCredentials: map[string]string{name: secretPrefix}})
+}
+
+func removeCredential(ctx context.Context, tx *sql.Tx, name, secretPrefix string) error {
+	var using string
+
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name, ', ' ORDER BY name), '')
+		FROM projects WHERE forge_credential = ? AND removed_at IS NULL`, name).Scan(&using)
 	if err != nil {
-		return fmt.Errorf("remove credential: %w", err)
+		return fmt.Errorf("list projects using credential: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+
+	if using != "" {
+		return fmt.Errorf("%w: change the forge credential for %s before removing %q", ErrConflict, using, name)
+	}
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM forge_credentials WHERE name = ?`, name)
 	if err != nil {
@@ -59,15 +74,11 @@ func (s *Store) RemoveCredential(ctx context.Context, name, secretPrefix string)
 	}
 
 	if err := rowsAffectedOrNotFound(res); err != nil {
-		return err
+		return fmt.Errorf("credential %q: %w", name, err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE substr(name, 1, length(?1)) = ?1`, secretPrefix); err != nil {
 		return fmt.Errorf("remove credential secrets: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("remove credential: %w", err)
 	}
 
 	return nil

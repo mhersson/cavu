@@ -2,15 +2,68 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/mhersson/cavu/internal/auth"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/store"
 )
+
+// ChatGPT receives only the session hash. An empty action reads status.
+type ChatGPT interface {
+	Account(ctx context.Context, session string, action ChatGPTAction) (ChatGPTStatus, error)
+	EndSession(session string)
+}
+
+type ChatGPTAction struct {
+	Action  string `json:"action"`
+	Attempt string `json:"attempt"`
+}
+
+type ChatGPTStatus struct {
+	State      string         `json:"state"`
+	Label      string         `json:"label,omitempty"`
+	Registered bool           `json:"registered,omitempty"`
+	Attempt    *SignInAttempt `json:"attempt,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Models     []AccountModel `json:"models,omitzero"`
+}
+
+type SignInAttempt struct {
+	ID        string    `json:"id"`
+	URL       string    `json:"url,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Candidate string    `json:"candidate,omitempty"`
+}
+
+type AccountModel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+var ErrAccountConflict = &apiError{http.StatusConflict, "the ChatGPT connection is busy or the sign-in has ended, refresh settings and try again"}
+
+// A bearer token takes precedence in authorize and bypasses the cookie's CSRF check.
+func ownerSession(r *http.Request) string {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+
+	for _, value := range r.Header.Values("Authorization") {
+		if fields := strings.Fields(value); len(fields) > 0 && strings.EqualFold(fields[0], "Bearer") {
+			return ""
+		}
+	}
+
+	return auth.HashToken(c.Value)
+}
 
 // instanceSecrets are the secrets the settings tell are set or not, never what they are.
 var instanceSecrets = []string{engine.SecretEndpointCredential, engine.SecretForgeToken, engine.SecretForgeAppKey}
@@ -34,6 +87,17 @@ type credentialIn struct {
 // named credential, the VAPID public key, every key's default, every switch's
 // default and the most an image of a task may hold.
 func (s *server) settings(w http.ResponseWriter, r *http.Request) error {
+	return s.replySettings(w, r, ChatGPTAction{})
+}
+
+func (s *server) replySettings(w http.ResponseWriter, r *http.Request, action ChatGPTAction) error {
+	w.Header().Set("Cache-Control", "no-store")
+
+	session := ownerSession(r)
+	if action.Action != "" && (session == "" || s.ChatGPT == nil) {
+		return &apiError{http.StatusForbidden, "use a signed-in browser session to manage ChatGPT"}
+	}
+
 	all, err := s.Store.Settings(r.Context())
 	if err != nil {
 		return err
@@ -70,11 +134,35 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) error {
 		secrets[name] = slices.Contains(names, name)
 	}
 
-	reply(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"settings": settings, "secrets": secrets, "forge_credentials": named, "push_key": s.PushKey,
 		"defaults": engine.SettingDefaults(), "switches": engine.ProjectSwitches(store.Project{}),
 		"image_max_bytes": engine.ImageMaxBytes, "task_images_max_bytes": engine.TaskImagesMaxBytes,
-	})
+	}
+
+	if mode := all["claude_endpoint_mode"]; all["harness"] == engine.HarnessCodex && mode != "" {
+		out["claude_endpoint_mode"] = mode
+	}
+
+	if secrets[engine.SecretEndpointCredential] {
+		mode, err := s.Store.EndpointCredentialMode(r.Context())
+		if err != nil {
+			return err
+		}
+
+		out["endpoint_credential_mode"] = mode
+	}
+
+	if s.ChatGPT != nil && session != "" {
+		status, err := s.ChatGPT.Account(r.Context(), session, action)
+		if err != nil {
+			return err
+		}
+
+		out["chatgpt"] = status
+	}
+
+	reply(w, http.StatusOK, out)
 
 	return nil
 }
@@ -87,10 +175,37 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 		Settings map[string]json.RawMessage `json:"settings"`
 		Secrets  map[string]string          `json:"secrets"`
 		Forge    map[string]*credentialIn   `json:"forge_credentials"`
+		ChatGPT  json.RawMessage            `json:"chatgpt"`
 	}
 
 	if err := decode(w, r, &in); err != nil {
 		return err
+	}
+
+	if in.ChatGPT != nil {
+		if in.Settings != nil || in.Secrets != nil || in.Forge != nil {
+			return &apiError{http.StatusBadRequest, "send ChatGPT actions separately from settings changes"}
+		}
+
+		var action ChatGPTAction
+
+		dec := json.NewDecoder(bytes.NewReader(in.ChatGPT))
+		dec.DisallowUnknownFields()
+
+		if dec.Decode(&action) == nil {
+			switch action.Action {
+			case "login", "switch", "logout", "models":
+				if action.Attempt == "" {
+					return s.replySettings(w, r, action)
+				}
+			case "confirm", "cancel":
+				if action.Attempt != "" {
+					return s.replySettings(w, r, action)
+				}
+			}
+		}
+
+		return &apiError{http.StatusBadRequest, "choose a ChatGPT action and include an attempt id only for confirm or cancel"}
 	}
 
 	values := make(map[string]string, len(in.Settings))
@@ -99,10 +214,6 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 		v, ok := settingText(raw)
 		if !ok {
 			return &apiError{http.StatusBadRequest, "settings " + strconv.Quote(k) + ": want a string, null or a JSON object"}
-		}
-
-		if err := engine.CheckSetting(k, v); err != nil {
-			return &apiError{http.StatusBadRequest, err.Error()}
 		}
 
 		values[k] = v
@@ -124,17 +235,7 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	if err := engine.ChangeCredentials(r.Context(), s.Store, s.Vault, changes); err != nil {
-		return err
-	}
-
-	for k, v := range values {
-		if err := s.Store.SetSetting(r.Context(), k, v); err != nil {
-			return err
-		}
-	}
-
-	if err := s.seal(r.Context(), in.Secrets, func(name string) string { return name }); err != nil {
+	if err := s.Loop.ChangeSettings(r.Context(), values, in.Secrets, changes); err != nil {
 		return err
 	}
 

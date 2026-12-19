@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
 
 	"github.com/mhersson/cavu/internal/auth"
 	"github.com/mhersson/cavu/internal/store"
@@ -54,92 +54,40 @@ func (c NewCredential) valid() bool {
 
 // ChangeCredentials checks every change, then writes them: a nil change removes its name.
 func ChangeCredentials(ctx context.Context, s Store, v *auth.Vault, changes map[string]*NewCredential) error {
-	known, err := s.Credentials(ctx)
-	if err != nil {
-		return err
-	}
+	return changeSettings(ctx, s, v, nil, nil, changes)
+}
 
-	projects, err := s.Projects(ctx)
-	if err != nil {
-		return err
-	}
+func prepareCredentials(v *auth.Vault, changes map[string]*NewCredential, update *store.SettingsUpdate) error {
+	update.RemoveCredentials = make(map[string]string)
 
-	names := make([]string, 0, len(changes))
-	for name := range changes {
-		names = append(names, name)
-	}
-
-	slices.Sort(names)
-
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(changes)) {
 		c := changes[name]
 
 		switch {
 		case !projectName.MatchString(name):
 			return refuse("credential %q: want 1 to 40 of a-z, 0-9 and -", name)
-		case c != nil && !c.valid():
-			return refuse("credential %q: want a token alone, or an App id of 1 or more with its key", name)
 		case c == nil:
-			if err := checkRemoval(name, known, projects); err != nil {
-				return err
-			}
-		}
-	}
+			update.RemoveCredentials[name] = credentialSecretPrefix(name)
 
-	for _, name := range names {
-		if c := changes[name]; c == nil {
-			if err := s.RemoveCredential(ctx, name, credentialSecretPrefix(name)); err != nil {
-				return err
-			}
-		} else if err := putCredential(ctx, s, v, name, *c); err != nil {
-			return err
+			continue
+		case !c.valid():
+			return refuse("credential %q: want a token alone, or an App id of 1 or more with its key", name)
 		}
+
+		kind, secret, other := c.kind(), c.Token, CredentialApp
+		if kind == CredentialApp {
+			secret, other = c.AppKey, CredentialToken
+		}
+
+		sealed, err := v.Seal(secret)
+		if err != nil {
+			return fmt.Errorf("credential %s: %w", name, err)
+		}
+
+		update.Secrets[CredentialSecretName(name, kind)] = sealed
+		update.Secrets[CredentialSecretName(name, other)] = nil
+		update.Credentials = append(update.Credentials, store.Credential{Name: name, Kind: kind, AppID: c.AppID})
 	}
 
 	return nil
-}
-
-// checkRemoval refuses the removal of a credential no one has or a live project names.
-func checkRemoval(name string, known []store.Credential, projects []store.Project) error {
-	if !slices.ContainsFunc(known, func(c store.Credential) bool { return c.Name == name }) {
-		return refuse("credential %q does not exist", name)
-	}
-
-	var using []string
-
-	for _, p := range projects {
-		if p.ForgeCredential == name {
-			using = append(using, p.Name)
-		}
-	}
-
-	if len(using) > 0 {
-		return refuse("credential %q is named by project %s; change the project first", name, strings.Join(using, ", "))
-	}
-
-	return nil
-}
-
-// putCredential seals the secret before it writes the row, so a row's kind
-// never lacks its secret, and drops the other kind's secret after.
-func putCredential(ctx context.Context, s Store, v *auth.Vault, name string, c NewCredential) error {
-	kind, secret := c.kind(), c.Token
-	if kind == CredentialApp {
-		secret = c.AppKey
-	}
-
-	if err := v.Set(ctx, CredentialSecretName(name, kind), secret); err != nil {
-		return fmt.Errorf("credential %s: %w", name, err)
-	}
-
-	if err := s.PutCredential(ctx, store.Credential{Name: name, Kind: kind, AppID: c.AppID}); err != nil {
-		return err
-	}
-
-	other := CredentialToken
-	if kind == CredentialToken {
-		other = CredentialApp
-	}
-
-	return v.Delete(ctx, CredentialSecretName(name, other))
 }

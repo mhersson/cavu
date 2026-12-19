@@ -238,7 +238,7 @@ func (m *mapper) onInit(l streamLine) {
 	m.sessionID = l.SessionID
 
 	m.sink(driver.Event{
-		Kind: driver.KindStarted, SessionID: l.SessionID, Model: l.Model, Capabilities: l.Capabilities,
+		Kind: driver.KindStarted, Version: l.Version, SessionID: l.SessionID, Model: l.Model, Capabilities: l.Capabilities,
 	})
 }
 

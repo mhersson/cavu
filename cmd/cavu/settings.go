@@ -4,20 +4,20 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mhersson/cavu/internal/engine"
 )
 
 func init() {
 	commands["settings"] = command{
-		summary: "settings set KEY VALUE | settings show: set one setting, or print them all",
+		summary: "settings set KEY VALUE [KEY VALUE ...] | settings show: set one or more settings, or print them all",
 		run:     runSettings,
 	}
 }
 
-const settingsUsage = "cavu settings set KEY VALUE [--data-dir DIR]\n       cavu settings show [--data-dir DIR]"
+const settingsUsage = "cavu settings set KEY VALUE [KEY VALUE ...] [--data-dir DIR]\n       cavu settings show [--data-dir DIR]"
 
 func runSettings(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	f := newVerbFlags(settingsUsage, stderr)
@@ -33,13 +33,36 @@ func runSettings(ctx context.Context, args []string, _ io.Reader, stdout, stderr
 }
 
 func settingsSet(ctx context.Context, f verbFlags, args []string) error {
-	kv, err := f.parse(args, 2)
+	n := 0
+	for n < len(args) && !strings.HasPrefix(args[n], "-") {
+		n += 2
+	}
+
+	kv, err := f.parse(args, n)
 	if err != nil {
 		return err
 	}
 
-	if err := engine.CheckSetting(kv[0], kv[1]); err != nil {
-		return err
+	if len(kv) == 0 {
+		return f.usageError()
+	}
+
+	values := map[string]string{}
+
+	for pair := range slices.Chunk(kv, 2) {
+		if flag, _, _ := strings.Cut(pair[1], "="); flag == "--data-dir" || flag == "-data-dir" {
+			return f.usageError()
+		}
+
+		if _, ok := values[pair[0]]; ok {
+			return fmt.Errorf("setting %s given twice", pair[0])
+		}
+
+		if err := engine.CheckSetting(pair[0], pair[1]); err != nil {
+			return err
+		}
+
+		values[pair[0]] = pair[1]
 	}
 
 	a, err := f.open(ctx)
@@ -48,10 +71,10 @@ func settingsSet(ctx context.Context, f verbFlags, args []string) error {
 	}
 	defer a.close()
 
-	return a.store.SetSetting(ctx, kv[0], kv[1])
+	return a.actions().ChangeSettings(ctx, values, nil, nil)
 }
 
-// settingsShow prints every setting as stored: no secret is a setting.
+// settingsShow leaves out private state such as the saved Claude mode.
 func settingsShow(ctx context.Context, f verbFlags, args []string, stdout io.Writer) error {
 	if _, err := f.parse(args, 0); err != nil {
 		return err
@@ -68,8 +91,13 @@ func settingsShow(ctx context.Context, f verbFlags, args []string, stdout io.Wri
 		return err
 	}
 
-	for _, k := range slices.Sorted(maps.Keys(all)) {
-		fmt.Fprintf(stdout, "%s=%s\n", k, all[k])
+	keys := append(engine.SettableKeys(), "instance_id")
+	slices.Sort(keys)
+
+	for _, k := range keys {
+		if value, ok := all[k]; ok {
+			fmt.Fprintf(stdout, "%s=%s\n", k, value)
+		}
 	}
 
 	return nil

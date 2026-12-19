@@ -4,9 +4,11 @@ import { api, ApiError, editBatch, getBatch } from '../../api/client.ts'
 import { useDrop, useUploads } from '../../api/images.ts'
 import { useStream } from '../../api/stream.ts'
 import type { Batch, BatchMark, Issue, TaskEvent, Task as TaskView } from '../../api/types.ts'
+import { harnessName, role } from '../../components/agent.ts'
 import AddToBatch from '../../components/AddToBatch.tsx'
 import { held, holds, joinedLine, prState, whyNot } from '../../components/batch.ts'
 import Dialog from '../../components/Dialog.tsx'
+import { Estimate, EstimateSummary, MissingCost } from '../../components/Estimate.tsx'
 import { ChangeFacts, PullRequestFacts, ReviewFacts } from '../../components/Facts.tsx'
 import Field from '../../components/Field.tsx'
 import { GitHubIcon, ListIcon, SymbolIcon } from '../../components/icons.tsx'
@@ -41,20 +43,31 @@ function Meter({ label, now, max }: { label: string; now: number; max: number })
 }
 
 function Cost({ task }: { task: TaskView }) {
+  const a = task.agent
+  const work = a && role(a.model, a.effort)
+  const review = a && role(a.model_review, a.effort_review)
+  const strong = a && role(a.model_strong, a.effort_strong)
   return (
     <section>
       <h3><SymbolIcon name="spend" />Cost and use</h3>
       <dl className="kv">
-        <dt>Estimate</dt>
-        <dd>
-          {usd(task.cost_estimate_usd)} <span className="small">from list prices, not a bill</span>
-        </dd>
+        {a && (
+          <>
+            <dt>Agent</dt><dd>{harnessName(a)}</dd>
+            <dt>{work === review && work === strong ? 'All roles' : 'Work'}</dt><dd>{work}</dd>
+            {(review !== work || strong !== work) && (
+              <>
+                <dt>Review</dt><dd>{review}</dd>
+                <dt>Strong</dt><dd>{strong}</dd>
+              </>
+            )}
+          </>
+        )}
+        <Estimate view={task} />
         <dt>Time</dt>
         <dd>{duration(task.duration_ms)}</dd>
       </dl>
-      {task.cost_missing_sessions > 0 && (
-        <p className="small">The estimate leaves out {task.cost_missing_sessions} {task.cost_missing_sessions === 1 ? 'session' : 'sessions'} without a cost.</p>
-      )}
+      <MissingCost view={task} />
       {task.usage.length > 0 && (
         <div className="usage-scroll">
           <table className="usage">
@@ -358,7 +371,7 @@ function Page({ id }: { id: number }) {
   const wait = !task.needs_you && task.waiting && (
     <>
       {task.waiting}
-      {task.waiting_until && ` Until ${clock(task.waiting_until)}.`}
+      {task.waiting_until && (task.stop?.next_check === task.waiting_until ? ` Next check at ${clock(task.waiting_until)}.` : ` Until ${clock(task.waiting_until)}.`)}
     </>
   )
   const addButton = whyNot(task, task.dependencies.length) === '' && (
@@ -400,7 +413,7 @@ function Page({ id }: { id: number }) {
     </button>
   )
   const set = (key: 'title' | 'body' | 'depends', value: string) => setEdit((e) => e && { ...e, [key]: value })
-  const cost = usd(task.cost_estimate_usd) + ' estimated'
+  const cost = <EstimateSummary view={task} />
   const fold = (title: string, has: unknown, facts: ReactNode) =>
     has ? (
       <details className="acc">

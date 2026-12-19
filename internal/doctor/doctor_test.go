@@ -20,6 +20,7 @@ import (
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/proc"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/runner"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/mhersson/cavu/internal/sidecar"
@@ -37,11 +38,12 @@ const (
 	baseCommit = "3f1c9a7e5b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a"
 )
 
-var order = []string{"runtime", "no_network", "image", "claude_code", "sandbox", "settings", "endpoint", "forge"}
+var order = []string{"runtime", "no_network", "image", "claude_code", "codex", "sandbox", "settings", "endpoint", "forge"}
 
 // fakeHost answers from its fields and records what the doctor asks of it.
 // It runs nothing.
 type fakeHost struct {
+	downErr  error
 	labels   sandbox.ImageLabels
 	found    bool
 	noMarker bool
@@ -49,10 +51,14 @@ type fakeHost struct {
 
 	cloneErr func(sidecar.CloneRequest) error // the clone fails with the error it makes from the request
 
-	opened   []int64
-	destroys int
-	ups      []sidecar.ProxyRequest
-	clones   []sidecar.CloneRequest
+	opened       []int64
+	destroys     int
+	ups          []sidecar.ProxyRequest
+	phases       []sandbox.Phase
+	lines        func(sidecar.Line)
+	inferenceErr error
+	downs        int
+	clones       []sidecar.CloneRequest
 }
 
 func (h *fakeHost) detect(context.Context, string) (string, error) { return "docker 28.5.1", nil }
@@ -71,10 +77,22 @@ type fakeBox struct{ h *fakeHost }
 
 func (b fakeBox) EnsureVolumes(context.Context) error { return nil }
 
-func (b fakeBox) Up(_ context.Context, _ sandbox.Phase, p sidecar.ProxyRequest, _ func(sidecar.Line)) (sandbox.Container, error) {
+func (b fakeBox) Up(_ context.Context, phase sandbox.Phase, p sidecar.ProxyRequest, lines func(sidecar.Line)) (sandbox.Container, error) {
 	b.h.ups = append(b.h.ups, p)
+	b.h.phases = append(b.h.phases, phase)
+	b.h.lines = lines
+
+	if p.Inference != nil {
+		return sandbox.Container{}, b.h.inferenceErr
+	}
 
 	return sandbox.Container{}, nil
+}
+
+func (b fakeBox) Down(context.Context) error {
+	b.h.downs++
+
+	return b.h.downErr
 }
 
 func (b fakeBox) Clone(_ context.Context, r sidecar.CloneRequest) (string, error) {
@@ -118,12 +136,17 @@ func (s fakeScratch) Run(_ context.Context, cmd proc.Command, _ time.Duration) (
 // fakeDriver streams one tool call per session and answers with its results
 // in order.
 type fakeDriver struct {
-	version string
-	results []driver.Result
-	specs   []driver.Spec
+	version  string
+	probeErr error
+	results  []driver.Result
+	specs    []driver.Spec
 }
 
-func (d *fakeDriver) Probe(context.Context, proc.Target) (string, error) { return d.version, nil }
+func (d *fakeDriver) ConfigDir(home string) string { return home + "/.fake" }
+
+func (d *fakeDriver) Probe(context.Context, proc.Target) (string, error) {
+	return d.version, d.probeErr
+}
 
 func (d *fakeDriver) Hosts(mode string) []string {
 	if mode == "subscription" {
@@ -152,7 +175,7 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 	t.Helper()
 
 	bundle, _, _ := sandboxtest.CA(t)
-	h := &fakeHost{labels: sandbox.ImageLabels{CavuVersion: version, AgentVersion: pinned, CABundle: sum(bundle)}, found: true}
+	h := &fakeHost{labels: sandbox.ImageLabels{CavuVersion: version, AgentVersion: pinned, CodexVersion: "0.2.0", CABundle: sum(bundle)}, found: true}
 	done := driver.Result{Reason: driver.ReasonDone, Structured: json.RawMessage(`{"status":"done"}`)}
 	cached := done
 	cached.Usage = []driver.Usage{{Model: "model-a", CacheRead: 4096}}
@@ -161,6 +184,8 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 	return Deps{
 		Version:      version,
 		AgentVersion: pinned,
+		CodexVersion: "0.2.0",
+		CodexProbe:   func(context.Context, proc.Target) (string, error) { return "0.2.0", nil },
 		Settings: map[string]string{
 			"instance_id": "0123456789abcdef", "endpoint_mode": mode, "endpoint_url": "https://gateway.example",
 			"endpoint_auth_header": "bearer", "model_work": "model-a", "effort_work": "low",
@@ -172,8 +197,8 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 			ID: 4, Name: "web", RepoURL: "https://forge.example/team/repo.git", BaseBranch: "main",
 			Access: engine.ForgeAccess{Token: forgeToken},
 		}},
-		Driver: drv,
-		host:   h,
+		Drivers: runner.Drivers{ClaudeCode: drv},
+		host:    h,
 	}, h, drv
 }
 
@@ -264,6 +289,18 @@ func TestDoctorCABundleChanged(t *testing.T) {
 	})
 }
 
+func TestDoctorCodexProbeMismatch(t *testing.T) {
+	d, _, _ := green(t, "key")
+	d.CodexProbe = func(context.Context, proc.Target) (string, error) { return "0.1.0", nil }
+
+	checks := Run(t.Context(), d)
+	m := byName(t, checks)
+	assert.True(t, m["image"].OK)
+	assert.False(t, m["codex"].OK)
+	assert.Equal(t, buildFix, m["codex"].Fix)
+	assert.Equal(t, 1, ExitCode(checks))
+}
+
 func TestDoctorImageVersionMismatch(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -271,6 +308,7 @@ func TestDoctorImageVersionMismatch(t *testing.T) {
 		names  []string // what the detail names
 	}{
 		{"another cavu", func(l *sandbox.ImageLabels) { l.CavuVersion = "1.3.0" }, []string{"1.3.0", version}},
+		{"another Codex", func(l *sandbox.ImageLabels) { l.CodexVersion = "0.1.0" }, []string{"0.1.0", "0.2.0"}},
 		{"another Claude Code", func(l *sandbox.ImageLabels) { l.AgentVersion = "0.0.1" }, []string{"0.0.1", pinned}},
 	}
 
@@ -288,7 +326,7 @@ func TestDoctorImageVersionMismatch(t *testing.T) {
 				assert.Contains(t, m["image"].Detail, v)
 			}
 
-			for _, name := range []string{"claude_code", "sandbox", "endpoint"} {
+			for _, name := range []string{"claude_code", "codex", "sandbox", "endpoint"} {
 				assert.True(t, m[name].Skipped, name)
 				assert.NotEmpty(t, m[name].Detail, "a skip gives its reason")
 			}
@@ -347,10 +385,12 @@ func TestDoctorMissingSettingNamesKey(t *testing.T) {
 			assert.False(t, m["settings"].OK)
 			assert.Contains(t, m["settings"].Detail, key)
 
-			for _, name := range []string{"sandbox", "endpoint", "forge"} {
+			for _, name := range []string{"sandbox", "endpoint"} {
 				assert.True(t, m[name].Skipped, name)
 			}
 
+			assert.Equal(t, key == engine.SecretEndpointCredential, m["forge"].OK)
+			assert.Equal(t, key != engine.SecretEndpointCredential, m["forge"].Skipped)
 			assert.True(t, m["image"].OK, "a check that needs no setting still runs")
 			assert.Empty(t, h.ups)
 			assert.Empty(t, drv.specs)
@@ -373,6 +413,123 @@ func TestDoctorMissingSettingNamesKey(t *testing.T) {
 
 		assert.True(t, byName(t, Run(t.Context(), d))["settings"].OK)
 	})
+}
+
+func TestDoctorCredentialErrorStillChecksTheInstallationAndForge(t *testing.T) {
+	d, h, drv := green(t, "subscription")
+	d.Credential = ""
+	d.CredentialErr = errors.New("mode-mismatch")
+
+	checks := Run(t.Context(), d)
+	m := byName(t, checks)
+	assert.Equal(t, 1, ExitCode(checks))
+	assert.False(t, m["settings"].OK)
+	assert.Contains(t, m["settings"].Detail, d.CredentialErr.Error())
+	assert.Contains(t, m["settings"].Fix, engine.SecretEndpointCredential)
+	assert.True(t, m["sandbox"].Skipped)
+	assert.True(t, m["endpoint"].Skipped)
+	assert.Empty(t, h.ups)
+	assert.Empty(t, drv.specs)
+
+	for _, name := range []string{"runtime", "no_network", "image", "claude_code", "codex", "forge"} {
+		assert.True(t, m[name].OK, name)
+	}
+}
+
+func TestDoctorProbeFailures(t *testing.T) {
+	d, _, claude := green(t, "subscription")
+	claude.probeErr = fmt.Errorf("probe-fixture %s", credential)
+	d.CodexProbe = func(context.Context, proc.Target) (string, error) {
+		return "", fmt.Errorf("private-error: %w", &proc.ExitError{Code: 127, Stderr: "private-output"})
+	}
+
+	checks := byName(t, Run(t.Context(), d))
+	for _, name := range []string{"claude_code", "codex"} {
+		assert.False(t, checks[name].OK)
+		assert.Contains(t, checks[name].Fix, "cavu image build")
+		assert.NotContains(t, checks[name].Detail, credential)
+		assert.NotContains(t, checks[name].Detail, "private-")
+	}
+
+	assert.Contains(t, checks["claude_code"].Detail, "probe-fixture")
+	assert.Contains(t, checks["codex"].Detail, "127")
+
+	claude.probeErr = context.DeadlineExceeded
+	timeout := byName(t, Run(t.Context(), d))["claude_code"]
+	assert.False(t, timeout.OK)
+	assert.NotEmpty(t, timeout.Fix)
+	assert.NotEqual(t, checks["claude_code"].Fix, timeout.Fix)
+}
+
+func TestDoctorUsesSelectedHarness(t *testing.T) {
+	d, h, codex := greenCodex(t)
+
+	var admitted []int
+
+	d.Authorize = func(_ context.Context, n int) proxy.Authorization {
+		admitted = append(admitted, n)
+
+		return proxy.Authorization{Token: "test-access"}
+	}
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.True(t, checks["settings"].OK)
+	assert.True(t, checks["endpoint"].OK && !checks["endpoint"].Warning, "%+v", checks["endpoint"])
+	assert.Empty(t, d.Drivers.ClaudeCode.(*fakeDriver).specs)
+	require.Len(t, h.ups, 3)
+	assert.Nil(t, h.ups[0].Inference)
+	assert.Equal(t, 2, h.downs)
+	assert.Equal(t, []int{1, 2, 3}, admitted)
+	require.Len(t, codex.specs, 2)
+
+	for i, spec := range codex.specs {
+		up := h.ups[i+1]
+		require.True(t, up.Guarded)
+		require.Nil(t, up.Model)
+		require.NotNil(t, up.Inference)
+		assert.Equal(t, sandbox.PhaseReadOnly, h.phases[i+1])
+		assert.Equal(t, 2-i, up.Inference.Limit)
+		assert.Equal(t, d.Settings["model_work"], up.Inference.Model)
+		assert.Equal(t, driver.Auth{Mode: "subscription", Connection: d.Connection, Token: up.Inference.StandIn, BaseURL: sandbox.BridgeURL}, spec.Auth)
+		assert.NotEqual(t, "test-access", spec.Auth.Token)
+		assert.Equal(t, proxy.Revoked, up.Authorize(t.Context(), 1).Failure)
+		assert.True(t, spec.ReadOnly)
+		assert.Empty(t, spec.BaseCommit)
+		assert.Empty(t, spec.Instructions)
+		assert.NotEmpty(t, spec.MessageID)
+	}
+
+	first, resume := codex.specs[0], codex.specs[1]
+	assert.NotEqual(t, first.Auth.Token, resume.Auth.Token)
+	assert.NotEqual(t, first.MessageID, resume.MessageID)
+	assert.NotEmpty(t, first.SessionID)
+	assert.Empty(t, first.ThreadID)
+	assert.Empty(t, resume.SessionID)
+	assert.Equal(t, first.SessionID, resume.Resume)
+	assert.Equal(t, "test-thread", resume.ThreadID)
+	assert.Equal(t, h.ups[1].Inference.Deadline, h.ups[2].Inference.Deadline)
+}
+
+func TestDoctorUnavailableCodexSkipsEndpoint(t *testing.T) {
+	d, h, claude := green(t, "subscription")
+	d.Settings["harness"] = engine.HarnessCodex
+	d.Credential = ""
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.True(t, checks["codex"].OK)
+	assert.False(t, checks["settings"].OK)
+	assert.True(t, checks["endpoint"].Skipped)
+	assert.Empty(t, claude.specs)
+	assert.Empty(t, h.ups)
+}
+
+func TestDoctorUnselectedProbeDoesNotGateEndpoint(t *testing.T) {
+	d, _, _ := greenCodex(t)
+	d.Drivers.ClaudeCode = nil
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.False(t, checks["claude_code"].OK)
+	assert.True(t, checks["endpoint"].OK)
 }
 
 func TestDoctorEndpointAuthFailure(t *testing.T) {
@@ -408,7 +565,7 @@ func (echoDriver) Run(_ context.Context, _ proc.Target, s driver.Spec, _ func(dr
 // doctor's mask knows.
 func TestDoctorMasksTheStandIn(t *testing.T) {
 	d, h, drv := green(t, "key")
-	d.Driver = echoDriver{drv}
+	d.Drivers.ClaudeCode = echoDriver{drv}
 
 	checks := Run(t.Context(), d)
 	require.False(t, byName(t, checks)["endpoint"].OK)

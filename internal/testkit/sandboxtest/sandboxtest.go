@@ -2,8 +2,7 @@
 // share: the runtime under test, unique labelled names, the sandbox image built
 // once per test binary, the removal of a test instance's containers and
 // volumes, the host address a container can reach, and a test CA with a TLS
-// server that CA signs for. It names no agent: the caller passes
-// the agent version and checksums the image installs.
+// server that CA signs for.
 package sandboxtest
 
 import (
@@ -25,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +32,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/sandbox"
 )
 
@@ -127,22 +128,10 @@ func CavuBinary(t *testing.T) string {
 		built.binDir = dir
 		built.mu.Unlock()
 
-		root, err := exec.CommandContext(context.Background(), "go", "list", "-m", "-f", "{{.Dir}}").Output()
+		bin, err := buildBinary(dir, "")
 		if err != nil {
-			built.binErr = fmt.Errorf("find the module: %w", err)
-
-			return
-		}
-
-		bin := filepath.Join(dir, "cavu")
-		cmd := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-ldflags", "-X main.version="+CavuVersion, "-o", bin, "./cmd/cavu") //nolint:gosec // this tree, stamped with our own version
-		cmd.Dir = strings.TrimSpace(string(root))
-
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-
-		if out, err := cmd.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dir)
-			built.binErr = fmt.Errorf("build cavu: %w: %s", err, out)
+			built.binErr = err
 
 			return
 		}
@@ -157,16 +146,68 @@ func CavuBinary(t *testing.T) string {
 	return built.bin
 }
 
+func buildBinary(dir, flags string) (string, error) {
+	root, err := exec.CommandContext(context.Background(), "go", "list", "-m", "-f", "{{.Dir}}").Output()
+	if err != nil {
+		return "", fmt.Errorf("find the module: %w", err)
+	}
+
+	bin := filepath.Join(dir, "cavu")
+	cmd := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-ldflags", "-X main.version="+CavuVersion+" "+flags, "-o", bin, "./cmd/cavu") //nolint:gosec // this tree, stamped with our own version
+	cmd.Dir = strings.TrimSpace(string(root))
+
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build cavu: %w: %s", err, out)
+	}
+
+	return bin, nil
+}
+
+// ResponsesImage links a single test server into the trusted proxy. No
+// runtime request or setting can change the production upstream.
+func ResponsesImage(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, host string) string {
+	t.Helper()
+
+	return ResponsesImageWithCA(t, r, agentVersion, agentSHA512, host, nil)
+}
+
+// ResponsesImageWithCA also trusts the test CA serving the fixture repository.
+func ResponsesImageWithCA(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, host string, ca []byte) string {
+	t.Helper()
+
+	name, port, err := net.SplitHostPort(host)
+	require.NoError(t, err)
+	require.Equal(t, "host.docker.internal", name)
+
+	n, err := strconv.ParseUint(port, 10, 16)
+	require.NoError(t, err)
+	require.Positive(t, n)
+	bin, err := buildBinary(t.TempDir(), "-X github.com/mhersson/cavu/internal/driver/codex.responsesURL=http://"+host+"/v1/responses")
+	require.NoError(t, err)
+
+	return buildImage(t, r, agentVersion, agentSHA512, ca, bin, host)
+}
+
 // Image builds the sandbox image through BuildImage, trusting ca when it is not
-// empty, and returns its name. Each distinct bundle is built once per test
+// empty, and returns its name. Each set of pins and bundle is built once per test
 // binary under a name unique to it, and Cleanup removes it. A rebuild with the
 // same inputs comes from the layer cache.
 func Image(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, ca []byte) string {
 	t.Helper()
 
-	bin := CavuBinary(t)
-	sum := sha256.Sum256(ca)
-	key := hex.EncodeToString(sum[:])[:8]
+	return buildImage(t, r, agentVersion, agentSHA512, ca, CavuBinary(t), "")
+}
+
+func buildImage(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, ca []byte, bin, endpoint string) string {
+	t.Helper()
+
+	h := sha256.New()
+	h.Write([]byte(endpoint))
+	fmt.Fprintf(h, "%s %v %s %v\n", agentVersion, agentSHA512, codex.Version, codex.SHA512)
+	h.Write(ca)
+	key := hex.EncodeToString(h.Sum(nil))[:8]
 
 	built.mu.Lock()
 
@@ -188,6 +229,8 @@ func Image(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map
 			CavuVersion:  "test-" + RunID + "-" + key,
 			AgentVersion: agentVersion,
 			AgentSHA512:  agentSHA512,
+			CodexVersion: codex.Version,
+			CodexSHA512:  codex.SHA512,
 			CABundle:     ca,
 		}
 

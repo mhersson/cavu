@@ -27,15 +27,22 @@ const (
 	ReasonMaxTurns       = "max_turns"
 	ReasonUsageLimit     = "usage_limit"
 	ReasonAuth           = "auth"
+	ReasonUnsupported    = "unsupported"
+	ReasonRestricted     = "restricted"
+	ReasonPaused         = "paused"
 	ReasonEndpoint       = "endpoint"        // the model endpoint refused the session's requests
 	ReasonEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
 	ReasonResumeRefused  = "resume_refused"
+	ReasonRecovery       = "recovery_failed" // cannot safely repeat an interrupted turn
+	ReasonTurnStopped    = "turn_stopped"    // history confirms the saved turn ended without completing
 	ReasonInterrupted    = "interrupted"
 	ReasonCrashed        = "crashed"
 )
 
 // Driver runs one agent session on a Target.
 type Driver interface {
+	// ConfigDir names this adapter's session state beneath the task home.
+	ConfigDir(home string) string
 	Probe(ctx context.Context, t proc.Target) (version string, err error)
 	// Hosts returns the hosts the agent's own traffic reaches in the given auth
 	// mode ("subscription" or "key"), for the agent phase's egress allowlist.
@@ -47,9 +54,10 @@ type Driver interface {
 
 // Auth selects how the agent reaches its model.
 type Auth struct {
-	Mode    string // "subscription" or "key"
-	Token   string // the subscription token, or the stand-in token
-	BaseURL string // key mode: the bridge address
+	Mode       string // "subscription" or "key"
+	Token      string // the subscription token, or the stand-in token
+	Connection string // opaque reference to the subscription account, when bound
+	BaseURL    string // the bridge address for proxied inference
 }
 
 // Spec describes one session.
@@ -59,18 +67,25 @@ type Spec struct {
 	MaxTurns      int
 	SessionID     string // new session with this id
 	Resume        string // or continue this one
-	Prompt        string // the user message; never in argv
-	Instructions  string // appended to the system prompt; never in argv
-	OutputSchema  json.RawMessage
-	Dir           string
-	BaseCommit    string // the commit the repository's instruction files are taken from; empty takes none
-	Home          string
-	ConfigDir     string
-	Env           []string // extra environment: proxy variables, CA path, toolchain paths
-	WebTools      bool
-	ReadOnly      bool    // the workspace is read-only: the agent gets no editing tool
-	NoTools       bool    // the agent gets no tool at all, so it can only answer
-	Images        []Image // shown with the prompt, before its text, in their order
+	// Drivers that allocate their own thread persist it before sending a
+	// turn. MessageID identifies a prompt across interrupted attempts.
+	ThreadID, MessageID      string
+	Recover, RecoverAdmitted bool
+	BaseSource               func(context.Context, func(proc.Target) error) error `json:"-"`
+	BindThread               func(context.Context, string) error                  `json:"-"`
+	Prompt                   string                                               // the user message; never in argv
+	Instructions             string                                               // appended to the system prompt; never in argv
+	OutputSchema             json.RawMessage
+	Dir                      string
+	BaseCommit               string // the commit the repository's instruction files are taken from; empty takes none
+	Home                     string
+	ConfigDir                string
+	Env                      []string          // extra environment: proxy variables, CA path, toolchain paths
+	ProjectEnv               map[string]string // plain project values for tools only
+	WebTools                 bool
+	ReadOnly                 bool    // the workspace is read-only: the agent gets no editing tool
+	NoTools                  bool    // the agent gets no tool at all, so it can only answer
+	Images                   []Image // shown with the prompt, before its text, in their order
 	// The instance's instruction file and its skills, by their path under the
 	// skills directory, for every session, a read-only one too.
 	InstanceInstructions string
@@ -94,6 +109,7 @@ type Event struct {
 	Kind         string
 	SessionID    string // started
 	Model        string // started
+	Version      string // started, as reported by the executable
 	Capabilities []string
 	Text         string // text
 	ToolID       string // tool_use, tool_result

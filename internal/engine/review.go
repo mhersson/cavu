@@ -47,12 +47,9 @@ func (f *Facts) reviewEnded(p ReviewEndedPayload) {
 
 	switch p.Outcome {
 	case ReviewReviewed:
-		open, minor := bySeverity(p.Findings)
+		open, minor := p.NewFindings()
 		if p.Scoped {
 			open = append(unaddressed(r.Open, p.Addressed), open...)
-		} else if !p.Asked.Pass && len(open) == 0 {
-			// A failed first verdict always starts the fix loop with something to fix.
-			open = []Finding{{Severity: SeverityImportant, What: p.Asked.Reason}}
 		}
 
 		r.Head, r.FixRan, r.Failed, r.Open, r.Minor = p.Head, false, "", open, append(r.Minor, minor...)
@@ -64,14 +61,20 @@ func (f *Facts) reviewEnded(p ReviewEndedPayload) {
 	}
 }
 
-// bySeverity splits findings into those that start fix rounds and the minor ones.
-func bySeverity(findings []Finding) (open, minor []Finding) {
-	for _, x := range findings {
+// NewFindings splits a verdict's new findings into those that start fix
+// rounds and the minor ones. Replays count the same findings as the loop.
+func (p ReviewEndedPayload) NewFindings() (open, minor []Finding) {
+	for _, x := range p.Findings {
 		if x.Severity == SeverityMinor {
 			minor = append(minor, x)
 		} else {
 			open = append(open, x)
 		}
+	}
+
+	// A failed first verdict always starts the fix loop with something to fix.
+	if !p.Scoped && !p.Asked.Pass && len(open) == 0 {
+		open = []Finding{{Severity: SeverityImportant, What: p.Asked.Reason}}
 	}
 
 	return open, minor
@@ -97,7 +100,7 @@ func unaddressed(open []Finding, addressed []bool) []Finding {
 func reviewLoop(s Snapshot, f Facts) Action {
 	r := f.Review
 
-	if r.Halt != nil {
+	if r.Halt != nil && r.Halt.Outcome != OutcomePaused {
 		if a, ok := sessionStop(r.Halt, s); ok {
 			return a
 		}
@@ -131,8 +134,14 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 	// Decide reviews only after an ended session, so Session is set.
 	f := v.Facts
 	r := ReviewRequest{
-		SessionID: NewSessionID(), Head: f.Session.HeadCommit, Answers: f.Answers, Assumptions: f.Assumptions,
+		Head: f.Session.HeadCommit, Answers: f.Answers, Assumptions: f.Assumptions,
 		Summary: f.Session.Summary,
+	}
+
+	if f.pendingReview() {
+		r.SessionID = f.pending.claim.SessionID
+	} else {
+		r.SessionID = NewSessionID()
 	}
 
 	if a.Scoped {
@@ -141,7 +150,10 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 
 	o.cfg.Agent.MaxTurns, o.cfg.Agent.Timeout = left(v.Snapshot)
 
+	o.cfg.claimInference(f, RoleReview, r.SessionID)
+
 	if err := p.claim(ctx, v, o, draft{ReviewStarted, actorEngine, ReviewStartedPayload{
+		Claim:     o.cfg.Claim,
 		SessionID: r.SessionID, Scoped: a.Scoped, Head: r.Head, Why: a.Why,
 	}}); err != nil {
 		return err
@@ -151,13 +163,17 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 	res, err := p.Runner.Review(ctx, o.cfg, r, add)
 	p.hold(stop())
 
+	if countErr := p.reconcileTurns(ctx, o.cfg.Claim, &res.Turns); countErr != nil {
+		return countErr
+	}
+
 	if err != nil {
 		return p.fault(ctx, o, res.Turns, runUsage(o.row.ID, res.Usage), err)
 	}
 
 	return p.result(ctx, o, runUsage(o.row.ID, res.Usage), draft{ReviewEnded, actorRunner, ReviewEndedPayload{
 		Outcome: res.Outcome, Head: r.Head, Scoped: a.Scoped, Asked: res.Asked, Built: res.Built, Findings: res.Findings,
-		Addressed: res.Addressed, Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing,
+		Addressed: res.Addressed, Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing || o.unpriced(res.Turns, res.Usage),
 		ResetsAt: res.ResetsAt, Detail: res.Detail,
 	}})
 }

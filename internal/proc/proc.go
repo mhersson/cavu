@@ -218,7 +218,7 @@ func (p *process) Stop(grace time.Duration) error {
 	}
 
 	if err := p.signalGroup(syscall.SIGTERM); err != nil {
-		return fmt.Errorf("terminate process group: %w", err)
+		return p.stopError(fmt.Errorf("terminate process group: %w", err), grace)
 	}
 
 	timer := time.NewTimer(grace)
@@ -230,15 +230,31 @@ func (p *process) Stop(grace time.Duration) error {
 	case <-timer.C:
 	}
 
-	err := p.signalGroup(syscall.SIGKILL)
+	if err := p.signalGroup(syscall.SIGKILL); err != nil {
+		return p.stopError(fmt.Errorf("kill process group: %w", err), grace)
+	}
 
 	<-p.done
 
-	if err != nil {
-		return fmt.Errorf("kill process group: %w", err)
+	return nil
+}
+
+// macOS can return EPERM when only zombies remain. Accept it only after
+// reaping the child and confirming that the whole group has disappeared.
+func (p *process) stopError(err error, grace time.Duration) error {
+	if !errors.Is(err, syscall.EPERM) {
+		return err
 	}
 
-	return nil
+	select {
+	case <-p.done:
+		if errors.Is(syscall.Kill(-p.cmd.Process.Pid, 0), syscall.ESRCH) {
+			return nil
+		}
+	case <-time.After(grace):
+	}
+
+	return err
 }
 
 // Wait returns the exit code and any failure to read stdout; a non-zero exit

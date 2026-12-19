@@ -46,11 +46,19 @@ func fixtureRun(t *testing.T, files map[string]string) (*Runner, engine.RunConfi
 func fixtureRunOn(t *testing.T, files map[string]string, serve func(bare string) (h http.Handler, path string)) (*Runner, engine.RunConfig, string) {
 	t.Helper()
 
+	return fixtureRunIn(t, "", files, serve)
+}
+
+func fixtureRunIn(t *testing.T, image string, files map[string]string, serve func(bare string) (h http.Handler, path string)) (*Runner, engine.RunConfig, string) {
+	t.Helper()
+
 	gitrepo.Isolate(t)
 
 	rt := sandboxtest.Runtime(t)
-	caPEM, _, _ := sandboxtest.CA(t)
-	image := sandboxtest.Image(t, rt, claudecode.Version, claudecode.SHA512, caPEM)
+	if image == "" {
+		caPEM, _, _ := sandboxtest.CA(t)
+		image = sandboxtest.Image(t, rt, claudecode.Version, claudecode.SHA512, caPEM)
+	}
 
 	repo := gitrepo.New(t, files)
 	head := gitrepo.Git(t, repo, "rev-parse", "HEAD")

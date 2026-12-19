@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"time"
 
@@ -38,6 +39,8 @@ type claudeCode struct {
 func New() driver.Driver {
 	return claudeCode{binary: "claude", runRoot: runRoot, gateTimeout: gateTimeout, grace: stopGrace}
 }
+
+func (claudeCode) ConfigDir(home string) string { return path.Join(home, ".claude-cavu") }
 
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\S*`)
 

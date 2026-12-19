@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/sandbox"
 )
 
@@ -53,6 +54,8 @@ func runImage(ctx context.Context, args []string, _ io.Reader, stdout, stderr io
 		CavuVersion:  version,
 		AgentVersion: claudecode.Version,
 		AgentSHA512:  claudecode.SHA512,
+		CodexVersion: codex.Version,
+		CodexSHA512:  codex.SHA512,
 		CABundle:     bundle,
 	}
 

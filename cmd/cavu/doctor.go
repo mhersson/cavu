@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
+	"github.com/mhersson/cavu/internal/proxy"
 )
 
 func init() {
@@ -71,17 +74,30 @@ func (a *app) doctorDeps(ctx context.Context) (doctor.Deps, error) {
 	d := doctor.Deps{
 		Version:      version,
 		AgentVersion: claudecode.Version,
+		CodexVersion: codex.Version,
+		CodexProbe:   codex.Probe,
 		Settings:     settings,
 		CABundle:     bundle,
 		Forge:        f,
-		Driver:       claudecode.New(),
+		Drivers:      installedDrivers(),
 	}
 
-	if d.Credential, _, err = a.vault.Get(ctx, engine.SecretEndpointCredential); err != nil {
-		return doctor.Deps{}, err
+	switch settings["harness"] {
+	case "", engine.HarnessClaudeCode:
+		d.Credential, _, d.CredentialErr = a.vault.GetForMode(ctx, engine.SecretEndpointCredential, settings["endpoint_mode"])
+	case engine.HarnessCodex:
+		status, readErr := a.accounts.Status(ctx)
+		d.CredentialErr, d.InvalidClient = readErr, status.InvalidClient
+
+		if readErr == nil && !status.InvalidClient && status.State == codex.Connected {
+			d.Connection, d.CredentialErr = a.accounts.Connection(ctx)
+			if d.Connection != "" && d.CredentialErr == nil {
+				d.Authorize, d.CredentialErr = a.doctorGrant(ctx, d.Connection)
+			}
+		}
 	}
 
-	// A settings error is the doctor's settings check's to report, and skips the forge check.
+	// Doctor skips forge checks when the App ID cannot be read from settings.
 	cfg, _ := engine.ReadSettings(settings)
 
 	ps, err := a.store.Projects(ctx)
@@ -99,6 +115,30 @@ func (a *app) doctorDeps(ctx context.Context) (doctor.Deps, error) {
 	}
 
 	return d, nil
+}
+
+// Both invocations share one login generation and one in-memory budget.
+// The doctor checks the image before either proxy can request a credential.
+func (a *app) doctorGrant(ctx context.Context, connection string) (proxy.Authorize, error) {
+	if a.held == nil || a.image != "" {
+		return nil, engine.ErrInferenceStale
+	}
+
+	var admitted atomic.Int64
+
+	claim := engine.InferenceClaim{Connection: connection, Limit: doctor.CodexRequests}
+
+	return bindInference(ctx, a.accounts, claim, func(ctx context.Context, c engine.InferenceClaim, seq int) error {
+		if seq > c.Limit {
+			return engine.ErrInferenceLimit
+		}
+
+		if seq < 1 || !admitted.CompareAndSwap(int64(seq-1), int64(seq)) {
+			return engine.ErrInferenceStale
+		}
+
+		return ctx.Err()
+	})
 }
 
 func printCheckLine(w io.Writer, c doctor.Check) {

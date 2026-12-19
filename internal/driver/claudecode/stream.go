@@ -15,6 +15,7 @@ type streamLine struct {
 	Error string `json:"error"` // assistant: authentication_failed, ...; api_retry: the error kind
 
 	// system/init
+	Version      string   `json:"claude_code_version"`
 	SessionID    string   `json:"session_id"`
 	Model        string   `json:"model"`
 	Capabilities []string `json:"capabilities"`

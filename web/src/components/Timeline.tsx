@@ -14,7 +14,7 @@ type Props = {
   onStretch: (start: number, end?: number) => void
 }
 
-type Session = { start: TaskEvent; end?: TaskEvent; steps: TaskEvent[] }
+type Session = { start: TaskEvent; end?: TaskEvent; rows: TaskEvent[] }
 type Item = { run: number; e: TaskEvent } | { row: TaskEvent } | { session: Session }
 
 const account = "The agent's own account"
@@ -29,15 +29,18 @@ function until(start: string, end: string): string {
   return e.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 }
 
-// A session runs from its start to the next event that is neither the agent's, a denied request nor a person's.
+// The engine and runner record session details even when the first read omits agent steps.
+function sessionDetail(e: TaskEvent) {
+  return e.actor === 'agent' || e.type === 'thread_bound' || e.type === 'agent_started' || e.type === 'turn_reserved'
+}
+
 function arrange(events: TaskEvent[]): Item[] {
   const items: Item[] = []
   let runs = 0
   let live: Session | undefined
   for (const e of events) {
-    if (e.actor === 'agent') {
-      if (live) live.steps.push(e)
-      else items.push({ row: e })
+    if (live && sessionDetail(e)) {
+      live.rows.push(e)
       continue
     }
     if (live && e.actor !== 'user' && e.type !== 'egress_denied') {
@@ -46,7 +49,7 @@ function arrange(events: TaskEvent[]): Item[] {
     }
     items.push(e.type === 'run_started' ? { run: ++runs, e } : { row: e })
     if (e.type === 'session_started' || e.type === 'review_started') {
-      live = { start: e, steps: [] }
+      live = { start: e, rows: [] }
       items.push({ session: live })
     }
   }
@@ -153,8 +156,10 @@ function Row({ e }: { e: TaskEvent }) {
 }
 
 function Steps({ s, read, onStretch }: { s: Session; read: boolean; onStretch: Props['onStretch'] }) {
-  const n = s.steps.length
-  const lead = read ? `${n} ${n === 1 ? 'step' : 'steps'} by the agent` : 'Steps by the agent'
+  const n = s.rows.filter((e) => e.actor === 'agent').length
+  const lead = !read ? 'Steps by the agent'
+    : n === 0 && s.rows.length ? 'Session details'
+    : `${n} ${n === 1 ? 'step' : 'steps'} by the agent`
   return (
     <Fold
       className="fold"
@@ -162,7 +167,7 @@ function Steps({ s, read, onStretch }: { s: Session; read: boolean; onStretch: P
       summary={`${lead}, ${clock(s.start.at)} to ${s.end ? until(s.start.at, s.end.at) : 'now'}`}
       onOpen={read ? undefined : () => onStretch(s.start.id, s.end?.id)}
     >
-      {s.steps.map((e) => (
+      {s.rows.map((e) => (
         <Row key={e.id} e={e} />
       ))}
     </Fold>

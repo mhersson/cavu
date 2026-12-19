@@ -671,6 +671,29 @@ test("opening a fold reads the agent's steps of that stretch", async () => {
   expect(eventReads(calls)).toHaveLength(4)
 })
 
+test('opening a completed Codex session reads past the reservations and counts only agent steps', async () => {
+  const events = [
+    ev(1, 'session_started'),
+    ev(2, 'thread_bound'),
+    ev(3, 'agent_started', 'runner'),
+    ...Array.from({ length: 100 }, (_, i) => [ev(4 + i * 2, 'turn_reserved'), ev(5 + i * 2, 'agent_tool', 'agent')]).flat(),
+    ev(204, 'session_ended', 'runner'),
+  ]
+  const calls = serveEvents((q) => q.agent === 'false'
+    ? events.filter((e) => e.actor !== 'agent')
+    : events.filter((e) => e.id > Number(q.after)).slice(0, 200))
+  await show()
+  expect(foldOf().open).toBe(false)
+  expect(document.querySelectorAll('.tl > .ev')).toHaveLength(2)
+
+  fireEvent.click(foldOf().querySelector('summary')!)
+  await settle()
+  expect(eventReads(calls).slice(1)).toEqual([{ after: '1' }, { after: '201' }])
+  expect(foldOf().querySelectorAll('.ev')).toHaveLength(202)
+  expect(foldOf().querySelector('summary')).toHaveTextContent(/^100 /)
+  expect(within(foldOf()).getByText('agent_tool 203')).toBeInTheDocument()
+})
+
 test("the live session's steps are read with the page", async () => {
   const calls = serveEvents((q) =>
     q.agent === 'false' ? [ev(1, 'run_started'), ev(5, 'session_started')] : q.after === '5' ? [ev(6, 'agent_tool', 'agent'), ev(7, 'agent_text', 'agent')] : [],
@@ -1243,4 +1266,25 @@ test('an issue dismissal keeps the same focused dialog across layout changes', a
     expect(screen.queryByRole('dialog')).toBeNull()
   }
   expect(posts().map((c) => c.body)).toEqual([{ action: 'dismiss' }])
+})
+
+test('an unpriced session shows token counts without a zero dollar estimate', async () => {
+  serve({ ...base, cost_unavailable: true, cost_estimate_usd: 0, cost_missing_sessions: 1,
+    agent: { harness: 'codex', model: 'work-v2', effort: 'high', model_review: 'review-v3', model_strong: 'strong-v4' },
+    usage: [{ source: 'subscription', model: 'gpt', input: 714, output: 22, cache_read: 305, cache_write: 0, cost_estimate_usd: 0 }] })
+  await show()
+  expect(document.body).not.toHaveTextContent('$0.00')
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('714')
+  for (const value of ['work-v2', 'high', 'review-v3', 'strong-v4']) expect(document.body).toHaveTextContent(value)
+})
+
+test('a later hold from a peer supersedes a previous local check', async () => {
+  const local = '2030-01-02T08:00:00Z'
+  const peer = '2030-01-02T09:30:00Z'
+  serve({ ...base, waiting: 'peer-marker', waiting_until: peer,
+    stop: { reason: 'usage_limit', explanation: '', action: 'none', resets_at: null, next_check: local } })
+  await show()
+  const line = screen.getByText('peer-marker', { exact: false })
+  expect(line).toHaveTextContent(clock(peer))
+  expect(line).not.toHaveTextContent(clock(local))
 })

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"time"
@@ -21,7 +22,12 @@ type Config struct {
 	// deeper). Without a port, 443 is allowed for CONNECT and 80 for
 	// absolute-form requests; with a port, exactly that port.
 	AllowHosts []string
-	// Model is nil in subscription mode; origin-form requests then answer 404.
+	// BlockHost excludes reserved model destinations before applying AllowHosts.
+	// It receives the normalized hostname without a port.
+	BlockHost func(string) bool
+	// Inference handles origin-form requests for a single invocation.
+	Inference http.Handler
+	// Model routes requests to a configured key-mode endpoint.
 	Model *ModelRoute
 	// Budget caps the model route's spend; nil: nothing is counted and nothing refused.
 	Budget *Budget
@@ -72,6 +78,10 @@ type handler struct {
 
 // New builds the handler. It performs no network I/O.
 func New(c Config) (http.Handler, error) {
+	if c.Inference != nil && (c.BlockHost == nil || c.Model != nil || c.Budget != nil) {
+		return nil, errors.New("proxy: inference needs an egress guard and an exclusive model route")
+	}
+
 	allow, err := parseAllow(c.AllowHosts)
 	if err != nil {
 		return nil, err
@@ -125,6 +135,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.connect(w, r)
 	case r.URL.IsAbs():
 		h.forward(w, r)
+	case h.cfg.Inference != nil:
+		h.cfg.Inference.ServeHTTP(w, r)
 	default:
 		if h.model == nil {
 			http.NotFound(w, r)

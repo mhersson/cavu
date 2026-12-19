@@ -32,7 +32,15 @@ func TestEnsureUpIsIdempotent(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		assert.Equal(t, fullOrder, f.calls(), "the agent phase the prepare left up is used")
+		assert.Equal(t, append(fullOrder, "down", "up/agent", goSeed), f.calls())
+		agent := f.requests(sandbox.PhaseAgent)
+		require.Len(t, agent, 2)
+		require.Nil(t, agent[0].Model)
+		require.NotNil(t, agent[1].Model)
+		assert.Len(t, agent[1].Model.StandIn, 64)
+		assert.Equal(t, proxy.ModelRoute{
+			BaseURL: testConfig().Endpoint.URL, Credential: plantedEndpoint, AuthHeader: "bearer", StandIn: agent[1].Model.StandIn,
+		}, *agent[1].Model)
 	})
 
 	// A fresh runner on the same sandbox is a process that restarted: the
@@ -91,7 +99,9 @@ func TestEnsureUpIsIdempotent(t *testing.T) {
 		_, err := r.Prepare(t.Context(), testConfig())
 		require.NoError(t, err)
 
-		first := f.requests(sandbox.PhaseAgent)[0].Model.StandIn
+		require.NoError(t, r.ensureUp(t.Context(), testConfig(), sandbox.PhaseAgent))
+
+		first := f.requests(sandbox.PhaseAgent)[1].Model.StandIn
 
 		f.fail("sandbox: the sidecar does not answer: it exited: killed")
 
@@ -100,9 +110,9 @@ func TestEnsureUpIsIdempotent(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		assert.Equal(t, append(fullOrder, "up/agent", goSeed), f.calls(), "the phase comes up again, once")
+		assert.Equal(t, append(fullOrder, "down", "up/agent", goSeed, "up/agent", goSeed), f.calls(), "the phase comes up again, once")
 
-		second := f.requests(sandbox.PhaseAgent)[1].Model.StandIn
+		second := f.requests(sandbox.PhaseAgent)[2].Model.StandIn
 		assert.NotEqual(t, first, second, "each start of the agent phase has its own stand-in")
 	})
 }
@@ -329,7 +339,7 @@ func TestAgentPhaseLinksTheHome(t *testing.T) {
 			names = append(names, r.name)
 		}
 
-		assert.Equal(t, []string{link, seed, treeName, "make test", treeName}, names)
+		assert.Equal(t, []string{link, seed, treeName, checkoutCheck, "make test", treeName}, names)
 
 		argv := f.run(t, link).cmd.Argv
 		assert.Equal(t, []string{"/home/agent/.cache/cargo/bin", "/cache/cargo/bin"}, argv[4:], "the link goes as its path and its target")
@@ -345,7 +355,7 @@ func TestAgentPhaseLinksTheHome(t *testing.T) {
 		f.results[link] = sandbox.Result{ExitCode: 1, Output: "ln: Permission denied\n"}
 
 		require.Error(t, r.ensureUp(t.Context(), c, sandbox.PhaseAgent))
-		assert.False(t, r.state(c.RunID).serves(nil))
+		assert.False(t, r.state(c.RunID).serves(c))
 
 		delete(f.results, link)
 

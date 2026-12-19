@@ -49,8 +49,8 @@ type Store interface {
 	Tasks(ctx context.Context, includeReplays bool) ([]store.Task, error)
 	RemoveProject(ctx context.Context, id int64, at time.Time, secretPrefix string) error
 	Credentials(ctx context.Context) ([]store.Credential, error)
-	PutCredential(ctx context.Context, c store.Credential) error
-	RemoveCredential(ctx context.Context, name, secretPrefix string) error
+	UpdateSettings(ctx context.Context, update store.SettingsUpdate) error
+	LegacyAgentSettings(ctx context.Context) (map[string]string, error)
 	ReceiveImage(ctx context.Context, img store.Image, r io.Reader, most int64) (*store.Upload, error)
 	KeepImage(ctx context.Context, u *store.Upload, expectLast int64) (store.Image, error)
 	TaskImages(ctx context.Context, taskID int64) ([]store.Image, error)
@@ -72,12 +72,14 @@ type Store interface {
 
 // Loop carries out the actions Decide chooses, through a Runner.
 type Loop struct {
-	Store          Store
-	Vault          *auth.Vault
-	Runner         Runner
-	Now            func() time.Time
-	DataDir, Image string
-	Paused         func(taskID int64) Pause // what other tasks' open stops mean for the task; nil: nothing
+	Store           Store
+	Vault           *auth.Vault
+	Runner          Runner
+	Now             func() time.Time
+	DataDir, Image  string
+	UncheckedImage  bool                                           // an explicit replay image has no trusted credential path
+	CodexConnection func(context.Context) (string, error)          // returns the active opaque binding
+	Paused          func(taskID int64, selection *Selection) Pause // what other tasks' open stops mean for the task; nil: nothing
 
 	finished sync.Map // task id to *finishedRow
 }
@@ -120,7 +122,7 @@ const (
 // progressActors are the progress types the loop records, with their actors.
 // Any other type is dropped, so a runner cannot forge a claim or a result.
 var progressActors = map[string]string{
-	AgentText: actorAgent, AgentTool: actorAgent, RateLimit: actorAgent, EgressDenied: actorRunner,
+	AgentStarted: actorRunner, AgentText: actorAgent, AgentTool: actorAgent, RateLimit: actorAgent, EgressDenied: actorRunner,
 }
 
 const maxProgressText = 2 << 10 // bytes kept of agent_text.text and agent_tool.summary
@@ -137,10 +139,11 @@ const endTimeout = time.Minute
 // RunTask per task by holding the data-directory lock or a per-task lock: the
 // compare-and-swap guards claims, not actions in flight.
 func (l *Loop) RunTask(ctx context.Context, taskID int64) (Status, error) {
-	p, err := l.newPass(ctx, taskID)
+	p, stop, err := l.runningPass(ctx, taskID, nil)
 	if err != nil {
 		return "", err
 	}
+	defer stop()
 
 	var status Status
 
@@ -202,14 +205,79 @@ type pass struct {
 	held   error // an error that must not stop the loop, such as a failed Release
 }
 
-// newPass masks with the vault's secrets as they are now.
 func (l *Loop) newPass(ctx context.Context, taskID int64) (*pass, error) {
-	secrets, err := l.Vault.Values(ctx)
+	secrets, err := l.maskValues(ctx, taskID, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pass{Loop: l, taskID: taskID, mask: redact.New(secrets...)}, nil
+}
+
+// Work, review and screening can outlive several token rotations. Keep
+// earlier values covered until the last event has been recorded.
+func (l *Loop) runningPass(ctx context.Context, id int64, screen *Selection) (*pass, func(), error) {
+	var (
+		mu    sync.RWMutex
+		added []string
+		mask  func(string) string
+	)
+
+	add := func(values ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		added = append(added, values...)
+		mask = redact.New(added...)
+	}
+
+	stop := l.Vault.WatchRegistrations(add)
+
+	secrets, err := l.maskValues(ctx, id, screen)
+	if err != nil {
+		stop()
+
+		return nil, nil, err
+	}
+
+	add(secrets...)
+
+	live := func(text string) string {
+		mu.RLock()
+		defer mu.RUnlock()
+
+		return mask(text)
+	}
+
+	return &pass{Loop: l, taskID: id, mask: live}, stop, nil
+}
+
+// A screen has its own selection. For other actions the task's run, replay
+// overrides, then instance defaults decide which credentials can be in use.
+func (l *Loop) maskValues(ctx context.Context, taskID int64, screen *Selection) ([]string, error) {
+	var harness string
+	if screen != nil {
+		harness = screen.Harness
+	} else {
+		var err error
+
+		harness, err = l.maskHarness(ctx, taskID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var exclude []string
+	if harness == HarnessCodex {
+		exclude = []string{SecretEndpointCredential}
+	}
+
+	secrets, err := l.Vault.Values(ctx, exclude...)
 	if err != nil {
 		return nil, fmt.Errorf("task %d: %w", taskID, err)
 	}
 
-	return &pass{Loop: l, taskID: taskID, mask: redact.New(secrets...)}, nil
+	return secrets, nil
 }
 
 // view is a snapshot with what the loop needs beside it.
@@ -225,6 +293,7 @@ type openRun struct {
 	task store.Task
 	row  store.Run
 	cfg  RunConfig
+	kind ActionKind
 }
 
 // draft is an event before the loop stamps, encodes and masks it.
@@ -278,9 +347,18 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Sn
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
 	}
 
+	facts := Reduce(events)
+	pinned, bindErr := l.binding(ctx, facts, t.Overrides)
+	set, selection, resolveErr := l.resolveSelection(ctx, set, t.Overrides, pinned)
+
 	limits, err := readLimits(set, pr.Caps)
 	if err != nil {
 		return Snapshot{}, nil, fmt.Errorf("task %d: %w", taskID, err)
+	}
+
+	// No account can be charged until the invalid choice has been corrected.
+	if bindErr != nil || resolveErr != nil {
+		limits.TaskMicroUSD, limits.DayMicroUSD = 0, 0
 	}
 
 	ciTimeout, err := CITimeout(set)
@@ -305,7 +383,8 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Sn
 	}
 
 	s := Snapshot{
-		Task: t, Facts: Reduce(events), Deps: deps, Now: l.Now(), Switches: sw, Caps: defaultCaps, Limits: limits, LastEventID: last,
+		Selection: selection, selectionErr: errors.Join(bindErr, resolveErr),
+		Task: t, Facts: facts, Deps: deps, Now: l.Now(), Switches: sw, Caps: defaultCaps, Limits: limits, LastEventID: last,
 	}
 	s.Watch.NoCI, s.Watch.CITimeout = pr.Forge.NoCI, ciTimeout
 
@@ -315,8 +394,8 @@ func (l *Loop) snapshot(ctx context.Context, taskID int64, reads batchReads) (Sn
 		}
 	}
 
-	if l.Paused != nil {
-		s.Pause = l.Paused(taskID)
+	if l.Paused != nil && s.selectionErr == nil {
+		s.Pause = l.Paused(taskID, s.Selection)
 	}
 
 	if s.Batch, err = l.batchFact(ctx, taskID, s.Facts, reads); err != nil {
@@ -534,7 +613,7 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 		}
 	}
 
-	o, err := p.open(ctx, v.Task, row)
+	o, err := p.open(ctx, v.Snapshot, row, a.Kind)
 	if err != nil {
 		return p.unconfigured(ctx, v, a, &row, err)
 	}
@@ -589,10 +668,25 @@ func (p *pass) act(ctx context.Context, v view, a Action) error {
 	return fmt.Errorf("task %d: no handler for action %q", p.taskID, a.Kind)
 }
 
-func (p *pass) open(ctx context.Context, t store.Task, row store.Run) (openRun, error) {
-	cfg, err := p.BuildRunConfig(ctx, t, row, t.Overrides)
+func (p *pass) open(ctx context.Context, s Snapshot, row store.Run, kind ActionKind) (openRun, error) {
+	if s.selectionErr != nil {
+		return openRun{}, s.selectionErr
+	}
 
-	return openRun{task: t, row: row, cfg: cfg}, err
+	t := s.Task
+
+	cfg, err := p.buildRunConfig(ctx, t, row, t.Overrides, s.Selection, kind)
+	p.maskCredential(cfg.Endpoint.Credential)
+
+	return openRun{task: t, row: row, cfg: cfg, kind: kind}, err
+}
+
+// A credential can rotate after the pass began.
+func (p *pass) maskCredential(secret string) {
+	if secret != "" && p.mask(secret) == secret {
+		previous, fresh := p.mask, redact.New(secret)
+		p.mask = func(text string) string { return fresh(previous(text)) }
+	}
 }
 
 // images gives a work or review action, whose sessions alone read the task's
@@ -627,6 +721,12 @@ func (p *pass) unconfigured(ctx context.Context, v view, a Action, run *store.Ru
 	sp := StoppedPayload{
 		Reason: StopSandbox, Explanation: line(p.mask("The run cannot be configured: " + cause.Error())), Action: ClearRetry,
 		Detail: cause.Error(),
+	}
+
+	// Before the first run there is no account to pause. A missing login
+	// needs the owner, so don't spend the sandbox's automatic retries.
+	if a.NewRun && v.Facts.LastRun == 0 && errors.Is(cause, errLoginRequired) {
+		sp.Reason = StopEnvironment
 	}
 
 	if full, ok := errors.AsType[imagesFull](cause); ok {
@@ -667,9 +767,23 @@ func (p *pass) abandon(ctx context.Context, a Action, row store.Run, cause error
 func (p *pass) prepare(ctx context.Context, v view, a Action, o openRun) error {
 	claim := []draft{{PrepareStarted, actorEngine, PrepareStartedPayload{Why: a.Why}}}
 	if a.NewRun {
-		claim = slices.Insert(claim, 0, draft{RunStarted, actorEngine, RunStartedPayload{
-			Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests, Start: o.cfg.Repo.Start,
-		}})
+		start := RunStartedPayload{Selection: v.Selection, Reason: o.row.Reason, Head: o.cfg.Repo.Head, Requests: a.Requests, Start: o.cfg.Repo.Start}
+		if v.Task.ReplayID != 0 {
+			start.Image = o.cfg.Image
+		}
+
+		// Redaction also masks map keys. Never let a masked choice turn a new
+		// session into a legacy run or change the model used on its next action.
+		raw, err := p.encode(start)
+		if err != nil {
+			return p.abandon(ctx, a, o.row, err)
+		}
+
+		if saved := decode[RunStartedPayload](raw).Selection; saved == nil || *saved != *v.Selection {
+			return p.unconfigured(ctx, v, a, &o.row, errors.New("a secret overlaps the session settings, change the conflicting secret or model before retrying"))
+		}
+
+		claim = slices.Insert(claim, 0, draft{RunStarted, actorEngine, start})
 	}
 
 	if err := p.claim(ctx, v, o, claim...); err != nil {
@@ -778,37 +892,36 @@ func (p *pass) setBatchBase(ctx context.Context, id int64, commit string) error 
 	return fmt.Errorf("task %d: batch %d's base commit: %w", p.taskID, id, ErrConflictCap)
 }
 
-// work starts or resumes the task's session, which every later work action
-// resumes in its role; a fresh action starts a new one in role strong instead.
+// work starts or resumes the task's session. A fresh action uses role strong.
 func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
+	f := v.Facts
 	w := WorkRequest{
-		Mode: a.WorkMode, SessionID: v.Facts.SessionID, Resume: v.Facts.SessionID != "" && !a.Fresh,
-		Role: cmp.Or(v.Facts.Role, RoleWork),
+		Mode: a.WorkMode, SessionID: f.SessionID, Resume: f.SessionID != "" && !a.Fresh,
+		Role: cmp.Or(f.Role, RoleWork),
 	}
 
-	if a.Fresh {
-		w.Role = RoleStrong
-	}
+	if q := f.pending; q != nil && q.request.Role != RoleReview {
+		w = q.request
+	} else if f.retryWork != nil && w.Mode == ModeContinue && w.SessionID == f.retryWork.SessionID {
+		w = *f.retryWork
+	} else {
+		if a.Fresh {
+			w.Role = RoleStrong
+		}
 
-	if !w.Resume {
-		w.SessionID = NewSessionID()
+		if !w.Resume {
+			w.SessionID = NewSessionID()
+		}
+
+		w = f.withInput(w)
 	}
 
 	o.cfg.Agent.MaxTurns, o.cfg.Agent.Timeout = left(v.Snapshot)
-
-	switch a.WorkMode {
-	case ModeFixVerify:
-		w.Detail = v.Facts.LastVerifyOutput
-	case ModeAnswer:
-		w.Detail = a.Detail
-	case ModeFixReview:
-		w.Findings = v.Facts.Review.Open
-	case ModeComments:
-		w.Comments = requested(v.Facts.PR.Seen, a.Requests)
-	}
+	o.cfg.claimInference(f, w.Role, w.SessionID)
 
 	if err := p.claim(ctx, v, o, draft{SessionStarted, actorEngine, SessionStartedPayload{
-		Mode: w.Mode, SessionID: w.SessionID, Resume: w.Resume, Automatic: a.Automatic, Role: w.Role, Why: a.Why,
+		Claim: o.cfg.Claim,
+		Mode:  w.Mode, SessionID: w.SessionID, Resume: w.Resume, Automatic: a.Automatic, Role: w.Role, Why: a.Why,
 	}}); err != nil {
 		return err
 	}
@@ -824,16 +937,47 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 	res, err := p.Runner.Work(ctx, o.cfg, w, add)
 	p.hold(stop())
 
+	if countErr := p.reconcileTurns(ctx, o.cfg.Claim, &res.Turns); countErr != nil {
+		return countErr
+	}
+
 	if err != nil {
 		return p.fault(ctx, o, res.Turns, runUsage(o.row.ID, res.Usage), err)
+	}
+
+	// A failed history lookup says nothing about the admitted turn. Retrying
+	// must check that turn again before another prompt can be sent.
+	if o.cfg.RecoverAdmitted && (res.Outcome == OutcomeTimeout || res.Outcome == OutcomeCrashed) {
+		res.Outcome = OutcomeRecovery
 	}
 
 	return p.result(ctx, o, runUsage(o.row.ID, res.Usage), draft{SessionEnded, actorRunner, SessionEndedPayload{
 		Outcome: res.Outcome, Title: res.Title, Summary: res.Summary, Assumptions: res.Assumptions,
 		Questions: res.Questions, SuggestedAnswers: res.SuggestedAnswers, WhereToLook: res.WhereToLook, Changed: res.Changed,
-		Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing, ResetsAt: res.ResetsAt,
+		Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing || o.unpriced(res.Turns, res.Usage), ResetsAt: res.ResetsAt,
 		Detail: res.Detail, HeadCommit: res.HeadCommit,
 	}})
+}
+
+// Capture the inputs as of the first claim, before another PR observation
+// can change the set or contents of the comments.
+func (f Facts) withInput(w WorkRequest) WorkRequest {
+	switch w.Mode {
+	case ModeFixVerify:
+		w.Detail = f.LastVerifyOutput
+	case ModeAnswer:
+		if f.Resumed != nil {
+			w.Detail = f.Resumed.Answer
+		}
+	case ModeFixReview:
+		w.Findings = f.Review.Open
+	case ModeComments:
+		if f.PR != nil && f.PR.Seen != nil {
+			w.Comments = requested(f.PR.Seen, f.RunRequests)
+		}
+	}
+
+	return w
 }
 
 // requested is the requests seen holds that ids name, in seen's order, from
@@ -915,6 +1059,11 @@ func (p *pass) recordProgress(ctx context.Context, runID int64, pr Progress) err
 // cannot leave the head of a secret behind.
 func progressPayload(pr Progress, mask func(string) string) (any, error) {
 	switch pr.Type {
+	case AgentStarted:
+		v, err := retype[AgentStartedPayload](pr.Payload)
+		v.Version = clip(mask(v.Version), 128)
+
+		return v, err
 	case AgentText:
 		v, err := retype[AgentTextPayload](pr.Payload)
 		v.Text = clip(mask(v.Text), maxProgressText)
@@ -966,6 +1115,12 @@ func (p *pass) verify(ctx context.Context, v view, a Action, o openRun) error {
 	if err := p.claim(ctx, v, o, draft{VerifyStarted, actorEngine, VerifyStartedPayload{Why: a.Why}}); err != nil {
 		return err
 	}
+
+	if v.Facts.Session == nil || v.Facts.Session.HeadCommit == "" {
+		return p.fault(ctx, o, 0, nil, errors.New("the session has no frozen commit to verify, check the runner and restore the task to a draft"))
+	}
+
+	o.cfg.Verify.Commit = v.Facts.Session.HeadCommit
 
 	res, err := p.Runner.Verify(ctx, o.cfg)
 	if err == nil && res.Result == "" {
@@ -1033,16 +1188,24 @@ func writeArtifact(dir, name string, data []byte) (string, error) {
 	return path, os.WriteFile(path, data, 0o600)
 }
 
+func (o openRun) unpriced(turns int, usage []store.Usage) bool {
+	return o.cfg.Harness == HarnessCodex && (turns > 0 || len(usage) > 0)
+}
+
 // fault records a runner error as a sandbox stop, with the usage of the
 // session it cut. While ctx is done the error is not a fault: the usage is kept
 // on a session_cut event, the claim stays pending and the next RunTask redoes it.
 func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Usage, cause error) error {
+	session := o.kind == KindWork || o.kind == KindReview
+
+	missing := o.unpriced(turns, usage)
 	if err := ctx.Err(); err != nil {
-		if len(usage) == 0 {
+		if !session && len(usage) == 0 {
 			return err
 		}
 
-		if werr := p.result(ctx, o, usage, draft{SessionCut, actorRunner, SessionCutPayload{Turns: turns}}); werr != nil {
+		cut := SessionCutPayload{Turns: turns, CostMissing: missing}
+		if werr := p.result(ctx, o, usage, draft{SessionCut, actorRunner, cut}); werr != nil {
 			return errors.Join(err, werr)
 		}
 
@@ -1057,12 +1220,12 @@ func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Us
 
 	return p.halt(ctx, -1, o.task, run, StoppedPayload{
 		Reason: StopSandbox, Explanation: line(p.mask("The runner failed: " + cause.Error())), Action: ClearRetry,
-		Detail: cause.Error(),
+		Detail: cause.Error(), CostMissing: missing, SessionCut: session,
 	}, usage)
 }
 
 func stopPayload(a Action) StoppedPayload {
-	return StoppedPayload{Reason: a.Stop, Explanation: a.Explain, Action: a.Clear, ResetsAt: a.ResetsAt, Fault: a.Fault, Why: a.Why}
+	return StoppedPayload{Reason: a.Stop, Explanation: a.Explain, Action: a.Clear, ResetsAt: a.ResetsAt, NextCheck: a.NextCheck, Fault: a.Fault, Why: a.Why}
 }
 
 // halt records a stop and usage tied to it, with the run's end when the stop

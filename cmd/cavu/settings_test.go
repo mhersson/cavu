@@ -45,6 +45,11 @@ func TestSettingsShowPrintsSortedPairs(t *testing.T) {
 		require.Equal(t, 0, code)
 	}
 
+	a, err := openApp(t.Context(), dir)
+	require.NoError(t, err)
+	require.NoError(t, a.store.SetSetting(t.Context(), "claude_endpoint_mode", "key"))
+	a.close()
+
 	code, stdout, stderr := runCavu("settings", "show", "--data-dir", dir)
 
 	require.Equal(t, 0, code)
@@ -54,12 +59,29 @@ func TestSettingsShowPrintsSortedPairs(t *testing.T) {
 	assert.Equal(t, "commit_name=CAVU Bot\ninstance_id="+id+"\nmodel_work=model-a\n", stdout)
 }
 
+func TestSettingsRejectMalformedPairsBeforeOpeningData(t *testing.T) {
+	fallback := filepath.Join(t.TempDir(), "fallback")
+	dir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("CAVU_DATA_DIR", fallback)
+
+	for _, flag := range []string{"--data-dir", "-data-dir", "--data-dir=" + dir, "-data-dir=" + dir} {
+		code, _, _ := runCavu("settings", "set", "model_work", "m", "model_review", flag)
+		assert.Equal(t, 2, code)
+	}
+
+	code, _, _ := runCavu("settings", "set", "model_work", "m", "concurrency", "0", "--data-dir", dir)
+	assert.Equal(t, 1, code)
+	assert.NoDirExists(t, fallback)
+	assert.NoDirExists(t, dir)
+}
+
 func TestSettingsUsageErrors(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 
 	for _, args := range [][]string{
 		{"settings"},
 		{"settings", "list"},
+		{"settings", "set"},
 		{"settings", "set", "model_work"},
 		{"settings", "set", "model_work", "model-a", "extra"},
 		{"settings", "show", "extra"},
@@ -72,4 +94,25 @@ func TestSettingsUsageErrors(t *testing.T) {
 	}
 
 	assert.NoDirExists(t, dir)
+}
+
+func TestSettingsSetSeveralKeys(t *testing.T) {
+	dir := t.TempDir()
+	cavuIn(t, dir, "settings", "set", "model_work", "a", "effort_work", "high", "endpoint_mode", "subscription")
+	got := storedSettings(t, dir)
+	assert.Equal(t, "a", got["model_work"])
+	assert.Equal(t, "high", got["effort_work"])
+	assert.Equal(t, "subscription", got["endpoint_mode"])
+
+	for _, bad := range [][]string{
+		{"model_work", "b", "concurrency", "0"},
+		{"model_work", "b", "model_work", "c"},
+		{"harness", "codex", "model_work", "b"},
+		{"model_work", "b", "harness", "unknown"},
+	} {
+		cmd := append([]string{"settings", "set"}, bad...)
+		code, _, _ := runCavu(append(cmd, "--data-dir", dir)...)
+		assert.NotZero(t, code)
+		assert.Equal(t, got, storedSettings(t, dir))
+	}
 }

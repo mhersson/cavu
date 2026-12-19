@@ -63,8 +63,8 @@ type Scheduler struct {
 	driving atomic.Int64 // drives in flight
 
 	mu       sync.Mutex
-	waiting  map[int64]string   // why a task does not act
-	stops    map[int64]StopFact // a task's open stop, as the newest pass to read the task saw it
+	waiting  map[int64]string     // why a task does not act
+	stops    map[int64]pausedTask // a task's open stop, as the newest pass to read the task saw it
 	checkRun runningCheck
 }
 
@@ -158,7 +158,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	s.mu.Lock()
-	s.waiting, s.stops = map[int64]string{}, map[int64]StopFact{}
+	s.waiting, s.stops = map[int64]string{}, map[int64]pausedTask{}
 	s.mu.Unlock()
 
 	s.Loop.Paused = s.Paused
@@ -266,11 +266,11 @@ func (s *Scheduler) CheckStarted(projectID int64) time.Time {
 }
 
 // Paused answers Loop.Paused from the open stops the scheduler's passes saw.
-func (s *Scheduler) Paused(taskID int64) Pause {
+func (s *Scheduler) Paused(taskID int64, selection *Selection) Pause {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return pauseOf(s.stops, taskID)
+	return pauseOf(s.stops, taskID, selection)
 }
 
 func (s *Scheduler) pass(ctx context.Context, r *round) {
@@ -335,7 +335,7 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 		}
 
 		s.mu.Lock()
-		if st := snap.Facts.OpenStop; st != nil {
+		if st := snap.Facts.pause(snap.Selection); st != nil {
 			s.stops[id] = *st
 		} else {
 			delete(s.stops, id)
@@ -368,14 +368,22 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 
 	for _, snap := range acts {
 		id := snap.Task.ID
-		snap.Pause = s.Paused(id) // now from every stop this pass read
+		if snap.selectionErr == nil {
+			snap.Pause = s.Paused(id, snap.Selection) // now from every stop this pass read
+		}
+
 		a := Decide(snap)
 		why := ""
 
 		switch {
-		case a.Kind == KindWatch:
+		case snap.watches(a):
 			why = s.watch(ctx, r, id, a, now)
-			r.seen[id] = snap.LastEventID
+			if a.Kind == KindWatch {
+				r.seen[id] = snap.LastEventID
+			} else {
+				delete(r.seen, id) // a peer's pause can lift before the next look
+			}
+
 			delete(r.rereads, id)
 		case a.Kind == KindNone:
 			r.seen[id] = snap.LastEventID

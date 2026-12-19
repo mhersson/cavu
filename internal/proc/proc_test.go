@@ -304,6 +304,21 @@ func TestProcStopIdempotentAfterExit(t *testing.T) {
 	require.NoError(t, p.Stop(100*time.Millisecond))
 }
 
+func TestProcStopPermissionDuringExit(t *testing.T) {
+	t.Parallel()
+
+	p, err := start(helperCommand(t, "cat"), maxLine)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Stop(time.Second) })
+
+	denied := fmt.Errorf("signal: %w", syscall.EPERM)
+	require.ErrorIs(t, p.stopError(denied, time.Millisecond), syscall.EPERM)
+
+	require.NoError(t, p.Stdin().Close())
+	require.NoError(t, p.stopError(denied, 5*time.Second))
+	require.ErrorIs(t, p.stopError(syscall.EINVAL, time.Second), syscall.EINVAL)
+}
+
 func TestProcStderrTail(t *testing.T) {
 	t.Parallel()
 

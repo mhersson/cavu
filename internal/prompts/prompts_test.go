@@ -51,6 +51,7 @@ func TestEveryPromptRenders(t *testing.T) {
 		},
 		{name: prompts.Answer, data: prompts.AnswerData{Answer: "answer-5"}, values: []string{"answer-5"}},
 		{name: prompts.Doctor},
+		{name: prompts.DoctorResume},
 		{name: prompts.Readiness, data: prompts.WorkData{Title: "title-6", Body: "body-7"}, values: []string{"title-6", "body-7"}},
 		{name: prompts.Proceed},
 		{

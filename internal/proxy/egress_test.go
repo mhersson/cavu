@@ -493,3 +493,65 @@ func TestAllowlistEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestReservedHostOverridesProjectEgress(t *testing.T) {
+	var (
+		d      deniedLog
+		served atomic.Int32
+	)
+
+	cfg := Config{
+		AllowHosts: []string{"*.example", "model.example:9443", "other.example"},
+		BlockHost:  func(host string) bool { return host == "model.example" },
+		OnDenied:   d.add,
+		Inference: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			served.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	handlerWithRoute, err := New(cfg)
+	require.NoError(t, err)
+
+	handlerWithRoute.(*handler).lookup = func(context.Context, string) ([]string, error) {
+		t.Error("unexpected lookup")
+
+		return nil, errors.New("lookup")
+	}
+	p := serve(t, handlerWithRoute)
+
+	for _, target := range []string{"MoDel.EXAMPLE.:443", "model.example:9443"} {
+		_, _, res := connectTo(t, p, target)
+		require.Equal(t, http.StatusForbidden, res.StatusCode)
+	}
+
+	res, err := viaProxy(t, p).Get("http://MODEL.example./test")
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	require.Equal(t, http.StatusForbidden, res.StatusCode)
+	require.Equal(t, []string{"model.example:443", "model.example:9443", "model.example:80"}, d.all())
+	require.Zero(t, served.Load())
+	require.Equal(t, http.StatusNoContent, post(t, p.URL, "/model", authBearer, nil).StatusCode)
+	require.Equal(t, int32(1), served.Load())
+
+	cfg.Inference = nil
+	without := startProxy(t, cfg)
+	_, _, blocked := connectTo(t, without, "model.example:443")
+	require.Equal(t, http.StatusForbidden, blocked.StatusCode)
+	require.Equal(t, http.StatusNotFound, post(t, without.URL, "/model", authBearer, nil).StatusCode)
+}
+
+func TestInferenceRequiresExclusiveGuardedRoute(t *testing.T) {
+	cfg := Config{Inference: http.NotFoundHandler()}
+	_, err := New(cfg)
+	require.Error(t, err)
+
+	cfg.BlockHost = func(string) bool { return true }
+	cfg.Model = modelRoute("https://example.invalid", authBearer)
+	_, err = New(cfg)
+	require.Error(t, err)
+
+	cfg.Model = nil
+	cfg.Budget = &Budget{}
+	_, err = New(cfg)
+	require.Error(t, err)
+}

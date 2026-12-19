@@ -157,6 +157,10 @@ func (s *server) pulled(fake *forgefake.Fake, id int64) forgefake.Pull {
 	return pulls[0]
 }
 
+var selectedAgent = &engine.Selection{
+	Harness: engine.HarnessClaudeCode, Mode: "key", Model: testWorkModel, ReviewModel: testWorkModel, StrongModel: testWorkModel,
+}
+
 func TestForgeTaskEndToEnd(t *testing.T) {
 	t.Parallel()
 
@@ -293,7 +297,7 @@ func TestForgeCIFixRound(t *testing.T) {
 	assert.False(t, fake.Pulls()[0].Draft)
 
 	events := s.events(task.ID)
-	assert.Equal(t, []engine.RunStartedPayload{{Reason: "initial"}, {Reason: "ci_fix", Head: head}},
+	assert.Equal(t, []engine.RunStartedPayload{{Selection: selectedAgent, Reason: "initial"}, {Selection: selectedAgent, Reason: "ci_fix", Head: head}},
 		payloads[engine.RunStartedPayload](t, events, "run_started"))
 
 	sessions := payloads[engine.SessionStartedPayload](t, events, "session_started")
@@ -409,9 +413,9 @@ func TestForgeReviewCommentRun(t *testing.T) {
 
 	// Each follow-up run is given the write account's newest request alone.
 	assert.Equal(t, []engine.RunStartedPayload{
-		{Reason: "initial"},
-		{Reason: "comments", Head: head, Requests: []string{review}},
-		{Reason: "comments", Head: moved, Requests: []string{thread.ID}},
+		{Selection: selectedAgent, Reason: "initial"},
+		{Selection: selectedAgent, Reason: "comments", Head: head, Requests: []string{review}},
+		{Selection: selectedAgent, Reason: "comments", Head: moved, Requests: []string{thread.ID}},
 	}, payloads[engine.RunStartedPayload](t, s.events(task.ID), "run_started"))
 
 	calls := modelCalls(mock)

@@ -30,14 +30,14 @@ Pre-release. The verbs today:
 
 ## Try it
 
-You describe a task in plain words, on a web page or on the command line. CAVU hands it to Claude Code, an AI coding agent, which works in a sandbox: a container, a closed box on your computer that sees only what CAVU gives it, here a copy of your repository, the tools it needs and the network hosts the project allows. CAVU then checks the change with your verify command, the command that says whether the code works, such as your tests, and opens a pull request: a proposed change on GitHub, which a person reads and merges. That person is you: CAVU never merges.
+You describe a task in plain words, on a web page or on the command line. CAVU hands it to Codex or Claude Code. The agent works in a sandbox, a container, a closed box on your computer that sees only what CAVU gives it, here a copy of your repository, the tools it needs and the network hosts the project allows. CAVU then checks the change with your verify command, the command that says whether the code works, such as your tests, and opens a pull request: a proposed change on GitHub, which a person reads and merges. That person is you: CAVU never merges.
 
 ### What you need
 
 - A computer with Linux or macOS. Linux with Docker and with Podman is tested; on macOS only the unit tests run, in CI, and nothing has run there with a container runtime.
 - A container runtime, Docker or Podman: the program that runs containers. CAVU starts every sandbox with it, and uses the one its `runtime` setting names, else Docker, else Podman. Rootless Podman on Ubuntu 26.04 can fail to remove CAVU's containers until AppArmor lets pasta receive Podman's SIGTERM: [Rootless Podman on Ubuntu 26.04 cannot remove a container](docs/running.md#rootless-podman-on-ubuntu-2604-cannot-remove-a-container) says how to check a host and fix it.
 - `cavu`, a single binary. On Linux it comes built, from the [releases page](https://github.com/mhersson/cavu/releases). On macOS, or to build it yourself, you need what builds it: Go (`go.mod` names the version), Node (the version in `.nvmrc`, 26) with npm, `make`, and a copy of this repository.
-- A Claude subscription, with Claude Code on your own machine to make the token CAVU uses (step 6), or an API key for a model endpoint together with that endpoint's address.
+- A ChatGPT account that allows plan use by CAVU for Codex, or a Claude subscription or model endpoint key for Claude Code.
 - A repository on GitHub, on github.com or GitHub Enterprise, for CAVU to work on, and a way for CAVU to act on it there: a personal access token, a secret that lets CAVU act on GitHub with the access the token was given, or a GitHub App installed on the repository. [GitHub access](docs/github-access.md) lists the permissions each needs.
 
 ### Getting started
@@ -72,13 +72,13 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
    It prints `cavu` and its version.
 
-2. **Build the sandbox image.** Every sandbox starts from this image: a Debian Linux system with Claude Code, a headless Chromium, the tools a build needs, and `cavu` itself. Its Chromium is set up to make no requests of its own, which the sandbox would refuse. On a network that inspects encrypted connections with a certificate authority of its own, first give CAVU that authority's certificates, a PEM file: `cavu settings set ca_bundle_path /path/to/ca.pem`. Then, with a release's `cavu`:
+2. **Build the sandbox image.** Every sandbox starts from a Debian Linux image with Claude Code, Codex, a headless Chromium, the tools a build needs, and `cavu` itself. Claude Code is the default. Chromium is set up to make no requests of its own, which the sandbox would refuse. On a network that inspects encrypted connections with a certificate authority of its own, first give CAVU that authority's certificates, a PEM file: `cavu settings set ca_bundle_path /path/to/ca.pem`. Then, with a release's `cavu`:
 
    ```
    cavu image build
    ```
 
-   From source, on Linux and on macOS alike, run `make image` instead: it builds the web app and `bin/cavu` again and a Linux `cavu` for the image, then the image. Both build the image on Docker or Podman. The first build downloads Claude Code and the rest from the internet and takes a while. The runtime's steps scroll past, and the last line is `built cavu-sandbox:VERSION`, with the version `cavu version` printed. When `cavu` changes, [Upgrading](docs/running.md#upgrading) says what to run.
+   From source, on Linux and on macOS alike, run `make image` instead: it builds the web app and `bin/cavu` again and a Linux `cavu` for the image, then the image. Both build the image on Docker or Podman. The first build downloads both pinned agents and their dependencies and takes a while. The build checks each agent's SHA-512 digest and version. The runtime's steps scroll past, and the last line is `built cavu-sandbox:VERSION`, with the version `cavu version` printed. When `cavu` changes, [Upgrading](docs/running.md#upgrading) says what to run.
 
 3. **Make your user.** CAVU has one user: the name and password you sign in with. The password needs at least 12 characters. `cavu user set` reads it from a file (or a pipe), not from what you type in the terminal: with any text editor, write the password on the first line of a new file, `password.txt`, save it, and run this with your name for `NAME`:
 
@@ -98,11 +98,11 @@ Each step says what to do and what you then see. Type the commands in a terminal
 
 5. **Open CAVU and sign in.** Open `http://127.0.0.1:7117/` in a web browser on the same computer, and sign in with the name and password from step 3. `127.0.0.1` is the computer itself, so until you change the `listen_address` setting nothing else reaches CAVU. A new CAVU opens at **Set up CAVU**, four steps. **Save and go on** stores a step, and the page then opens the first step that is not done; a done step shows a summary and **Change**.
 
-6. **The model endpoint.** Choose **A subscription** or **A key and an endpoint**.
-   - With a subscription, paste the subscription's token into **The subscription's token**: the long-lived token that `claude setup-token` prints when you run it on your own machine.
-   - With a key, fill in the **Endpoint address**, the **Auth header** that carries the key, such as `x-api-key`, and **The key**.
+6. **Choose the agent.**
+   - For **Codex**, choose **Continue with ChatGPT**. Open the private sign-in address separately on the same computer and allow CAVU to use your plan. Choose a work model available to your account. [Connecting ChatGPT](docs/configuration.md#chatgpt-connection) covers remote access, shared usage limits and optional credits.
+   - For **Claude Code**, use the long-lived token that `claude setup-token` prints on your own machine, or supply an endpoint address, auth header and key. Enter the Claude work model.
 
-   Then name the **Work model**, the Claude model the agent works with, such as `claude-sonnet-5-5`. CAVU seals every secret: it stores it encrypted and never shows it again.
+   CAVU stores credentials encrypted. To test a model with a small amount of real usage, stop the service and run [`cavu doctor`](docs/configuration.md#the-doctor).
 
 7. **GitHub.** Paste a personal access token into **A token for the repositories CAVU works on**, or press **Use a GitHub App instead** and give the **App id** and its **Private key**, a `.pem` file. [GitHub access](docs/github-access.md) says which permissions each needs, and why an App is recommended. Then fill in the **Name on commits** and **Email on commits**, which CAVU's commits carry.
 
@@ -172,7 +172,7 @@ Every step above can be done with commands instead, for those who prefer a termi
 - [Configuration](docs/configuration.md): building from source, settings and secrets, projects, the doctor, skills, Go and Python projects and replaying.
 - [Security](docs/security.md): what stays outside the sandbox, who may steer the agent, and what a pull request and the network reveal.
 - [API](docs/api.md): the HTTP API and the MCP tools.
-- [Assumptions](docs/assumptions.md): what CAVU assumes of today's models and of the pinned Claude Code, and the test that tells when to change or delete each part.
+- [Assumptions](docs/assumptions.md): what CAVU assumes of today's models and of the pinned agents, and the test that tells when to change or delete each part.
 
 ## Licence
 

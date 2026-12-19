@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/sidecar"
 )
 
@@ -17,7 +18,7 @@ func init() {
 				return errors.New("usage: cavu sidecar (takes no arguments)")
 			}
 
-			return sidecar.Run(ctx, stdin, stdout)
+			return sidecar.RunWithInference(ctx, stdin, stdout, codex.Inference, codex.BlockHost)
 		},
 	}
 }

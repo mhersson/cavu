@@ -26,7 +26,7 @@ help:
 	@echo "  scan-commits fail on session links, attribution, task or milestone numbers, em-dashes and big blobs in SCAN_BASE..SCAN_HEAD (origin/main..HEAD)"
 	@echo "  size         count the non-test Go lines and the non-test web lines"
 	@echo "  image        build the sandbox image cavu-sandbox:<version> with cavu image build, on the runtime and CA bundle the data directory's settings name"
-	@echo "  test-integration  run the tests that need a container runtime, including the checks against the real claude binary in the built image"
+	@echo "  test-integration  run the tests that need a container runtime, including the checks against both pinned agents in the built image"
 	@echo "  check        build-go, build-darwin, fmt-check, vet, lint, test-race, tidy-check, scan, size"
 	@echo "  test-ecosystems   run the tests that prepare a Go, a Node, a Python and a Rust repository (need the internet)"
 	@echo "VERSION=x.y.z on any build target stamps the version cavu prints and the image tag follows."

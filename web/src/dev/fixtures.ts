@@ -307,7 +307,9 @@ VIEWS[81] = base(81, { body: 'One short section: the search, the project picker 
 
 // GET /api/batches and GET /api/batches/{id}: a batch in each state the board shows, served as the list's rows too. A
 // member is [id, title, mark, minutes it ran, its own row's fields]; a verified task is in review, a waiting one a draft.
-export type Member = [number, string, BatchMark, number?, Partial<Row>?]
+const exampleCodex = { harness: 'codex', model: 'gpt-5.4', effort: 'medium', model_review: 'gpt-5.4', effort_review: 'medium', model_strong: 'gpt-5.4', effort_strong: 'high' } as const
+const exampleClaude = { harness: 'claude-code', model: 'claude-sonnet-5-5', model_review: 'claude-sonnet-5-5', model_strong: 'claude-sonnet-5-5' } as const
+export type Member = [number, string, BatchMark, number?, Partial<Batch['tasks'][number]>?]
 export const batch = (id: number, project: string, name: string, status: Batch['status'], started: string | null, members: Member[], more: Partial<Batch> = {}): Batch => {
   const tasks = members.map(([task, title, mark, minutes = 0, own = {}], i) => ({
     id: task, project, title, status: mark === 'verified' ? 'in_review' as const : mark === 'waiting' ? 'draft' as const : mark, needs_you: false, needs: '' as const,
@@ -328,12 +330,14 @@ const pr = (number: number, name: string, head: string, more: Partial<NonNullabl
   ({ number, url: 'https://github.com/mhersson/cavu/pull/' + number, branch: 'cavu/' + name.toLowerCase().replaceAll(' ', '-'), head, state: 'open' as const, checks: '' as const, failed_checks: [], ready: false, ...more })
 export const BATCHES: Batch[] = [
   batch(1, 'cavu', 'Image attachments', 'running', '2026-11-19T18:02:00Z', [
-    [51, 'Add the attachments table', 'verified', 18], [52, 'Add the upload route', 'verified', 21], [53, 'Check the type and size of an upload', 'verified', 16],
-    [54, 'Serve an image with its own content type', 'running', 12], [55, 'Show the images under a note', 'waiting', 0, after(4)],
+    [51, 'Add the attachments table', 'verified', 18, { agent: exampleClaude, turns: 52, tokens: 160220 }],
+    [52, 'Add the upload route', 'verified', 21, { agent: exampleClaude, turns: 36, tokens: 107664 }],
+    [53, 'Check the type and size of an upload', 'verified', 16, { agent: exampleClaude, turns: 31, tokens: 808900 }],
+    [54, 'Serve an image with its own content type', 'running', 12, { agent: exampleCodex, tokens: 226100, turns: 9 }], [55, 'Show the images under a note', 'waiting', 0, after(4)],
     [56, 'Add an image button to the note form', 'waiting', 0, after(4)], [57, 'Take a pasted or dropped image', 'waiting', 0, after(4)],
     [58, 'Open an image full size', 'waiting', 0, after(4)], [59, 'Remove an image from a note', 'waiting', 0, after(4)],
     [60, 'Write the attachments into the README', 'waiting', 0, after(4)],
-  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.62 }),
+  ], { pull_request: pr(60, 'Image attachments', '91d2e6a0c7f3'), can: { ...none, edit: true, finish: true, cancel: true }, cost_estimate_usd: 1.31, cost_missing_sessions: 1 }),
   batch(2, 'homelander', 'Phone navigation', 'blocked', '2026-11-19T16:10:00Z', [
     [61, 'Add the tab bar', 'verified', 16], [62, 'Move Settings under More', 'verified', 9], [63, 'Keep the tab bar above the keyboard', 'verified', 23],
     [64, 'Mark the tab of the page in view', 'blocked', 27, { needs_you: true, needs: 'retry', needs_you_since: '2026-11-19T17:31:00Z', stop_reason: 'verify_failed' }],
@@ -404,7 +408,7 @@ VIEWS[52] = member(BATCHES[0], 52, {
 })
 VIEWS[54] = member(BATCHES[0], 54, {
   body: 'GET /api/images/{id} answers with the stored bytes and the content type they were stored with, and lets the browser cache them.',
-  turns: 9, cost_estimate_usd: 0.31, usage: [usage('claude-sonnet-5-5', 12000, 4100, 210000, 30000, 0.31)],
+  agent: exampleCodex, turns: 9, cost_unavailable: true, cost_missing_sessions: 1, usage: [{ ...usage('gpt-5.4', 12000, 4100, 210000, 0, 0), source: 'subscription' }],
 })
 VIEWS[56] = member(BATCHES[0], 56, { body: 'A button under the text field opens the file picker; the chosen images upload when the note is saved.' })
 VIEWS[67] = member(BATCHES[2], 67, {
@@ -417,14 +421,25 @@ EVENTS[54] = [
   ev(54, 70, '18:39:01', 'prepare_started', 'engine', 'The run is not prepared.'),
   ev(54, 70, '18:40:12', 'prepared', 'runner', 'prepared on base commit 934b98c1d2e3, then moved to 91d2e6a0c7f3, the commit task 3 left'),
   ev(54, 70, '18:40:12', 'session_started', 'engine', 'readiness'),
+  ev(54, 70, '18:40:14', 'thread_bound', 'engine', 'the session saved its thread for resumption'),
+  ev(54, 70, '18:40:14', 'agent_started', 'runner', 'agent started with version 0.179.0'),
+  ev(54, 70, '18:40:15', 'turn_reserved', 'engine', 'Admitted model request 1'),
+  ev(54, 70, '18:40:22', 'agent_tool', 'agent', 'commandExecution cat AGENTS.md'),
+  ev(54, 70, '18:40:31', 'turn_reserved', 'engine', 'Admitted model request 2'),
   ev(54, 70, '18:40:48', 'session_ended', 'runner', 'ready after 2 turns'),
   ev(54, 70, '18:40:49', 'session_started', 'engine', 'start'),
-  ...steps(54, 70, [
-    ['18:41:11', 'Read', 'internal/api/routes.go'],
-    ['18:42:34', 'Read', 'internal/api/upload.go'],
-    ['18:43:57', '', 'The upload route stores the type. The new route answers with it, with a cache header.'],
-    ['18:45:21', 'Edit', 'internal/api/images.go'],
-  ]),
+  ev(54, 70, '18:40:51', 'agent_started', 'runner', 'agent started with version 0.179.0'),
+  ev(54, 70, '18:40:53', 'turn_reserved', 'engine', 'Admitted model request 1'),
+  ev(54, 70, '18:41:11', 'agent_tool', 'agent', 'commandExecution cat internal/api/routes.go'),
+  ev(54, 70, '18:41:18', 'turn_reserved', 'engine', 'Admitted model request 2'),
+  ev(54, 70, '18:42:34', 'agent_tool', 'agent', 'commandExecution cat internal/api/upload.go'),
+  ev(54, 70, '18:42:42', 'turn_reserved', 'engine', 'Admitted model request 3'),
+  ev(54, 70, '18:43:57', 'agent_text', 'agent', 'The upload route stores the type. The new route answers with it, with a cache header.'),
+  ev(54, 70, '18:44:01', 'turn_reserved', 'engine', 'Admitted model request 4'),
+  ev(54, 70, '18:45:21', 'agent_tool', 'agent', 'fileChange internal/api/images.go'),
+  ev(54, 70, '18:45:23', 'turn_reserved', 'engine', 'Admitted model request 5'),
+  ev(54, 70, '18:45:28', 'turn_reserved', 'engine', 'Admitted model request 6'),
+  ev(54, 70, '18:45:31', 'turn_reserved', 'engine', 'Admitted model request 7'),
 ]
 EVENTS[64] = [
   ev(64, null, '16:58:00', 'task_started', 'engine', 'started as task 4 of 6 in Phone navigation, after task 3 was verified'),

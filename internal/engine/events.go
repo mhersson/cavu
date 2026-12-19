@@ -18,7 +18,10 @@ const (
 	PrepareStarted  = "prepare_started"  // engine
 	Prepared        = "prepared"         // runner
 	PrepareFailed   = "prepare_failed"   // runner
+	ThreadBound     = "thread_bound"     // engine
+	TurnReserved    = "turn_reserved"    // engine
 	SessionStarted  = "session_started"  // engine
+	AgentStarted    = "agent_started"    // runner
 	AgentText       = "agent_text"       // agent
 	AgentTool       = "agent_tool"       // agent
 	RateLimit       = "rate_limit"       // agent
@@ -56,7 +59,7 @@ const (
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
-var ProgressTypes = []string{AgentText, AgentTool, RateLimit, EgressDenied}
+var ProgressTypes = []string{AgentStarted, AgentText, AgentTool, RateLimit, EgressDenied}
 
 // Session outcomes.
 const (
@@ -65,11 +68,16 @@ const (
 	OutcomeFailed         = "failed"
 	OutcomeUnfinished     = "unfinished"
 	OutcomeCrashed        = "crashed"
+	OutcomeRecovery       = "recovery_failed"
+	OutcomeTurnStopped    = "turn_stopped"
 	OutcomeMaxTurns       = "max_turns"
 	OutcomeTimeout        = "timeout"
 	OutcomeUsageLimit     = "usage_limit"
+	OutcomePaused         = "paused"          // another task paused the connection before admission
 	OutcomeEndpoint       = "endpoint"        // the model endpoint refused the session's requests
-	OutcomeEndpointFailed = "endpoint_failed" // the model endpoint failed: a status of 500 or above, or no answer
+	OutcomeEndpointFailed = "endpoint_failed" // temporary failure or throttling
+	OutcomeRestricted     = "restricted"      // the connection needs the owner's attention
+	OutcomeUnsupported    = "unsupported"     // the selected model or request cannot be used
 	OutcomeReady          = "ready"           // a readiness turn found nothing missing
 	OutcomeBudget         = "budget"          // the proxy's count reached the budget the session was given
 	OutcomeUnmetered      = "unmetered"       // the proxy could not price or meter a model call; the detail says why
@@ -141,10 +149,12 @@ type (
 	}
 
 	RunStartedPayload struct {
-		Reason   string   `json:"reason"`
-		Head     string   `json:"head,omitempty"`     // the pull request's head a fix run starts from
-		Requests []string `json:"requests,omitempty"` // a comments run's: the ids of the reviewers' requests it is given
-		Start    string   `json:"start,omitempty"`    // a task of a batch's: the commit after the setup, its batch's last verified one at its first run
+		Image     string     `json:"image,omitempty"` // A replay can be driven by a server with a different image.
+		Selection *Selection `json:"selection,omitempty"`
+		Reason    string     `json:"reason"`
+		Head      string     `json:"head,omitempty"`     // the pull request's head a fix run starts from
+		Requests  []string   `json:"requests,omitempty"` // a comments run's: the ids of the reviewers' requests it is given
+		Start     string     `json:"start,omitempty"`    // a task of a batch's: the commit after the setup, its batch's last verified one at its first run
 	}
 
 	PrepareStartedPayload struct {
@@ -165,13 +175,32 @@ type (
 		Output string `json:"output"`
 	}
 
+	ThreadBoundPayload struct {
+		ClaimID   string `json:"claim_id"`
+		Harness   string `json:"harness"`
+		SessionID string `json:"session_id"`
+		ThreadID  string `json:"thread_id"`
+		Missing   string `json:"missing,omitempty"` // the confirmed missing thread this one replaces
+	}
+
+	TurnReservedPayload struct {
+		ClaimID  string `json:"claim_id"`
+		Sequence int    `json:"sequence"`
+	}
+
 	SessionStartedPayload struct {
+		Claim InferenceClaim `json:"claim,omitzero"`
+
 		Mode      string `json:"mode"`
 		SessionID string `json:"session_id"`
 		Resume    bool   `json:"resume"`
 		Automatic bool   `json:"automatic"` // counted toward its mode's cap
 		Role      string `json:"role,omitempty"`
 		Why       string `json:"why,omitempty"`
+	}
+
+	AgentStartedPayload struct {
+		Version string `json:"version"`
 	}
 
 	AgentTextPayload struct {
@@ -195,9 +224,10 @@ type (
 	}
 
 	// SessionCutPayload is the payload of the event that carries the usage of a
-	// session or review its caller cut. Reduce does not read it.
+	// session or review its caller cut. End events share its turn field.
 	SessionCutPayload struct {
-		Turns int `json:"turns"`
+		Turns       int  `json:"turns"`
+		CostMissing bool `json:"cost_missing,omitempty"`
 	}
 
 	SessionEndedPayload struct {
@@ -230,6 +260,8 @@ type (
 	}
 
 	ReviewStartedPayload struct {
+		Claim InferenceClaim `json:"claim,omitzero"`
+
 		SessionID string `json:"session_id"`
 		Scoped    bool   `json:"scoped"`
 		Head      string `json:"head"`
@@ -307,6 +339,9 @@ type (
 		Explanation string    `json:"explanation"`
 		Action      string    `json:"action"` // the one action that clears the stop
 		ResetsAt    time.Time `json:"resets_at,omitzero"`
+		NextCheck   time.Time `json:"next_check,omitzero"`
+		CostMissing bool      `json:"cost_missing,omitempty"`
+		SessionCut  bool      `json:"session_cut,omitempty"`
 		Fault       bool      `json:"fault,omitempty"`  // an endpoint stop the endpoint's failure gave, which Decide retries; false when it refused
 		Why         string    `json:"why,omitempty"`    // empty for a runner fault, a run config that cannot be built, an export problem or a rejected push
 		Detail      string    `json:"detail,omitempty"` // the whole text of a runner fault, a run config that cannot be built, an export problem or a rejected push
@@ -348,8 +383,11 @@ type (
 	}
 
 	ScreenStartedPayload struct {
-		Images bool   `json:"images"` // the issue's images are fetched and screened
-		Why    string `json:"why"`
+		Claim InferenceClaim `json:"claim,omitzero"`
+
+		Selection *Selection `json:"selection,omitempty"`
+		Images    bool       `json:"images"` // the issue's images are fetched and screened
+		Why       string     `json:"why"`
 	}
 
 	// ScreenEndedPayload is how a screen ended: Trigger is a flag's, what in
@@ -357,13 +395,17 @@ type (
 	// verdict. Images is how many of the issue's images it screened and the
 	// task got.
 	ScreenEndedPayload struct {
-		Outcome         string  `json:"outcome"`
-		Trigger         string  `json:"trigger,omitempty"`
-		Detail          string  `json:"detail,omitempty"`
-		Images          int     `json:"images"`
-		LeftOut         int     `json:"left_out,omitempty"` // the issue's images left out for their size or type
-		Spent           bool    `json:"spent,omitempty"`    // an incomplete screen's: the task's money cap was spent, so none ran
-		Turns           int     `json:"turns"`
-		CostEstimateUSD float64 `json:"cost_estimate_usd"`
+		Version         string    `json:"version,omitempty"`
+		Outcome         string    `json:"outcome"`
+		Trigger         string    `json:"trigger,omitempty"`
+		Detail          string    `json:"detail,omitempty"`
+		Failure         string    `json:"failure,omitempty"`
+		ResetsAt        time.Time `json:"resets_at,omitzero"`
+		Images          int       `json:"images"`
+		LeftOut         int       `json:"left_out,omitempty"` // the issue's images left out for their size or type
+		Spent           bool      `json:"spent,omitempty"`    // an incomplete screen's: the task's money cap was spent, so none ran
+		Turns           int       `json:"turns"`
+		CostEstimateUSD float64   `json:"cost_estimate_usd"`
+		CostMissing     bool      `json:"cost_missing,omitempty"`
 	}
 )

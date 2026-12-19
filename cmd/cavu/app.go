@@ -20,8 +20,10 @@ import (
 	"github.com/mhersson/cavu/internal/auth"
 	"github.com/mhersson/cavu/internal/doctor"
 	"github.com/mhersson/cavu/internal/driver/claudecode"
+	"github.com/mhersson/cavu/internal/driver/codex"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/push"
 	"github.com/mhersson/cavu/internal/runner"
 	"github.com/mhersson/cavu/internal/sandbox"
@@ -37,6 +39,7 @@ type app struct {
 	held       *os.File // the lock file, while the lock is held
 	image      string   // the image this process drives on, a person's choice and unchecked; "" for this binary's
 	pushKey    *ecdsa.PrivateKey
+	accounts   *codex.Accounts
 }
 
 // openApp opens the data directory, creating it, the master key, the instance
@@ -72,6 +75,8 @@ func openApp(ctx context.Context, dir string) (*app, error) {
 
 		return nil, err
 	}
+
+	a.accounts = codex.NewAccounts(a.vault, a.accountOperation)
 
 	return a, nil
 }
@@ -172,15 +177,20 @@ type containerRuntime interface {
 	Runner() engine.Runner
 }
 
-// hostRuntime is the runtime on this host, with a runner of Claude Code over
-// it that reaches the forge through one client.
+// hostRuntime is this host's runtime and the client its runner uses for the forge.
 type hostRuntime struct {
 	sandbox.Runtime
 
 	forge *forge.Client
 }
 
-func (r hostRuntime) Runner() engine.Runner { return runner.New(r.Runtime, claudecode.New(), r.forge) }
+func installedDrivers() runner.Drivers {
+	return runner.Drivers{ClaudeCode: claudecode.New(), Codex: codex.New(version)}
+}
+
+func (r hostRuntime) Runner() engine.Runner {
+	return runner.NewWithDrivers(r.Runtime, installedDrivers(), r.forge)
+}
 
 func (r hostRuntime) RemoveOrphans(ctx context.Context, instanceID string, keepRuns []int64) error {
 	return sandbox.RemoveOrphans(ctx, r.Runtime, instanceID, keepRuns)
@@ -379,7 +389,7 @@ func (a *app) checkImage(ctx context.Context, rt containerRuntime) error {
 		return err
 	}
 
-	if c := doctor.CheckImage(labels, found, version, claudecode.Version, bundle); !c.OK {
+	if c := doctor.CheckImage(labels, found, version, claudecode.Version, codex.Version, bundle); !c.OK {
 		return fmt.Errorf("%s; fix: %s", c.Detail, c.Fix)
 	}
 
@@ -389,17 +399,28 @@ func (a *app) checkImage(ctx context.Context, rt containerRuntime) error {
 // loop is the engine over rt's runner, on the image actions names.
 func (a *app) loop(rt containerRuntime) *engine.Loop {
 	l := a.actions()
+
 	l.Runner = rt.Runner()
+	if r, ok := l.Runner.(*runner.Runner); ok {
+		r.OpenInference = func(ctx context.Context, image string, claim engine.InferenceClaim) (proxy.Authorize, error) {
+			return a.openInference(ctx, l, image, claim)
+		}
+		r.BindThread = l.BindThread
+	}
 
 	return l
 }
 
 // actions is the engine without a runner: enough to record what a person does.
 func (a *app) actions() *engine.Loop {
-	return &engine.Loop{Store: a.store, Vault: a.vault, Now: time.Now, DataDir: a.dir, Image: cmp.Or(a.image, sandbox.ImageName(version))}
+	return &engine.Loop{
+		Store: a.store, Vault: a.vault, Now: time.Now, DataDir: a.dir, Image: cmp.Or(a.image, sandbox.ImageName(version)),
+		CodexConnection: a.accounts.Connection, UncheckedImage: a.image != "",
+	}
 }
 
 func (a *app) close() {
+	a.accounts.Shutdown()
 	_ = a.store.Close()
 
 	if a.held != nil {

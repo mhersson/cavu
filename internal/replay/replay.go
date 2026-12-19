@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,13 +21,17 @@ var ErrNoReferenceTasks = errors.New("replay: no reference task has a base commi
 
 // Config names a replay and what it changes. Empty and nil fields change nothing.
 type Config struct {
-	Name, Model, Effort                                   string
+	Name, Harness, Model, Effort                          string
 	Continuations, VerifyFix, WebTools, Readiness, Review *bool
 }
 
 // overrides maps c onto the task override keys the engine understands.
 func (c Config) overrides() map[string]string {
 	o := map[string]string{}
+
+	if c.Harness != "" {
+		o["harness"] = c.Harness
+	}
 
 	if c.Model != "" {
 		o["model_work"] = c.Model
@@ -50,52 +53,86 @@ func (c Config) overrides() map[string]string {
 	return o
 }
 
+// CheckHarness lets the CLI reject an unusable selection before its scheduler can
+// restart an unfinished shadow. Run checks again against the current settings.
+func (c Config) CheckHarness(ctx context.Context, l *engine.Loop) error {
+	err := l.ValidateReplay(ctx, c.overrides())
+	if err != nil && c.Harness == "" {
+		// A fresh installation has nothing to replay and needs no credentials.
+		if _, _, readErr := candidates(ctx, l.Store); readErr != nil {
+			return readErr
+		}
+	}
+
+	return err
+}
+
+type source struct {
+	store.Task
+	project store.Project
+}
+
+func candidates(ctx context.Context, s engine.Store) (sources []source, shadows []store.Task, err error) {
+	all, err := s.Tasks(ctx, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("replay: %w", err)
+	}
+
+	projects, err := s.Projects(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("replay: %w", err)
+	}
+
+	live := make(map[int64]store.Project, len(projects))
+	for _, p := range projects {
+		live[p.ID] = p
+	}
+
+	for _, t := range all {
+		p, ok := live[t.ProjectID]
+		switch {
+		case t.ReplayID != 0:
+			shadows = append(shadows, t)
+		case t.Reference && t.BaseCommit != "" && ok:
+			sources = append(sources, source{t, p})
+		}
+	}
+
+	if len(sources) == 0 {
+		return nil, nil, ErrNoReferenceTasks
+	}
+
+	return sources, shadows, nil
+}
+
 // Run runs a shadow of every reference task under c, one after another. drive
 // blocks until the shadow rests and returns its status. A shadow starts as any
 // task does, and a stop is its item's outcome. Any error ends the replay, which
 // then stays unended and is never a comparison base.
 func Run(ctx context.Context, s *store.Store, l *engine.Loop, c Config, drive func(ctx context.Context, taskID int64) (engine.Status, error), out io.Writer) (store.Replay, error) {
-	all, err := s.Tasks(ctx, true)
+	sources, shadows, err := candidates(ctx, s)
+	if err != nil {
+		return store.Replay{}, err
+	}
+
+	overrides := c.overrides()
+
+	selection, err := l.ReplaySelection(ctx, overrides)
 	if err != nil {
 		return store.Replay{}, fmt.Errorf("replay: %w", err)
-	}
-
-	projects, err := s.Projects(ctx)
-	if err != nil {
-		return store.Replay{}, fmt.Errorf("replay: %w", err)
-	}
-
-	live := make(map[int64]bool, len(projects))
-	for _, p := range projects {
-		live[p.ID] = true
-	}
-
-	var sources, shadows []store.Task
-
-	for _, t := range all {
-		switch {
-		case t.Reference && t.BaseCommit != "" && live[t.ProjectID]:
-			sources = append(sources, t)
-		case t.ReplayID != 0:
-			shadows = append(shadows, t)
-		}
-	}
-
-	if len(sources) == 0 {
-		return store.Replay{}, ErrNoReferenceTasks
 	}
 
 	if err := cancelUnfinished(ctx, s, l, shadows); err != nil {
 		return store.Replay{}, err
 	}
 
-	r, err := s.CreateReplay(ctx, store.Replay{Name: c.Name, Image: l.Image, Config: c.overrides()})
+	r, err := s.CreateReplay(ctx, store.Replay{Name: c.Name, Image: l.Image, Config: overrides})
 	if err != nil {
 		return store.Replay{}, fmt.Errorf("replay: %w", err)
 	}
 
 	for _, src := range sources {
-		item, err := runOne(ctx, s, l, r, src, drive)
+		item, err := runOne(ctx, s, l, r, src, selection, drive)
 		if err != nil {
 			return r, err
 		}
@@ -104,8 +141,8 @@ func Run(ctx context.Context, s *store.Store, l *engine.Loop, c Config, drive fu
 			return r, fmt.Errorf("replay: %w", err)
 		}
 
-		fmt.Fprintf(out, "task %d (%q): verify %q, stop %q, %d turns, %d tokens\n",
-			src.ID, src.Title, item.Verify, item.Stop, item.Turns, item.Tokens)
+		fmt.Fprintf(out, "task %d (%q): verify %q, stop %q, %d %s turns, %d tokens\n",
+			src.ID, src.Title, item.Verify, item.Stop, item.Turns, item.Harness, item.Tokens)
 	}
 
 	at := l.Now()
@@ -139,10 +176,10 @@ func cancelUnfinished(ctx context.Context, s *store.Store, l *engine.Loop, shado
 	return nil
 }
 
-func runOne(ctx context.Context, s *store.Store, l *engine.Loop, r store.Replay, src store.Task, drive func(context.Context, int64) (engine.Status, error)) (store.ReplayItem, error) {
+func runOne(ctx context.Context, s *store.Store, l *engine.Loop, r store.Replay, src source, selection *engine.Selection, drive func(context.Context, int64) (engine.Status, error)) (store.ReplayItem, error) {
 	shadow, err := s.CreateTask(ctx, store.Task{
 		ProjectID: src.ProjectID, Title: src.Title, Body: src.Body, Requester: src.Requester,
-		BaseCommit: src.BaseCommit, ReplayID: r.ID, Overrides: maps.Clone(r.Config),
+		BaseCommit: src.BaseCommit, ReplayID: r.ID, Overrides: selection.ReplayOverrides(src.project, r.Config),
 	})
 	if err != nil {
 		return store.ReplayItem{}, fmt.Errorf("replay: shadow of task %d: %w", src.ID, err)
@@ -177,7 +214,7 @@ func runOne(ctx context.Context, s *store.Store, l *engine.Loop, r store.Replay,
 		return store.ReplayItem{}, fmt.Errorf("replay: shadow %d of task %d was cancelled outside the replay", shadow.ID, src.ID)
 	}
 
-	item, err := record(ctx, s, shadow)
+	item, err := record(ctx, s, shadow, selection)
 	if err != nil {
 		return store.ReplayItem{}, fmt.Errorf("replay: record shadow %d of task %d: %w", shadow.ID, src.ID, err)
 	}
@@ -229,7 +266,7 @@ func answerSuggested(ctx context.Context, l *engine.Loop, taskID int64) (bool, e
 }
 
 // record derives the item from the shadow's events and usage.
-func record(ctx context.Context, s *store.Store, shadow store.Task) (store.ReplayItem, error) {
+func record(ctx context.Context, s *store.Store, shadow store.Task, selection *engine.Selection) (store.ReplayItem, error) {
 	events, err := s.Events(ctx, shadow.ID, 0, 0)
 	if err != nil {
 		return store.ReplayItem{}, err
@@ -240,16 +277,62 @@ func record(ctx context.Context, s *store.Store, shadow store.Task) (store.Repla
 		return store.ReplayItem{}, err
 	}
 
-	item := store.ReplayItem{TaskID: shadow.ID}
+	facts := engine.Reduce(events)
+	if facts.Selection != nil {
+		selection = facts.Selection
+	}
 
-	if stop := engine.Reduce(events).OpenStop; stop != nil {
+	// Copy only the comparison fields. The account binding stays on the shadow.
+	item := store.ReplayItem{
+		TaskID: shadow.ID, Active: facts.ActiveTime, CostMissingSessions: facts.CostMissing,
+		Harness: selection.Harness, Mode: selection.Mode, Model: selection.Model, Effort: selection.Effort,
+		ReviewModel: selection.ReviewModel, ReviewEffort: selection.ReviewEffort,
+		StrongModel: selection.StrongModel, StrongEffort: selection.StrongEffort,
+		Switches: engine.ProjectSwitches(store.Project{}), OpenFindings: len(facts.Review.Open),
+	}
+
+	for k := range item.Switches {
+		item.Switches[k] = shadow.Overrides[k] == "true"
+	}
+
+	if stop := facts.OpenStop; stop != nil {
 		item.Stop = stop.Reason
+		if stop.Reason == engine.StopQuestion && facts.Session != nil {
+			item.Unanswered = len(facts.Session.Questions)
+		}
 	}
 
 	item.Turns, item.Duration = engine.TurnsAndDuration(events)
 
 	for _, e := range events {
 		switch e.Type {
+		case engine.RunStarted:
+			var p engine.RunStartedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				return store.ReplayItem{}, fmt.Errorf("event %d: %w", e.ID, err)
+			}
+
+			item.Image = p.Image
+		case engine.AgentStarted:
+			var p engine.AgentStartedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				return store.ReplayItem{}, fmt.Errorf("event %d: %w", e.ID, err)
+			}
+
+			if p.Version != "" && !slices.Contains(item.Versions, p.Version) {
+				item.Versions = append(item.Versions, p.Version)
+			}
+		case engine.ReviewEnded:
+			var p engine.ReviewEndedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				return store.ReplayItem{}, fmt.Errorf("event %d: %w", e.ID, err)
+			}
+
+			item.Review = p.Outcome
+			if p.Outcome == engine.ReviewReviewed {
+				open, minor := p.NewFindings()
+				item.Findings += len(open) + len(minor)
+			}
 		case engine.VerifyEnded:
 			var p engine.VerifyEndedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
@@ -278,7 +361,9 @@ func record(ctx context.Context, s *store.Store, shadow store.Task) (store.Repla
 
 	for _, u := range usage {
 		item.Tokens += u.Input + u.Output + u.CacheRead + u.CacheWrite
-		item.CostEstimateUSD += u.CostEstimateUSD
+		if u.Source != "subscription" {
+			item.CostEstimateUSD += u.CostEstimateUSD
+		}
 	}
 
 	return item, nil

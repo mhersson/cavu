@@ -31,6 +31,7 @@ type Deps struct {
 	Store        *store.Store
 	Vault        *auth.Vault
 	Auth         *auth.Service
+	ChatGPT      ChatGPT
 	Loop         *engine.Loop                    // records a person's actions; its runner removes a project's volumes and does nothing else
 	Nudge        func()                          // the scheduler's
 	Waiting      func(taskID int64) string       // the scheduler's
@@ -340,6 +341,10 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) error {
 	if c, err := r.Cookie(cookieName); err == nil {
 		if err := s.Auth.Logout(r.Context(), c.Value); err != nil {
 			return err
+		}
+
+		if s.ChatGPT != nil {
+			s.ChatGPT.EndSession(auth.HashToken(c.Value))
 		}
 
 		setCookie(w, r, "", time.Unix(0, 0))

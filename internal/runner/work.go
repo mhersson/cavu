@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	configDir = home + "/.claude-cavu"
 	// gitTimeout bounds each of CAVU's own git steps, such as the freeze, a bundle
 	// or an import, each a few git commands.
 	gitTimeout = 5 * time.Minute
@@ -79,7 +78,7 @@ func (r *Runner) Work(ctx context.Context, c engine.RunConfig, w engine.WorkRequ
 		}
 
 		res, usage, err := runSession(ctx, st, c, mask, progress, func(s *session) (engine.WorkResult, []driver.Usage, error) {
-			return s.run(ctx, r.driver, w, logs)
+			return s.run(ctx, w, logs)
 		})
 		res.Usage = usage
 
@@ -127,6 +126,15 @@ func imagePaths(c engine.RunConfig) []string {
 	return paths
 }
 
+func copyImages(ctx context.Context, st *run, c engine.RunConfig) error {
+	images := map[string][]byte{}
+	for i, p := range imagePaths(c) {
+		images[p] = c.Task.Images[i].Data
+	}
+
+	return st.agent.CopyIn(ctx, images)
+}
+
 // runSession copies the task's images into the session's container, builds a
 // session, runs it with the sidecar's lines watched, sends the count of each
 // host the proxy refused more than once in it, and returns its result with the
@@ -134,12 +142,7 @@ func imagePaths(c engine.RunConfig) []string {
 // recorded. A resumed session gets the images again: its container's tmpfs
 // may not be the one it first read them in.
 func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask func(string) string, progress func(engine.Progress), do func(*session) (T, []driver.Usage, error)) (T, []store.Usage, error) {
-	images := map[string][]byte{}
-	for i, p := range imagePaths(c) {
-		images[p] = c.Task.Images[i].Data
-	}
-
-	if err := st.agent.CopyIn(ctx, images); err != nil {
+	if err := copyImages(ctx, st, c); err != nil {
 		var zero T
 
 		return zero, nil, err
@@ -164,12 +167,18 @@ func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask fu
 
 // session is one agent session of a Work or Review call, and what the sidecar reported during it.
 type session struct {
-	c        engine.RunConfig
-	st       *run
-	mask     func(string) string
-	progress func(engine.Progress)
-	proxied  map[string]store.Usage       // key mode: the usage lines' sums per model
-	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
+	c          engine.RunConfig
+	st         *run
+	mask       func(string) string
+	progress   func(engine.Progress)
+	version    string
+	admitted   int
+	deadline   time.Time
+	failure    string
+	diagnostic proxy.Diagnostic
+	draining   bool
+	proxied    map[string]store.Usage       // the proxy's sums per model
+	denied     []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
 
 	mu  sync.Mutex
 	cut context.CancelCauseFunc // ends the driver's run in flight; nil while none runs
@@ -180,8 +189,12 @@ type session struct {
 // and with an error the turns and usage so far. A fresh fix of a review's
 // findings first gets the diff the review read; logs are what a fix of failed
 // checks opens with.
-func (s *session) run(ctx context.Context, d driver.Driver, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
-	if w.Mode == engine.ModeFixReview && !w.Resume {
+func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
+	if w.RequireThread && s.c.ThreadID == "" {
+		return engine.WorkResult{Outcome: engine.OutcomeRecovery}, nil, nil
+	}
+
+	if w.Mode == engine.ModeFixReview && !w.Resume && !s.c.RecoverReplacement {
 		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
 		if err != nil || problem != "" {
 			problem = s.mask(problem)
@@ -190,41 +203,139 @@ func (s *session) run(ctx context.Context, d driver.Driver, w engine.WorkRequest
 		}
 	}
 
-	spec, err := s.spec(w, logs)
+	var (
+		spec driver.Spec
+		err  error
+	)
+	if s.c.RecoverReplacement || (s.c.Harness == engine.HarnessCodex && w.Resume && s.c.ThreadID == "") {
+		spec, err = s.freshSpec(ctx, w, logs)
+	} else {
+		spec, err = s.spec(w, logs)
+	}
+
 	if err != nil {
 		return engine.WorkResult{}, nil, err
 	}
 
-	dr, limit, err := s.drive(ctx, d, spec)
-	if err == nil && dr.Reason == driver.ReasonResumeRefused {
-		// A new session under the engine's id, which every later step resumes.
-		if spec, err = s.spec(engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}, ""); err == nil {
-			dr, limit, err = s.drive(ctx, d, spec)
+	dr, limit, err := s.drive(ctx, spec)
+	if err == nil && limit == nil && dr.Reason == driver.ReasonResumeRefused {
+		if s.c.Harness == engine.HarnessCodex && (w.RequireThread || s.c.RecoverAdmitted || s.c.RecoverReplacement || s.admitted != 0) {
+			dr.Reason = driver.ReasonRecovery
+			dr.Detail = "CAVU could not safely resume the saved thread. Inspect the workspace before retrying."
+
+			return s.result(dr, w.Mode), dr.Usage, nil
+		}
+
+		if spec, err = s.freshSpec(ctx, w, logs); err == nil {
+			dr, limit, err = s.drive(ctx, spec)
 		}
 	}
 
 	if err != nil {
-		return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+		return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 	}
 
 	res := s.result(dr, w.Mode)
+
 	res.Outcome, res.Detail = s.limited(limit, res.Outcome, res.Detail)
+	if res.Outcome != engine.OutcomeUsageLimit {
+		res.ResetsAt = time.Time{}
+	}
 
 	if res.Outcome == engine.OutcomeDone {
+		if s.c.Harness == engine.HarnessCodex {
+			if err := s.st.replaceAgent(ctx); err != nil {
+				return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
+			}
+		}
+
 		if err := s.freeze(ctx, &res); err != nil {
-			return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+			return engine.WorkResult{Turns: dr.Turns, CostMissing: dr.CostMissing}, dr.Usage, err
 		}
 	}
 
 	return res, dr.Usage, nil
 }
 
+// A missing thread cannot supply the task, previous answers or fix context.
+// Keep those inputs on the one permitted restart, within the original deadline.
+func (s *session) freshSpec(ctx context.Context, w engine.WorkRequest, logs string) (driver.Spec, error) {
+	open := engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}
+	if s.c.Harness != engine.HarnessCodex {
+		return s.spec(open, "")
+	}
+
+	if !s.c.RecoverReplacement {
+		if err := s.st.replaceAgent(ctx); err != nil {
+			return driver.Spec{}, err
+		}
+
+		if err := copyImages(ctx, s.st, s.c); err != nil {
+			return driver.Spec{}, err
+		}
+	}
+
+	w.Resume = false
+	if w.Mode == engine.ModeFixReview {
+		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		if problem != "" {
+			return driver.Spec{}, errors.New(s.mask(problem))
+		}
+	}
+
+	spec, err := s.spec(w, logs)
+	if err != nil {
+		return driver.Spec{}, err
+	}
+
+	if !s.c.RecoverReplacement {
+		spec.ThreadID, spec.Recover = "", false
+	}
+
+	var parts []string
+
+	if w.Mode != engine.ModeStart && w.Mode != engine.ModeReadiness && w.Mode != engine.ModeFixReview {
+		task, err := prompt(s.c, open, "")
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		parts = append(parts, task)
+	}
+
+	answers := s.c.PriorAnswers
+	if n := len(answers); w.Mode == engine.ModeAnswer && n > 0 && answers[n-1] == w.Detail {
+		answers = answers[:n-1]
+	}
+
+	for _, answer := range answers {
+		text, err := prompt(s.c, engine.WorkRequest{Mode: engine.ModeAnswer, Detail: answer}, "")
+		if err != nil {
+			return driver.Spec{}, err
+		}
+
+		parts = append(parts, text)
+	}
+
+	spec.Prompt = strings.Join(append(parts, spec.Prompt), "\n\n")
+
+	return spec, nil
+}
+
 // drive runs one session of spec under the agent's time limit, until the
 // proxy's budget line if one comes, and returns the limit that ended it, or
 // nil. An error is the sandbox's or the call's; when ctx ended, the result is
 // what the interrupted driver reported.
-func (s *session) drive(ctx context.Context, d driver.Driver, spec driver.Spec) (dr driver.Result, limit, err error) {
-	sctx, cancel := context.WithTimeoutCause(ctx, s.c.Agent.Timeout, errSessionTimeout)
+func (s *session) drive(ctx context.Context, spec driver.Spec) (dr driver.Result, limit, err error) {
+	if s.deadline.IsZero() || s.c.Harness != engine.HarnessCodex {
+		s.deadline = time.Now().Add(s.c.Agent.Timeout)
+	}
+
+	sctx, cancel := context.WithDeadlineCause(ctx, s.deadline, errSessionTimeout)
 	defer cancel()
 
 	sctx, cut := context.WithCancelCause(sctx)
@@ -234,7 +345,11 @@ func (s *session) drive(ctx context.Context, d driver.Driver, spec driver.Spec) 
 	s.cut = cut
 	s.mu.Unlock()
 
-	dr, err = d.Run(sctx, s.st.agent, spec, s.event)
+	if s.c.Harness == engine.HarnessCodex {
+		dr, err = s.runGranted(sctx, spec)
+	} else {
+		dr, err = s.st.driver.Run(sctx, s.st.agent, spec, s.event)
+	}
 
 	// A budget line from here on leaves the result as it is.
 	s.mu.Lock()
@@ -246,7 +361,7 @@ func (s *session) drive(ctx context.Context, d driver.Driver, spec driver.Spec) 
 	case ctx.Err() != nil:
 		return dr, nil, ctx.Err()
 	case err != nil:
-		return driver.Result{}, nil, err
+		return dr, nil, err
 	}
 
 	return dr, limit, nil
@@ -287,6 +402,11 @@ func (s *session) spec(w engine.WorkRequest, logs string) (driver.Spec, error) {
 
 	if w.Resume {
 		spec.Resume = w.SessionID
+		if s.c.Harness == engine.HarnessCodex {
+			// The thread already carries these attachments. The staged files
+			// remain available for inspection even after compaction.
+			spec.Images = nil
+		}
 	} else {
 		spec.SessionID = w.SessionID
 	}
@@ -296,12 +416,27 @@ func (s *session) spec(w engine.WorkRequest, logs string) (driver.Spec, error) {
 
 // newSpec is the spec of a session in role with prompt text, but its id.
 func (s *session) newSpec(text, role string) (driver.Spec, error) {
-	spec, err := sessionSpec(s.c, s.st.ecosystems, s.st.standIn)
+	spec, err := sessionSpec(s.c, s.st.ecosystems, s.st.standIn, s.st.driver)
 	if err != nil {
 		return driver.Spec{}, err
 	}
 
 	spec.Prompt = text
+	if s.c.Harness == engine.HarnessCodex {
+		spec.BaseSource = s.st.baseSource
+
+		spec.ThreadID, spec.MessageID = s.c.ThreadID, s.c.MessageID
+		if s.c.RecoverAdmitted && s.c.ThreadID == "" {
+			return driver.Spec{}, errors.New("runner: missing saved thread for a previously admitted request")
+		}
+
+		spec.Recover, spec.RecoverAdmitted = s.c.Recover && s.c.ThreadID != "", s.c.RecoverAdmitted
+		if s.st.r.BindThread != nil {
+			spec.BindThread = func(ctx context.Context, id string) error {
+				return s.st.r.BindThread(ctx, s.c.Claim, s.c.ThreadID, id)
+			}
+		}
+	}
 
 	switch role {
 	case engine.RoleReview:
@@ -326,7 +461,7 @@ func readOnly(spec *driver.Spec, schema json.RawMessage) {
 // apart: the request when the phase starts, a spec for each session.
 func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driver.Spec, error) {
 	req, standIn := agentProxy(c, c.Ecosystems, d)
-	spec, err := sessionSpec(c, c.Ecosystems, standIn)
+	spec, err := sessionSpec(c, c.Ecosystems, standIn, d)
 
 	return req, spec, err
 }
@@ -334,13 +469,17 @@ func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driv
 // agentProxy is the agent phase's proxy request and, in key mode, the
 // stand-in its model route takes in place of the credential.
 func agentProxy(c engine.RunConfig, ecosystems []string, d driver.Driver) (sidecar.ProxyRequest, string) {
+	if c.WithoutModel {
+		return sidecar.ProxyRequest{AllowHosts: allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts), Guarded: c.Harness == engine.HarnessCodex}, ""
+	}
+
 	return modelProxy(c, allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts, d.Hosts(c.Endpoint.Mode)))
 }
 
 // modelProxy is a proxy request that allows hosts and, in key mode, routes
 // model calls under c's budget, with the stand-in its route takes.
 func modelProxy(c engine.RunConfig, hosts []string) (sidecar.ProxyRequest, string) {
-	req := sidecar.ProxyRequest{AllowHosts: hosts}
+	req := sidecar.ProxyRequest{AllowHosts: hosts, Guarded: c.Harness == engine.HarnessCodex}
 	if c.Endpoint.Mode != modeKey {
 		return req, ""
 	}
@@ -366,20 +505,45 @@ func proxyBudget(c engine.RunConfig) *proxy.Budget {
 	return &proxy.Budget{CapMicroUSD: c.Budget.MicroUSD, Prices: prices}
 }
 
+// sessionAuth keeps model keys in the sidecar and a subscription's
+// credentials with the adapter they belong to.
+func sessionAuth(c engine.RunConfig, standIn string) driver.Auth {
+	auth := driver.Auth{Mode: c.Endpoint.Mode}
+	switch {
+	case c.Harness == engine.HarnessCodex:
+		auth.Connection = c.Connection
+	case c.Endpoint.Mode == modeKey:
+		auth.Token, auth.BaseURL = standIn, sandbox.BridgeURL
+	default:
+		auth.Token = c.Endpoint.Credential
+	}
+
+	return auth
+}
+
 // sessionSpec is a writing session's spec in the work role but its prompt and id.
-func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string) (driver.Spec, error) {
+func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string, d driver.Driver) (driver.Spec, error) {
 	instructions, err := prompts.Render(prompts.Instructions, nil)
 	if err != nil {
 		return driver.Spec{}, err
 	}
 
 	spec := driver.Spec{
-		Auth:  driver.Auth{Mode: c.Endpoint.Mode, Token: c.Endpoint.Credential},
+		Auth:  sessionAuth(c, standIn),
 		Model: c.Agent.Model, Effort: c.Agent.Effort, MaxTurns: c.Agent.MaxTurns,
 		Instructions: instructions, OutputSchema: prompts.ResultSchema(),
-		Dir: workspace, BaseCommit: c.Repo.BaseCommit, Home: home, ConfigDir: configDir,
-		Env: withProjectVars(sessionEnv(ecosystems, c.Repo.BaseCommit), c), WebTools: c.Agent.WebTools,
+		Dir: workspace, BaseCommit: c.Repo.BaseCommit, Home: home, ConfigDir: d.ConfigDir(home),
+		Env: sessionEnv(ecosystems, c.Repo.BaseCommit), WebTools: c.Agent.WebTools,
 		InstanceInstructions: c.Agent.Instance.Instructions,
+	}
+
+	if c.Harness == engine.HarnessCodex {
+		spec.ProjectEnv = maps.Clone(c.Setup.Env)
+		for _, img := range c.Task.Images {
+			spec.Images = append(spec.Images, driver.Image{Type: img.Type, Data: img.Data})
+		}
+	} else {
+		spec.Env = withProjectVars(spec.Env, c)
 	}
 
 	if c.Agent.Instance.Skills != nil {
@@ -387,11 +551,6 @@ func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string) (drive
 		for p, f := range c.Agent.Instance.Skills {
 			spec.InstanceSkills[p] = driver.File(f)
 		}
-	}
-
-	if c.Endpoint.Mode == modeKey {
-		// The agent holds only the stand-in; the proxy swaps the credential in.
-		spec.Auth.Token, spec.Auth.BaseURL = standIn, sandbox.BridgeURL
 	}
 
 	return spec, nil
@@ -449,6 +608,13 @@ func reviewComments(comments []engine.Comment) []prompts.ReviewComment {
 // the driver masks nothing.
 func (s *session) event(ev driver.Event) {
 	switch ev.Kind {
+	case driver.KindStarted:
+		if ev.Version == "" {
+			return
+		}
+
+		s.version = s.mask(ev.Version)
+		s.progress(engine.Progress{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: s.version}})
 	case driver.KindText:
 		s.progress(engine.Progress{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: s.mask(ev.Text)}})
 	case driver.KindToolUse:
@@ -481,6 +647,21 @@ func (s *session) line(l sidecar.Line) {
 		u.Input, u.Output = u.Input+l.Usage.Input, u.Output+l.Usage.Output
 		u.CacheRead, u.CacheWrite = u.CacheRead+l.Usage.CacheRead, u.CacheWrite+l.Usage.CacheWrite
 		s.proxied[l.Usage.Model] = u
+	case "inference":
+		s.mu.Lock()
+		// A failed invocation's last diagnostic may arrive during teardown.
+		late := s.draining && l.Error != proxy.Revoked && (l.Error != proxy.Unavailable || l.Diagnostic != nil && l.Diagnostic.Status >= 400)
+		if s.failure == "" && (s.cut != nil || late) {
+			s.failure = l.Error
+			if l.Diagnostic != nil {
+				s.diagnostic = l.Diagnostic.Safe(l.Error)
+			}
+
+			if s.cut != nil {
+				s.cut(errInference)
+			}
+		}
+		s.mu.Unlock()
 	case "budget":
 		s.mu.Lock()
 		if s.cut != nil {
@@ -502,6 +683,12 @@ func stopped(dr driver.Result) (string, time.Time) {
 		return engine.OutcomeUsageLimit, time.Time{}
 	case driver.ReasonMaxTurns:
 		return engine.OutcomeMaxTurns, time.Time{}
+	case driver.ReasonUnsupported:
+		return engine.OutcomeUnsupported, time.Time{}
+	case driver.ReasonPaused:
+		return engine.OutcomePaused, time.Time{}
+	case driver.ReasonRestricted:
+		return engine.OutcomeRestricted, time.Time{}
 	case driver.ReasonAuth, driver.ReasonEndpoint:
 		return engine.OutcomeEndpoint, time.Time{}
 	case driver.ReasonEndpointFailed:
@@ -520,6 +707,10 @@ func (s *session) result(dr driver.Result, mode string) engine.WorkResult {
 	}
 
 	switch dr.Reason {
+	case driver.ReasonRecovery:
+		res.Outcome, res.Summary = engine.OutcomeRecovery, res.Detail
+	case driver.ReasonTurnStopped:
+		res.Outcome, res.Summary = engine.OutcomeTurnStopped, res.Detail
 	case driver.ReasonDone:
 		if mode == engine.ModeReadiness {
 			s.readiness(dr.Structured, &res)
@@ -534,7 +725,8 @@ func (s *session) result(dr driver.Result, mode string) engine.WorkResult {
 		}
 
 		if json.Unmarshal(dr.Structured, &out) != nil ||
-			!slices.Contains([]string{engine.OutcomeDone, engine.OutcomeBlocked, engine.OutcomeFailed}, out.Status) {
+			!slices.Contains([]string{engine.OutcomeDone, engine.OutcomeBlocked, engine.OutcomeFailed}, out.Status) ||
+			out.Status == engine.OutcomeBlocked && (len(out.Questions) == 0 || slices.ContainsFunc(out.Questions, func(q string) bool { return strings.TrimSpace(q) == "" })) {
 			res.Outcome = engine.OutcomeUnfinished
 
 			break
@@ -572,6 +764,12 @@ func (s *session) readiness(structured json.RawMessage, res *engine.WorkResult) 
 	case out.Status == engine.OutcomeReady:
 		res.Outcome = engine.OutcomeReady
 	case out.Status == engine.OutcomeBlocked && len(out.Questions) > 0:
+		for _, q := range out.Questions {
+			if strings.TrimSpace(q.Question) == "" || s.c.Harness == engine.HarnessCodex && strings.TrimSpace(q.SuggestedAnswer) == "" {
+				return
+			}
+		}
+
 		res.Outcome = engine.OutcomeBlocked
 
 		for _, q := range out.Questions {
@@ -623,10 +821,20 @@ func lastCommit(out string) string {
 	return ""
 }
 
-// usage is the session's rows: in key mode the proxy's count of every model
-// call, otherwise the agent's own totals; the costs are the agent's estimates.
+// A resumed thread's totals can include earlier calls. Count each Codex
+// response at the proxy and keep it out of paid gateway accounting.
 func (s *session) usage(totals []driver.Usage) []store.Usage {
 	var rows []store.Usage
+
+	if s.c.Harness == engine.HarnessCodex {
+		for _, model := range slices.Sorted(maps.Keys(s.proxied)) {
+			u := s.proxied[model]
+			u.Source, u.Model = "subscription", s.mask(model)
+			rows = append(rows, u)
+		}
+
+		return rows
+	}
 
 	if s.c.Endpoint.Mode != modeKey {
 		// The engine masks event payloads, not usage rows.

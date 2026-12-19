@@ -45,6 +45,10 @@ var reshimScript = proc.SandboxOnly("exec mise reshim")
 // set up at the base commit, then its task branch moves to the head, else to
 // the start commit when it has one.
 func (r *Runner) Prepare(ctx context.Context, c engine.RunConfig) (engine.PrepareResult, error) {
+	if _, err := r.drivers.Resolve(c); err != nil {
+		return engine.PrepareResult{}, err
+	}
+
 	res, _, err := r.prepare(ctx, c, false)
 
 	return res, err
@@ -54,7 +58,11 @@ func (r *Runner) Prepare(ctx context.Context, c engine.RunConfig) (engine.Prepar
 // id 0 and never reusing a baseline, then releases it with its volumes. It
 // also returns the verify command the repository's root files suggest, or "".
 func (r *Runner) CheckEnvironment(ctx context.Context, c engine.RunConfig) (res engine.PrepareResult, verifySuggestion string, err error) {
-	c.RunID, c.TaskID = 0, 0
+	c.RunID, c.TaskID, c.WithoutModel = 0, 0, true
+
+	if _, err := r.drivers.Resolve(c); err != nil {
+		return engine.PrepareResult{}, "", err
+	}
 
 	res, files, err := r.prepare(ctx, c, true)
 	verifySuggestion, _ = verify.Suggest(files)
@@ -79,6 +87,7 @@ func (r *Runner) prepare(ctx context.Context, c engine.RunConfig, check bool) (e
 	st := &run{r: r, sb: sb}
 	ctx, end := st.begin(ctx)
 	p := &preparation{r: r, c: c, st: st, check: check}
+	p.c.WithoutModel, p.c.Endpoint.Credential = true, ""
 
 	res, err := p.run(ctx)
 	if fault := end(); fault != nil {
@@ -254,7 +263,7 @@ func repoToken(ctx context.Context, f *forge.Client, repoURL string, a engine.Fo
 // files that detection cannot parse, or a read too large, fail the toolchain
 // step.
 func (p *preparation) detect(ctx context.Context, base string) (env.Detection, *stepFailure, error) {
-	sc, err := p.st.up(ctx, sandbox.PhaseSetup, sidecar.ProxyRequest{})
+	sc, err := p.st.up(ctx, sandbox.PhaseSetup, sidecar.ProxyRequest{Guarded: p.c.Harness == engine.HarnessCodex})
 	if err != nil {
 		return env.Detection{}, nil, err
 	}
@@ -297,6 +306,7 @@ func (p *preparation) setup(ctx context.Context, det env.Detection) (*stepFailur
 
 	req := sidecar.ProxyRequest{
 		AllowHosts: allowlist(env.SetupHosts(det.Ecosystems), p.c.Setup.EgressHosts),
+		Guarded:    p.c.Harness == engine.HarnessCodex,
 	}
 
 	sc, err := p.st.up(ctx, sandbox.PhaseSetup, req)
@@ -347,6 +357,18 @@ func (p *preparation) setup(ctx context.Context, det env.Detection) (*stepFailur
 // before.
 func (p *preparation) baseline(ctx context.Context, res engine.PrepareResult, base string) (engine.PrepareResult, error) {
 	v := p.c.Verify
+
+	if !v.Waived {
+		if err := checkCheckout(ctx, p.st, ""); err != nil {
+			if errors.Is(err, errFilter) || errors.Is(err, errSubmodule) {
+				res.Baseline = engine.ResultFailed
+
+				return failure(res, &stepFailure{stepBaseline, err.Error()}), nil
+			}
+
+			return engine.PrepareResult{}, err
+		}
+	}
 
 	switch {
 	case p.c.Repo.Head != "" || p.c.Repo.Start != "":

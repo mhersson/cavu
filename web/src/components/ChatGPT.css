@@ -1,0 +1,29 @@
+.chatgpt {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  margin-bottom: 16px;
+  background: var(--bg-dim);
+  border: 1px solid var(--bg3);
+  border-radius: 13px;
+  color: var(--grey2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.chatgpt :is([role="status"], .buttons) {
+  display: flex;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.chatgpt strong, .chatgpt bdi { color: var(--fg) }
+.chatgpt .connected { color: var(--green) }
+.chatgpt p { margin: 0 }
+.chatgpt input { margin-top: 8px; font-family: var(--font-mono) }
+.chatgpt [role="alert"] { color: var(--red) }
+.chatgpt [aria-live]:empty { display: none }
+.chatgpt .remote summary { color: var(--accent); font-weight: 560 }
+.chatgpt .remote ol { padding-left: 20px; margin-bottom: 0 }
+.chatgpt .remote li + li { margin-top: 6px }

@@ -57,3 +57,18 @@ func TestDeleteSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"endpoint_credential"}, names)
 }
+
+func TestEndpointModeBoundOnceAfterInitialSetup(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	key := []byte("sealed")
+	require.NoError(t, s.PutSecret(ctx, "endpoint_credential", key))
+	require.NoError(t, s.SetSetting(ctx, "endpoint_mode", "key"))
+	require.NoError(t, s.SetSetting(ctx, "endpoint_mode", "subscription"))
+	_, _, err := s.SecretForMode(ctx, "endpoint_credential", "subscription")
+	require.Error(t, err)
+	got, ok, err := s.SecretForMode(ctx, "endpoint_credential", "key")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, key, got)
+}

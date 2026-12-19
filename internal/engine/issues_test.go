@@ -247,6 +247,67 @@ func TestAPassingScreenMakesAnOrdinaryDraft(t *testing.T) {
 	assert.Equal(t, engine.StatusQueued, h.statusOf(task.ID))
 }
 
+func TestScreenSelectionDoesNotBindTheTask(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	task := h.imported(7)
+
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	h.set("harness", engine.HarnessCodex)
+	h.set("model_review", "model-b")
+	h.set("effort_review", "low")
+	h.set("task_budget_usd", "1")
+	h.set("endpoint_url", "https://gateway.example")
+	h.set("endpoint_auth_header", "bearer")
+	require.NoError(t, h.store.PutSecret(ctx, engine.SecretEndpointCredential, []byte("invalid ciphertext")))
+
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass, Version: "1.2.3"})
+	calls := h.runner.callsOf("screen")
+	require.Len(t, calls, 1)
+	c := calls[0].screen
+	assert.Equal(t, engine.HarnessCodex, c.Harness)
+	assert.Equal(t, "connection-1", c.Connection)
+	assert.Equal(t, "subscription", c.Endpoint.Mode)
+	assert.Empty(t, c.Endpoint.URL)
+	assert.Empty(t, c.Endpoint.AuthHeader)
+	assert.Empty(t, c.Endpoint.Credential)
+	assert.False(t, c.Budget.Capped)
+	assert.Equal(t, "model-b", c.Agent.Model)
+	assert.Equal(t, "low", c.Agent.Effort)
+
+	starts := h.recordedOf(task.ID, engine.ScreenStarted)
+	require.Len(t, starts, 1)
+
+	ends := h.recordedOf(task.ID, engine.ScreenEnded)
+	require.Len(t, ends, 1)
+	selection := payloadOf[engine.ScreenStartedPayload](t, starts[0]).Selection
+	require.NotNil(t, selection)
+	assert.Equal(t, c.Harness, selection.Harness)
+	assert.Equal(t, c.Connection, selection.Connection)
+	assert.Equal(t, c.Agent.Model, selection.ReviewModel)
+	assert.Equal(t, c.Agent.Effort, selection.ReviewEffort)
+	assert.Equal(t, "1.2.3", payloadOf[engine.ScreenEndedPayload](t, ends[0]).Version)
+
+	h.set("harness", engine.HarnessClaudeCode)
+	h.set("endpoint_mode", "key")
+	h.loop.CodexConnection = nil
+	require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "claude-key"))
+	require.NoError(t, h.loop.Start(ctx, task.ID))
+	_, err := h.loop.RunTask(ctx, task.ID)
+	require.NoError(t, err)
+
+	work := h.runner.callsOf("work")
+	require.NotEmpty(t, work)
+	worker := work[0].cfg
+	assert.Equal(t, engine.HarnessClaudeCode, worker.Harness)
+	assert.Equal(t, "key", worker.Endpoint.Mode)
+	assert.Equal(t, "claude-key", worker.Endpoint.Credential)
+	assert.True(t, worker.Budget.Capped)
+}
+
 // pngOf is a PNG image of one pixel.
 func pngOf(t *testing.T) []byte {
 	t.Helper()
@@ -762,6 +823,177 @@ func TestAScreenWaitsForTheDaysCapAndSaysSo(t *testing.T) {
 	assert.NotEmpty(t, v.Waiting)
 	require.NotNil(t, v.WaitingUntil, "it waits until local midnight")
 	assert.Equal(t, 0, v.Issue.Failures, "a wait is no failed screen")
+}
+
+func TestScreenWaitsOnlyForItsSelectedEndpoint(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	task := h.imported(7)
+
+	h.set("harness", engine.HarnessCodex)
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	pause := engine.Pause{EndpointTask: h.task.ID}
+	h.loop.Paused = func(_ int64, selection *engine.Selection) engine.Pause {
+		if selection != nil && selection.Harness == engine.HarnessCodex && selection.Connection == "connection-1" {
+			return pause
+		}
+
+		return engine.Pause{}
+	}
+
+	h.screen(task.ID)
+	assert.Empty(t, h.runner.callsOf("screen"))
+	assert.Nil(t, h.viewOf(task.ID, nil).WaitingUntil)
+
+	pause = engine.Pause{LimitedBy: h.task.ID, LimitedUntil: h.clock.Now().Add(time.Hour)}
+
+	h.screen(task.ID)
+	assert.Empty(t, h.runner.callsOf("screen"))
+	assert.Empty(t, h.recordedOf(task.ID, engine.ScreenStarted))
+	view := h.viewOf(task.ID, nil)
+	require.NotNil(t, view.WaitingUntil)
+	assert.True(t, view.WaitingUntil.Equal(pause.LimitedUntil))
+	assert.Zero(t, view.Issue.Failures)
+
+	h.set("harness", engine.HarnessClaudeCode)
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass})
+	calls := h.runner.callsOf("screen")
+	require.Len(t, calls, 1)
+	assert.Equal(t, engine.HarnessClaudeCode, calls[0].screen.Harness)
+}
+
+func TestScreenFailureFollowsItsConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure string
+		reset, wait   time.Duration
+		shared        bool
+	}{
+		{"quota", engine.OutcomeUsageLimit, time.Hour, time.Hour, true},
+		{"no reset", engine.OutcomeUsageLimit, 0, engine.UsageLimitFallback, true},
+		{"past reset", engine.OutcomeUsageLimit, -time.Hour, engine.UsageLimitFallback, true},
+		{"throttle", engine.OutcomeEndpointFailed, 0, time.Minute, false},
+		{"restricted", engine.OutcomeRestricted, 0, 0, true},
+		{"unsupported", engine.OutcomeUnsupported, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			h := newHarness(t)
+			h.importOn(false)
+			h.clock.Advance(time.Minute)
+			h.deliver(issueAt(7, 7, h.clock.Now()))
+			h.selectCodex()
+			task := h.imported(7)
+
+			res := engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: tc.failure}
+			if tc.reset != 0 {
+				res.ResetsAt = h.clock.Now().Add(tc.reset)
+			}
+
+			h.screen(task.ID, res)
+			end := payloadOf[engine.ScreenEndedPayload](t, h.recordedOf(task.ID, engine.ScreenEnded)[0])
+			require.Equal(t, tc.failure, end.Failure)
+			require.Equal(t, tc.reset <= 0, end.ResetsAt.IsZero())
+
+			snap, err := h.loop.Snapshot(ctx, task.ID)
+			require.NoError(t, err)
+			require.Zero(t, snap.Facts.CostMissing)
+			require.Equal(t, tc.wait == 0, engine.NeedsYou(snap))
+			require.False(t, engine.ScreenDue(snap.Facts, snap.Now))
+
+			if tc.wait > 0 {
+				require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(tc.wait-time.Second)))
+				require.True(t, engine.ScreenDue(snap.Facts, snap.Now.Add(tc.wait)))
+			} else {
+				require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(24*time.Hour)))
+			}
+
+			h.set("harness", engine.HarnessClaudeCode)
+
+			var p engine.Pauses
+			require.NoError(t, p.Read(ctx, h.store))
+			pause := p.Of(h.task.ID, snap.Selection)
+			require.Equal(t, tc.shared, pause != (engine.Pause{}))
+			require.Zero(t, p.Of(h.task.ID, nil))
+
+			if tc.shared && tc.wait > 0 {
+				require.True(t, snap.Now.Add(tc.wait).Equal(pause.LimitedUntil))
+			}
+
+			r := h.schedule(func(s *engine.Scheduler) { s.Only = func(store.Task) bool { return false } })
+			r.passes(t, 2)
+			require.Equal(t, pause, r.Paused(h.task.ID, snap.Selection))
+			require.Zero(t, r.Paused(h.task.ID, nil))
+			require.NoError(t, r.stop())
+			require.NoError(t, h.loop.Retry(ctx, task.ID))
+			require.NoError(t, p.Read(ctx, h.store))
+			require.Zero(t, p.Of(h.task.ID, snap.Selection))
+		})
+	}
+}
+
+func TestScreenQuotaChecksExcludeOtherFailuresAndPauses(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	h.selectCodex()
+	id := h.imported(7).ID
+
+	var hold engine.Pause
+
+	h.loop.Paused = func(int64, *engine.Selection) engine.Pause { return hold }
+	h.runner.onCall = func(c call) {
+		if c.method == "screen" {
+			hold = engine.Pause{EndpointTask: h.task.ID}
+			require.ErrorIs(t, h.loop.ReserveInference(ctx, c.screen.Claim, 1), engine.ErrInferencePaused)
+		}
+	}
+	h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomePaused})
+	h.screen(id)
+	require.Len(t, h.runner.callsOf("screen"), 1)
+	require.Zero(t, h.viewOf(id, nil).Issue.Failures)
+
+	snap, err := h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+
+	var p engine.Pauses
+	require.NoError(t, p.Read(ctx, h.store))
+	require.Zero(t, p.Of(h.task.ID, snap.Selection))
+	hold, h.runner.onCall = engine.Pause{}, nil
+	h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomePaused})
+	snap, err = h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+	require.False(t, engine.ScreenDue(snap.Facts, snap.Now))
+	h.clock.Advance(time.Minute)
+	require.True(t, engine.ScreenDue(snap.Facts, h.clock.Now()))
+
+	for _, failure := range []string{engine.OutcomeEndpointFailed, ""} {
+		h.screen(id, engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: failure})
+		h.clock.Advance(2 * time.Minute)
+	}
+
+	quota := engine.ScreenResult{Outcome: engine.ScreenIncomplete, Failure: engine.OutcomeUsageLimit}
+	h.screen(id, quota)
+	require.Equal(t, engine.NeedsScreen, h.viewOf(id, nil).Needs)
+	require.NoError(t, p.Read(ctx, h.store))
+	require.True(t, p.Of(h.task.ID, snap.Selection).LimitedUntil.Equal(h.clock.Now().Add(engine.UsageLimitFallback)))
+	snap, err = h.loop.Snapshot(ctx, id)
+	require.NoError(t, err)
+	require.False(t, engine.ScreenDue(snap.Facts, snap.Now.Add(2*engine.UsageLimitFallback)))
+	require.Nil(t, h.viewOf(id, nil).WaitingUntil)
+	require.NoError(t, h.loop.Retry(ctx, id))
+
+	for i := range engine.MaxScreenFailures {
+		h.screen(id, quota)
+		require.NoError(t, p.Read(ctx, h.store))
+		pause := p.Of(h.task.ID, snap.Selection)
+		require.Equal(t, id, pause.LimitedBy)
+		require.Equal(t, i == engine.MaxScreenFailures-1, pause.LimitedUntil.IsZero())
+		h.clock.Advance(engine.UsageLimitFallback)
+	}
 }
 
 // lookHeld starts a look for the project's new issues that waits, once the

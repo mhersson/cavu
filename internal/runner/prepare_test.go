@@ -23,7 +23,6 @@ import (
 	"github.com/mhersson/cavu/internal/env"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/proc"
-	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/mhersson/cavu/internal/sidecar"
 	"github.com/mhersson/cavu/internal/testkit/forgefake"
@@ -38,12 +37,14 @@ var treeName = stepName([]string{"sh", "-c", treeScript})
 
 var treeCheck = "run/" + treeName
 
+var checkoutCheck = stepName(checkoutCommand("").Argv)
+
 // goSeed is how the fake records the step that seeds a Go project's home.
 var goSeed = "run/" + stepName(homeArgv(seedScript, env.AgentSeeds([]string{"go"}, home)))
 
 var fullOrder = []string{
 	"destroy", "volumes", "clone", "up/setup", "read", "up/setup", "copy",
-	"run/mise install", "run/make setup", "run/" + reshimName, "down", "up/agent", goSeed, treeCheck, "run/make test", treeCheck,
+	"run/mise install", "run/make setup", "run/" + reshimName, "down", "up/agent", goSeed, treeCheck, "run/" + checkoutCheck, "run/make test", treeCheck,
 }
 
 // without is fullOrder without the given calls.
@@ -134,7 +135,7 @@ func TestPrepareAtTheHeadKeepsTheHome(t *testing.T) {
 
 	res, err := f.runner().Prepare(t.Context(), c)
 	require.NoError(t, err)
-	assert.Equal(t, slices.Concat([]string{"destroy/keep-home"}, fullOrder[1:len(fullOrder)-2], []string{"run/" + checkout}), f.calls(),
+	assert.Equal(t, slices.Concat([]string{"destroy/keep-home"}, fullOrder[1:len(fullOrder)-3], []string{"run/" + checkout, "run/" + checkoutCheck}), f.calls(),
 		"the home stays, the setup runs before the checkout, and no verify runs")
 	require.Len(t, f.clones, 1)
 	assert.Equal(t, baseCommit, f.clones[0].Commit)
@@ -199,8 +200,8 @@ func TestPrepareSetsUpAtBaseThenMovesToStart(t *testing.T) {
 
 	res, err := f.runner().Prepare(t.Context(), c)
 	require.NoError(t, err)
-	assert.Equal(t, slices.Concat(fullOrder[:len(fullOrder)-2], []string{"run/" + checkout}), f.calls(),
-		"the home goes, the setup runs before the checkout, and the checkout is the last step")
+	assert.Equal(t, slices.Concat(fullOrder[:len(fullOrder)-3], []string{"run/" + checkout, "run/" + checkoutCheck}), f.calls(),
+		"the home goes, the setup runs before checkout, and the check sees the start commit")
 	assert.Equal(t, engine.PrepareResult{
 		BaseCommit: baseCommit, Tools: []string{"go@1.25.0"}, Ecosystems: []string{"go"}, Baseline: "skipped",
 	}, res)
@@ -238,7 +239,7 @@ func TestPrepareWithStartAndHead(t *testing.T) {
 
 	res, err := f.runner().Prepare(t.Context(), c)
 	require.NoError(t, err)
-	assert.Equal(t, slices.Concat([]string{"destroy/keep-home"}, fullOrder[1:len(fullOrder)-2], []string{"run/" + checkout}), f.calls())
+	assert.Equal(t, slices.Concat([]string{"destroy/keep-home"}, fullOrder[1:len(fullOrder)-3], []string{"run/" + checkout, "run/" + checkoutCheck}), f.calls())
 	assert.Equal(t, "skipped", res.Baseline)
 	assertOnlyTheCheckoutNames(t, f, "", startCommit)
 }
@@ -258,48 +259,48 @@ func TestPrepareAtAHeadGitCannotCheckOut(t *testing.T) {
 }
 
 func TestPrepareAllowlists(t *testing.T) {
-	tests := []struct {
-		mode  string
-		agent []string
-		model bool
-	}{
-		{mode: "key", agent: []string{"proxy.golang.org", "registry.example", "sum.golang.org"}, model: true},
-		{mode: "subscription", agent: []string{"model.example", "proxy.golang.org", "registry.example", "sum.golang.org"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.mode, func(t *testing.T) {
+	for _, mode := range []string{"key", "subscription", "codex"} {
+		t.Run(mode, func(t *testing.T) {
 			f := newFake()
 			c := testConfig()
-			c.Endpoint.Mode = tt.mode
+			r := f.runner()
+			r.drivers.Codex = fakeDriver{}
+			c.Endpoint.Mode = mode
 
-			_, err := f.runner().Prepare(t.Context(), c)
+			if mode == "codex" {
+				c = codexConfig()
+			}
+
+			_, err := r.Prepare(t.Context(), c)
 			require.NoError(t, err)
 
+			c.Connection = ""
+			_, _, err = r.CheckEnvironment(t.Context(), c)
+			require.NoError(t, err)
+
+			if mode == "codex" {
+				c.WithoutModel = true
+				_, err = r.Prepare(t.Context(), c)
+				require.Error(t, err)
+			}
+
 			setup := f.requests(sandbox.PhaseSetup)
-			require.Len(t, setup, 2)
+			require.Len(t, setup, 4)
 			assert.Empty(t, setup[0].AllowHosts, "nothing is reachable while the files are read")
 			assert.Equal(t, sorted(append(env.SetupHosts([]string{"go"}), "registry.example")), setup[1].AllowHosts)
-
-			for _, req := range setup {
-				assert.Nil(t, req.Model, "the setup phase has no model route")
-			}
+			assert.Equal(t, setup[:2], setup[2:])
 
 			agent := f.requests(sandbox.PhaseAgent)
-			require.Len(t, agent, 1)
-			assert.Equal(t, tt.agent, agent[0].AllowHosts)
+			require.Len(t, agent, 2)
+			assert.Equal(t, []string{"proxy.golang.org", "registry.example", "sum.golang.org"}, agent[0].AllowHosts)
+			assert.Equal(t, agent[0], agent[1])
 
-			if !tt.model {
-				assert.Nil(t, agent[0].Model)
-
-				return
+			for _, req := range slices.Concat(setup, agent) {
+				assert.Nil(t, req.Model)
+				assert.Nil(t, req.Inference)
+				assert.Nil(t, req.Budget)
+				assert.Equal(t, mode == "codex", req.Guarded)
 			}
-
-			require.NotNil(t, agent[0].Model)
-			assert.Len(t, agent[0].Model.StandIn, 64)
-			assert.Equal(t, proxy.ModelRoute{
-				BaseURL: c.Endpoint.URL, Credential: plantedEndpoint, AuthHeader: "bearer", StandIn: agent[0].Model.StandIn,
-			}, *agent[0].Model)
 		})
 	}
 }
@@ -362,16 +363,9 @@ func TestSetupSecretsOnlyInSetupPhase(t *testing.T) {
 		}
 	}
 
-	// The endpoint credential goes to the proxy's model route and nowhere else.
-	for _, req := range f.requests(sandbox.PhaseAgent) {
-		require.NotNil(t, req.Model)
-		assert.Equal(t, plantedEndpoint, req.Model.Credential)
-
-		model := *req.Model
-		model.Credential = ""
-
+	for _, up := range f.ups {
 		for _, secret := range planted {
-			assert.NotContains(t, fmt.Sprint(req.AllowHosts, model), secret)
+			assert.NotContains(t, fmt.Sprint(up.req), secret)
 		}
 	}
 }
@@ -416,7 +410,7 @@ func TestPrepareWaived(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, engine.ResultWaived, res.Baseline)
 	assert.Empty(t, res.FailedStep)
-	assert.Equal(t, fullOrder[:len(fullOrder)-2], f.calls())
+	assert.Equal(t, fullOrder[:len(fullOrder)-3], f.calls())
 }
 
 func TestPrepareSkipsWhatIsNotThere(t *testing.T) {

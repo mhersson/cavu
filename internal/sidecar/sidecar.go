@@ -1,7 +1,7 @@
 // Package sidecar is the program the sidecar container runs: it reads one JSON
 // request, then either serves the egress proxy on a Unix socket or runs the git
-// clone or push that needs the network, and reports what happens as JSON lines. Real
-// credentials reach it only in that request.
+// clone or push that needs the network, and reports what happens as JSON lines.
+// Credentials arrive on stdin, never through the proxy socket.
 package sidecar
 
 import (
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -42,6 +43,12 @@ func (w *writer) write(l Line) {
 // The proxy op runs until stdin closes or ctx ends. A failure writes an error
 // line, with the request's secrets and URLs scrubbed, and returns that message.
 func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
+	return RunWithInference(ctx, stdin, stdout, nil, nil)
+}
+
+// RunWithInference supplies the model handler and reserved domains at
+// composition. Neither an origin nor a credential comes from an HTTP caller.
+func RunWithInference(ctx context.Context, stdin io.Reader, stdout io.Writer, factory proxy.InferenceFactory, blockHost func(string) bool) error {
 	out := &writer{enc: json.NewEncoder(stdout)}
 	dec := json.NewDecoder(stdin)
 
@@ -57,7 +64,7 @@ func Run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 
 	switch {
 	case req.Proxy != nil:
-		err = runProxy(ctx, out, rest, req.Proxy)
+		err = runProxy(ctx, out, rest, req.Proxy, factory, blockHost)
 	case req.Clone != nil:
 		err = runClone(ctx, out, req.Clone)
 	case req.Push != nil:
@@ -80,19 +87,53 @@ func fail(out *writer, req *Request, err error) error {
 	return errors.New(msg)
 }
 
-func runProxy(ctx context.Context, out *writer, stdin io.Reader, p *ProxyRequest) error {
+func runProxy(ctx context.Context, out *writer, stdin io.Reader, p *ProxyRequest, factory proxy.InferenceFactory, blockHost func(string) bool) error {
 	if p.Socket == "" {
 		return errors.New("proxy: socket required")
 	}
 
-	h, err := proxy.New(proxy.Config{
+	cfg := proxy.Config{
 		AllowHosts: p.AllowHosts,
 		Model:      p.Model,
 		Budget:     p.Budget,
 		OnDenied:   func(host string) { out.write(Line{Type: "denied", Host: host}) },
 		OnUsage:    func(u proxy.Usage) { out.write(Line{Type: "usage", Usage: &u}) },
 		OnBudget:   func(reason string) { out.write(Line{Type: "budget", Error: reason}) },
-	})
+	}
+
+	if p.Guarded || p.Inference != nil {
+		if blockHost == nil {
+			return errors.New("proxy: reserved model hosts required")
+		}
+
+		cfg.BlockHost = blockHost
+	}
+
+	var (
+		gate   *control
+		revoke context.CancelFunc
+		err    error
+	)
+
+	if policy := p.Inference; policy != nil {
+		if factory == nil || policy.ID == "" || len(policy.ID) > 256 || !time.Now().Before(policy.Deadline) {
+			return errors.New("proxy: missing or expired invocation")
+		}
+
+		ctx, revoke = context.WithDeadline(ctx, policy.Deadline)
+		defer revoke()
+
+		gate = &control{policy: *policy, out: out, done: ctx.Done(), revoke: revoke}
+
+		cfg.Inference, err = factory(*policy, gate.authorize, cfg.OnUsage, func(reason string, d proxy.Diagnostic) {
+			out.write(InferenceFailure(reason, &d))
+		})
+		if err != nil || cfg.Inference == nil {
+			return errors.New("proxy: invalid inference policy")
+		}
+	}
+
+	h, err := proxy.New(cfg)
 	if err != nil {
 		return fmt.Errorf("proxy: %w", err)
 	}
@@ -115,27 +156,42 @@ func runProxy(ctx context.Context, out *writer, stdin io.Reader, p *ProxyRequest
 	}
 
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+	if gate != nil {
+		srv.ErrorLog = log.New(io.Discard, "", 0)
+		srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	}
+
 	served := make(chan error, 1)
 
 	go func() { served <- srv.Serve(ln) }()
 
 	out.write(Line{Type: "ready"})
 
-	eof := make(chan struct{})
+	eof := make(chan error, 1)
 
 	go func() {
+		if gate != nil {
+			eof <- gate.read(stdin)
+
+			return
+		}
+
 		_, _ = io.Copy(io.Discard, stdin)
 
-		close(eof)
+		eof <- nil
 	}()
 
 	var result error
 
 	select {
-	case <-eof:
+	case result = <-eof:
 	case <-ctx.Done():
 	case err := <-served:
 		result = fmt.Errorf("proxy: %w", err)
+	}
+
+	if gate != nil {
+		revoke()
 	}
 
 	// Let in-flight responses finish so their usage lines are written before
@@ -201,6 +257,10 @@ func scrub(msg string, req *Request) string {
 
 		if p := req.Push; p != nil {
 			secrets = append(secrets, p.Token, p.URL)
+		}
+
+		if p := req.Proxy; p != nil && p.Inference != nil {
+			secrets = append(secrets, p.Inference.StandIn)
 		}
 
 		if p := req.Proxy; p != nil && p.Model != nil {

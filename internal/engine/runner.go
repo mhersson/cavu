@@ -10,6 +10,13 @@ import (
 // RunConfig is everything a runner needs for one run. Serialisable: a
 // networked runner will receive it over the wire.
 type RunConfig struct {
+	Claim                    InferenceClaim
+	ThreadID, MessageID      string // bound thread and logical prompt, independent of an attempt's claim
+	Recover, RecoverAdmitted bool   // interrupted prompt, and whether any attempt was admitted
+	RecoverReplacement       bool   // the interrupted prompt already replaced its missing thread
+	PriorAnswers             []string
+	WithoutModel             bool   // only work and review use the run's model route or credentials
+	Harness, Connection      string // selected harness and opaque account reference, never a credential
 	TaskID, RunID, ProjectID int64
 	InstanceID, Image        string
 	// Repo is the project's repository and the task's branch. Head is the
@@ -30,6 +37,7 @@ type RunConfig struct {
 		EgressHosts   []string
 	}
 	Verify struct {
+		Commit         string // expected frozen HEAD, empty for the baseline
 		Command        string
 		Waived         bool
 		Timeout        time.Duration
@@ -140,10 +148,8 @@ type Runner interface {
 	Prepare(ctx context.Context, c RunConfig) (PrepareResult, error)
 	// Work returns how the session ended as a result, endpoint failures and
 	// usage limits included; an error means the sandbox itself failed, and
-	// comes with the session's Usage and Turns so far. A resumed session that
-	// does not exist is started under its id with the task's opening prompt,
-	// whatever the mode: the process died, ctx ended or the sandbox failed
-	// between the claim and the start. progress is never called after Work returns.
+	// comes with the session's Usage and Turns so far. A missing session can
+	// be started under its id. Progress is never called after Work returns.
 	Work(ctx context.Context, c RunConfig, w WorkRequest, progress func(Progress)) (WorkResult, error)
 	Verify(ctx context.Context, c RunConfig) (VerifyResult, error)
 	// Review runs one read-only review session on the frozen head and changes
@@ -210,15 +216,16 @@ type PrepareResult struct {
 type WorkRequest struct {
 	Mode, SessionID string
 	Resume          bool
+	RequireThread   bool      // a human retry of an interrupted turn must stay on its original thread
 	Role            string    // work or strong, which picks the model and effort
 	Detail          string    // the verify output for fix_verify, the answer for answer
 	Findings        []Finding // fix_review: the open findings
 	Comments        []Comment // comments: the reviewers' open requests
 }
 
-// ReviewRequest starts a review session, which never resumes.
+// ReviewRequest starts a separate session for each review.
 type ReviewRequest struct {
-	SessionID            string    // new
+	SessionID            string
 	Head                 string    // the frozen commit under review
 	FixBase              string    // scoped: the commit the previous review saw
 	Findings             []Finding // scoped: the open findings to rule on
@@ -228,7 +235,7 @@ type ReviewRequest struct {
 
 // Progress is something a session reported before it ended.
 type Progress struct {
-	Type    string // an event type; the loop records agent_text, agent_tool, rate_limit and egress_denied
+	Type    string // an event type; the loop records agent_started, agent_text, agent_tool, rate_limit and egress_denied
 	Payload any
 }
 
@@ -339,7 +346,9 @@ type Issue struct {
 // nothing a session could use beyond its verdict: no project's command,
 // variable or secret. Serialisable.
 type ScreenConfig struct {
-	InstanceID, Image string
+	Claim               InferenceClaim
+	Harness, Connection string
+	InstanceID, Image   string
 	// Repo is where the issue's images come from, read only with Images.
 	Repo struct {
 		URL    string
@@ -370,7 +379,10 @@ type ScreenConfig struct {
 // the flag's Trigger, or ScreenIncomplete with why in Detail. Images are the
 // images it screened, in the issue's order, which the task gets.
 type ScreenResult struct {
+	Version                  string // the executable that started the screen
 	Outcome, Trigger, Detail string
+	Failure                  string // the session outcome that prevented a verdict
+	ResetsAt                 time.Time
 	Images                   []TaskImage
 	LeftOut                  int // the issue's images left out, as larger than a task's image may be or no image a task may have
 	Turns                    int

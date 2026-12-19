@@ -118,16 +118,20 @@ func (a *app) serve(ctx context.Context, ln net.Listener, rt containerRuntime, c
 		OnError: func(err error) { slog.Error("notifier error", "err", err) },
 	}
 	stopped := make(chan struct{})
+	accounts := &webAccounts{app: a}
 	srv := &http.Server{
 		Handler: web.Handler(api.New(api.Deps{
-			Store: a.store, Vault: a.vault, Auth: auth.NewService(a.store, time.Now), Loop: l,
+			Store: a.store, Vault: a.vault, Auth: auth.NewService(a.store, time.Now), Loop: l, ChatGPT: accounts,
 			Nudge: s.Nudge, Waiting: s.Waiting, CheckStarted: s.CheckStarted, Version: version, Stop: stopped,
 			Focus: focus, PushKey: push.PublicKey(a.pushKey),
 		})),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// Shutdown waits for the open requests, and a stream ends only when told.
-	srv.RegisterOnShutdown(func() { close(stopped) })
+	srv.RegisterOnShutdown(func() {
+		close(stopped)
+		accounts.stop()
+	})
 
 	// The scheduler ends after the open requests, which may still record a person's action.
 	sctx, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -159,8 +163,20 @@ func (a *app) serve(ctx context.Context, ln net.Listener, rt containerRuntime, c
 	case err = <-served:
 	}
 
+	pending := accounts.stop()
 	stop()
 	ran.Wait()
+
+	if pending != nil {
+		// A spent refresh token must be replaced in the vault even if the
+		// HTTP caller has gone away.
+		select {
+		case <-pending:
+		case <-time.After(2 * time.Minute):
+			slog.Warn("ChatGPT cleanup timed out, check connected apps in ChatGPT")
+		}
+	}
+
 	slog.Info("stopped")
 
 	return err

@@ -30,7 +30,9 @@ type fakeRunner struct {
 	modes      []string
 	works      []engine.WorkResult
 	verifies   []engine.VerifyResult
+	reviews    []engine.ReviewResult
 	releases   []release
+	beforeWork func(c engine.RunConfig)
 	duringWork func(n int) // runs inside the nth Work call, counted from 1
 }
 
@@ -49,11 +51,17 @@ func (r *fakeRunner) Prepare(_ context.Context, c engine.RunConfig) (engine.Prep
 	return engine.PrepareResult{BaseCommit: c.Repo.BaseCommit, Baseline: "passed"}, nil
 }
 
-func (r *fakeRunner) Work(ctx context.Context, _ engine.RunConfig, w engine.WorkRequest, _ func(engine.Progress)) (engine.WorkResult, error) {
+func (r *fakeRunner) Work(ctx context.Context, c engine.RunConfig, w engine.WorkRequest, add func(engine.Progress)) (engine.WorkResult, error) {
+	if r.beforeWork != nil {
+		r.beforeWork(c)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.modes = append(r.modes, w.Mode)
+
+	add(engine.Progress{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: "1.2.3"}})
 
 	if r.duringWork != nil {
 		r.duringWork(len(r.modes))
@@ -64,7 +72,7 @@ func (r *fakeRunner) Work(ctx context.Context, _ engine.RunConfig, w engine.Work
 	}
 
 	if len(r.works) == 0 {
-		return engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, Title: "Done", Turns: 1}, nil
+		return engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done", Turns: 1}, nil
 	}
 
 	res := r.works[0]
@@ -87,7 +95,19 @@ func (r *fakeRunner) Verify(context.Context, engine.RunConfig) (engine.VerifyRes
 	return res, nil
 }
 
-func (r *fakeRunner) Review(context.Context, engine.RunConfig, engine.ReviewRequest, func(engine.Progress)) (engine.ReviewResult, error) {
+func (r *fakeRunner) Review(_ context.Context, _ engine.RunConfig, _ engine.ReviewRequest, add func(engine.Progress)) (engine.ReviewResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	add(engine.Progress{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: "1.2.4"}})
+
+	if len(r.reviews) > 0 {
+		res := r.reviews[0]
+		r.reviews = r.reviews[1:]
+
+		return res, nil
+	}
+
 	return engine.ReviewResult{Outcome: engine.ReviewReviewed, Asked: engine.Verdict{Pass: true}, Built: engine.Verdict{Pass: true}}, nil
 }
 
@@ -281,6 +301,224 @@ func TestReplayRunsEveryReferenceTask(t *testing.T) {
 	}
 }
 
+func TestReplaySelectsItsOwnHarness(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+
+	for k, v := range map[string]string{
+		"endpoint_mode": "key", "endpoint_url": "https://gateway.example", "endpoint_auth_header": "bearer",
+		"task_budget_usd": "5", "model_review": "other", "effort_strong": "high",
+	} {
+		require.NoError(t, e.store.SetSetting(ctx, k, v))
+	}
+
+	// Any attempt to open the inactive Claude credential would fail.
+	require.NoError(t, e.store.PutSecret(ctx, engine.SecretEndpointCredential, []byte("invalid ciphertext")))
+
+	before, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+
+	e.runner.duringWork = func(_ int) {
+		current, err := e.store.Settings(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, before, current)
+	}
+
+	r, items, out := e.run(t, replay.Config{Name: "other", Harness: engine.HarnessCodex, Model: "model-b", Effort: "low", Review: new(false)})
+	require.Len(t, e.runner.configs, 1)
+	c := e.runner.configs[0]
+	assert.Equal(t, engine.HarnessCodex, c.Harness)
+	assert.Equal(t, "connection-1", c.Connection)
+	assert.Equal(t, "subscription", c.Endpoint.Mode)
+	assert.Empty(t, c.Endpoint.Credential)
+	assert.Empty(t, c.Endpoint.URL)
+	assert.Empty(t, c.Endpoint.AuthHeader)
+	assert.False(t, c.Budget.Capped)
+	assert.Equal(t, "model-b", c.Agent.Review.Model)
+	assert.Equal(t, "low", c.Agent.Strong.Effort)
+	assert.Equal(t, map[string]string{"harness": "codex", "model_work": "model-b", "effort_work": "low", "review": "false"}, r.Config)
+	assert.Subset(t, e.shadows(t)[0].Overrides, r.Config)
+
+	require.Len(t, items, 1)
+	i := items[0]
+	assert.Equal(t, c.Harness, i.Harness)
+	assert.Equal(t, c.Endpoint.Mode, i.Mode)
+	assert.Equal(t, []string{"1.2.3"}, i.Versions)
+	assert.Equal(t, []string{"model-b", "model-b", "model-b"}, []string{i.Model, i.ReviewModel, i.StrongModel})
+	assert.Equal(t, []string{"low", "low", "low"}, []string{i.Effort, i.ReviewEffort, i.StrongEffort})
+	assert.Equal(t, map[string]bool{
+		"continuations": true, "verify_fix": true, "web_tools": false, "publish": false,
+		"readiness": false, "screen": true, "review": false,
+	}, i.Switches)
+
+	data, err := json.Marshal([]any{r, items})
+	require.NoError(t, err)
+
+	for _, secret := range []string{c.Connection, "gateway.example", "invalid ciphertext"} {
+		assert.NotContains(t, string(data), secret)
+		assert.NotContains(t, out, secret)
+	}
+
+	after, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestReplayFreezesTheSelectionForEverySource(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.task(t, "two", true, "bbb")
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	require.NoError(t, e.loop.ChangeSettings(ctx, map[string]string{
+		"model_review": "review-a", "effort_review": "low", "model_strong": "strong-a", "effort_strong": "high",
+	}, nil, nil))
+
+	e.runner.duringWork = func(n int) {
+		if n == 1 {
+			require.NoError(t, e.loop.ChangeSettings(ctx, map[string]string{
+				"harness": engine.HarnessCodex, "model_work": "model-b",
+			}, nil, nil))
+			e.project.Switches["review"] = false
+			require.NoError(t, e.store.UpdateProject(ctx, e.project))
+		}
+	}
+
+	_, items, _ := e.run(t, replay.Config{Name: "same"})
+	require.Len(t, items, 2)
+	require.Len(t, e.runner.configs, 2)
+
+	for n, i := range items {
+		assert.Equal(t, engine.HarnessClaudeCode, e.runner.configs[n].Harness)
+		assert.Equal(t, engine.HarnessClaudeCode, i.Harness)
+		assert.Equal(t, "model-a", i.Model)
+		assert.Equal(t, "review-a", i.ReviewModel)
+		assert.Equal(t, "low", i.ReviewEffort)
+		assert.Equal(t, "strong-a", i.StrongModel)
+		assert.Equal(t, "high", i.StrongEffort)
+		assert.True(t, i.Switches["review"])
+		assert.False(t, i.Switches["publish"])
+		assert.Equal(t, engine.ReviewReviewed, i.Review)
+	}
+}
+
+func TestReplayAlongsideAnOrdinaryTask(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	e := newEnv(t)
+	e.task(t, "reference", true, "aaa")
+	ordinary := e.task(t, "ordinary", false, "")
+	require.NoError(t, e.loop.Start(ctx, ordinary.ID))
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	started, release := make(chan struct{}), make(chan struct{})
+	e.runner.works = []engine.WorkResult{
+		{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done"},
+		{Outcome: engine.OutcomeBlocked, Questions: []string{"which?"}},
+	}
+	e.runner.beforeWork = func(c engine.RunConfig) {
+		if c.TaskID == ordinary.ID {
+			close(started)
+
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := e.drive(ctx, ordinary.ID)
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	_, items, _ := e.run(t, replay.Config{Name: "other", Harness: engine.HarnessCodex, Model: "model-b"})
+
+	close(release)
+	require.NoError(t, <-done)
+	require.Len(t, items, 1)
+
+	live := engine.Reduce(e.events(t, ordinary.ID))
+	require.NotNil(t, live.Selection)
+	shadow := engine.Reduce(e.events(t, items[0].TaskID))
+	require.NotNil(t, shadow.Selection)
+	assert.Equal(t, engine.StatusBlocked, engine.StatusOf(live))
+	assert.Equal(t, engine.HarnessClaudeCode, live.Selection.Harness)
+	assert.Equal(t, "model-a", live.Selection.Model)
+	assert.Empty(t, live.Selection.Connection)
+	assert.Equal(t, engine.HarnessCodex, shadow.Selection.Harness)
+	assert.Equal(t, "model-b", shadow.Selection.Model)
+	assert.Equal(t, "connection-1", shadow.Selection.Connection)
+}
+
+func TestReplayRejectsHarnessBeforeTouchingShadows(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	old, err := e.store.CreateReplay(ctx, store.Replay{Name: "old"})
+	require.NoError(t, err)
+	shadow, err := e.store.CreateTask(ctx, store.Task{ProjectID: e.project.ID, Title: "original", ReplayID: old.ID, BaseCommit: "aaa"})
+	require.NoError(t, err)
+	require.NoError(t, e.loop.Start(ctx, shadow.ID))
+
+	rejected := func(c replay.Config) {
+		t.Helper()
+
+		_, err := replay.Run(ctx, e.store, e.loop, c, e.drive, io.Discard)
+		require.Error(t, err)
+	}
+	rejected(replay.Config{Name: "invalid", Harness: "unknown", Model: "model-b"})
+	rejected(replay.Config{Name: "unavailable", Harness: engine.HarnessCodex, Model: "model-b"})
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+
+	rejected(replay.Config{Name: "missing-model", Harness: engine.HarnessCodex})
+
+	e.loop.UncheckedImage = true
+
+	rejected(replay.Config{Name: "unchecked", Harness: engine.HarnessCodex, Model: "model-b"})
+
+	require.NoError(t, e.store.SetSetting(ctx, "harness", engine.HarnessCodex))
+	rejected(replay.Config{Name: "default-unchecked"})
+
+	e.loop.UncheckedImage = false
+	e.loop.CodexConnection = nil
+
+	rejected(replay.Config{Name: "default-unavailable"})
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "", errors.New("offline") }
+
+	rejected(replay.Config{Name: "default-disconnected", Model: "model-b"})
+	require.NoError(t, e.store.SetSetting(ctx, "harness", "unknown"))
+	rejected(replay.Config{Name: "default-invalid"})
+
+	assert.Empty(t, e.runner.configs)
+	assert.Len(t, e.shadows(t), 1)
+	assert.Equal(t, engine.StatusQueued, engine.StatusOf(engine.Reduce(e.events(t, shadow.ID))))
+	next, err := e.store.CreateReplay(ctx, store.Replay{Name: "next"})
+	require.NoError(t, err)
+	assert.Equal(t, old.ID+1, next.ID)
+}
+
 func TestReplayAppliesOverrides(t *testing.T) {
 	t.Parallel()
 
@@ -323,7 +561,7 @@ func TestReplayAppliesOverrides(t *testing.T) {
 
 		assert.NotContains(t, e.runner.modes, engine.ModeFixVerify)
 		assert.Equal(t, "verify_failed", items[0].Stop)
-		assert.Equal(t, map[string]string{"verify_fix": "false"}, e.shadows(t)[0].Overrides)
+		assert.Equal(t, "false", e.shadows(t)[0].Overrides["verify_fix"])
 	})
 
 	t.Run("verify_fix on tries a fix", func(t *testing.T) {
@@ -350,7 +588,7 @@ func TestReplayAppliesOverrides(t *testing.T) {
 
 		assert.NotContains(t, e.runner.modes, engine.ModeContinue)
 		assert.NotEmpty(t, items[0].Stop)
-		assert.Equal(t, map[string]string{"continuations": "false"}, e.shadows(t)[0].Overrides)
+		assert.Equal(t, "false", e.shadows(t)[0].Overrides["continuations"])
 	})
 }
 
@@ -360,7 +598,7 @@ func TestReplayRecordsItems(t *testing.T) {
 	e := newEnv(t)
 	src := e.task(t, "one", true, "aaa")
 	e.runner.works = []engine.WorkResult{{
-		Outcome: engine.OutcomeDone, Changed: true, Title: "Done", Turns: 4, CostEstimateUSD: 0.5,
+		Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done", Turns: 4, CostEstimateUSD: 0.5,
 		Usage: []store.Usage{
 			{Source: "agent", Model: "model-a", Input: 10, Output: 5, CacheRead: 100, CacheWrite: 20, CostEstimateUSD: 0.25},
 			{Source: "proxy", Model: "model-a", Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, CostEstimateUSD: 0.5},
@@ -391,6 +629,91 @@ func TestReplayRecordsItems(t *testing.T) {
 	assert.Positive(t, got.Duration)
 }
 
+func TestReplayCountsARejectedVerdictThatTriggersAFix(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.runner.reviews = []engine.ReviewResult{{
+		Outcome: engine.ReviewReviewed, Asked: engine.Verdict{Reason: "missing behavior"}, Built: engine.Verdict{Pass: true},
+	}}
+	_, items, _ := e.run(t, replay.Config{Name: "missing"})
+	require.Len(t, items, 1)
+	assert.Contains(t, e.runner.modes, engine.ModeFixReview)
+	assert.Equal(t, 1, items[0].OpenFindings)
+	assert.Equal(t, 1, items[0].Findings)
+}
+
+func TestReplayRecordsTheDrivingServerAndReviewRounds(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.runner.works = []engine.WorkResult{
+		{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head1"},
+		{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head2"},
+	}
+	e.runner.reviews = []engine.ReviewResult{
+		{Outcome: engine.ReviewReviewed, Findings: []engine.Finding{{Severity: engine.SeverityImportant}, {Severity: engine.SeverityMinor}}},
+		{Outcome: engine.ReviewReviewed, Addressed: []bool{true}, Findings: []engine.Finding{{Severity: engine.SeverityMinor}}},
+	}
+	server := &engine.Loop{Store: e.store, Runner: e.runner, Vault: e.loop.Vault, Now: e.loop.Now, DataDir: e.loop.DataDir, Image: "cavu-sandbox:server"}
+	r, err := replay.Run(ctx, e.store, e.loop, replay.Config{Name: "server"}, server.RunTask, io.Discard)
+	require.NoError(t, err)
+
+	items, err := e.store.ReplayItems(ctx, r.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	i := items[0]
+	assert.Equal(t, server.Image, i.Image)
+	assert.Equal(t, []string{"1.2.3", "1.2.4"}, i.Versions)
+	assert.Equal(t, engine.ReviewReviewed, i.Review)
+	assert.Equal(t, 3, i.Findings)
+	assert.Zero(t, i.OpenFindings)
+	assert.Equal(t, engine.Reduce(e.events(t, i.TaskID)).SessionTime, i.Active)
+	assert.Positive(t, i.Active)
+	assert.Less(t, i.Active, i.Duration)
+}
+
+func TestReplayKeepsUnpricedAdmissionsWithoutUsage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	e.runner.beforeWork = func(c engine.RunConfig) {
+		require.NoError(t, e.loop.BindThread(ctx, c.Claim, "", "worker"))
+		require.NoError(t, e.loop.ReserveInference(ctx, c.Claim, 1))
+		require.NoError(t, e.loop.ReserveInference(ctx, c.Claim, 2))
+	}
+	_, items, _ := e.run(t, replay.Config{Name: "unpriced", Harness: engine.HarnessCodex, Model: "model-b", Review: new(false)})
+	require.Len(t, items, 1)
+	assert.Equal(t, 2, items[0].Turns)
+	assert.Equal(t, 1, items[0].CostMissingSessions)
+}
+
+func TestReplayCountsUnpricedTokensOnceAndKeepsPaidCosts(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.runner.works = []engine.WorkResult{{
+		Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", CostMissing: true,
+		Usage: []store.Usage{
+			{Source: "subscription", Model: "model-a", Input: 7, CacheRead: 5, Output: 3},
+			{Source: "subscription", Model: "model-b", Input: 4, Output: 2},
+			{Source: "proxy", Model: "model-c", Input: 10, CostEstimateUSD: 0.25},
+		},
+	}}
+
+	_, items, _ := e.run(t, replay.Config{Name: "mixed"})
+	require.Len(t, items, 1)
+	assert.Equal(t, int64(31), items[0].Tokens)
+	assert.Equal(t, 1, items[0].CostMissingSessions)
+	assert.InDelta(t, 0.25, items[0].CostEstimateUSD, 1e-9)
+}
+
 func TestReplayQuestionCountsAsAsked(t *testing.T) {
 	t.Parallel()
 
@@ -401,6 +724,7 @@ func TestReplayQuestionCountsAsAsked(t *testing.T) {
 	_, items, _ := e.run(t, replay.Config{Name: "x"})
 
 	assert.Equal(t, 1, items[0].Asked)
+	assert.Equal(t, 1, items[0].Unanswered)
 	assert.Equal(t, "question", items[0].Stop)
 	assert.Empty(t, items[0].Verify)
 	assert.Empty(t, items[0].DiffPath)
@@ -439,6 +763,8 @@ func TestReplayAnswersReadinessQuestions(t *testing.T) {
 		assert.Less(t, strings.Index(answers[0].Text, "8080"), strings.Index(answers[0].Text, "Is IPv6 needed?"), "each answer follows its question")
 		assert.Equal(t, []string{engine.ModeReadiness, engine.ModeAnswer}, e.runner.modes)
 		assert.Equal(t, 2, items[0].Asked)
+		assert.Zero(t, items[0].Unanswered)
+		assert.Greater(t, items[0].Active, engine.Reduce(e.events(t, items[0].TaskID)).SessionTime)
 		assert.Equal(t, engine.ResultPassed, items[0].Verify, "the shadow runs on to verify")
 		assert.Empty(t, items[0].Stop)
 	})
@@ -458,6 +784,7 @@ func TestReplayAnswersReadinessQuestions(t *testing.T) {
 		assert.Equal(t, []string{engine.ModeReadiness}, e.runner.modes)
 		assert.Equal(t, engine.StopQuestion, items[0].Stop)
 		assert.Equal(t, 2, items[0].Asked)
+		assert.Equal(t, 2, items[0].Unanswered)
 		assert.Empty(t, items[0].Verify)
 	})
 }
@@ -887,4 +1214,40 @@ func (e *env) stored(t *testing.T, id int64) store.Task {
 	require.NoError(t, err)
 
 	return got
+}
+
+func TestClaudeReplayRestoresDormantKeyMode(t *testing.T) {
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+
+	for k, v := range map[string]string{"endpoint_mode": "key", "endpoint_url": "https://gateway.example", "endpoint_auth_header": "bearer", "task_budget_usd": "5", "model_prices": `{"*":{"input":1,"output":1,"cache_read":1,"cache_write":1}}`} {
+		require.NoError(t, e.store.SetSetting(ctx, k, v))
+	}
+
+	require.NoError(t, e.loop.Vault.Set(ctx, engine.SecretEndpointCredential, "claude-key-value"))
+	require.NoError(t, e.store.UpdateSettings(ctx, store.SettingsUpdate{
+		Apply: func(current map[string]string) (map[string]string, error) {
+			return engine.ApplySettings(current, map[string]string{"harness": engine.HarnessCodex, "model_work": "beta"})
+		},
+	}))
+	before, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+
+	var work engine.RunConfig
+
+	e.runner.beforeWork = func(c engine.RunConfig) { work = c }
+	e.run(t, replay.Config{Name: "back", Harness: engine.HarnessClaudeCode, Model: "model-a", Review: new(false)})
+	require.Len(t, e.runner.configs, 1)
+	prepare := e.runner.configs[0]
+	assert.True(t, prepare.WithoutModel)
+	assert.Empty(t, prepare.Endpoint.Credential)
+	assert.Equal(t, engine.HarnessClaudeCode, work.Harness)
+	assert.Equal(t, "key", work.Endpoint.Mode)
+	assert.Equal(t, "claude-key-value", work.Endpoint.Credential)
+	assert.True(t, work.Budget.Capped)
+
+	after, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

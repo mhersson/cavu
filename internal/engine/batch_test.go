@@ -1321,7 +1321,7 @@ func TestBatchViewJSON(t *testing.T) {
 
 	assert.ElementsMatch(t, row, keys(t, v.BatchRow))
 	assert.ElementsMatch(t, append(row, "tasks", "complete", "pull_request", "branch", "can", "duration_ms", "cost_estimate_usd", "cost_missing_sessions"), keys(t, v))
-	assert.ElementsMatch(t, append(taskRow, "mark", "duration_ms"), keys(t, v.Tasks[0]))
+	assert.ElementsMatch(t, append(taskRow, "mark", "duration_ms", "turns", "tokens"), keys(t, v.Tasks[0]))
 	assert.ElementsMatch(t, taskRow, keys(t, v.Tasks[0].Row))
 	assert.ElementsMatch(t, []string{"edit", "rename", "start", "skip", "finish", "cancel", "delete"}, keys(t, v.Can))
 	assert.ElementsMatch(t, []string{"id", "name", "position", "size"}, keys(t, v.Tasks[0].Batch))
@@ -4117,4 +4117,63 @@ func TestStaleVersionRefused(t *testing.T) {
 			require.NoError(t, act.do(h.loop, t.Context(), b))
 		})
 	}
+}
+
+func TestCodexBatchChainsVerifiedChangesWithDistinctSessions(t *testing.T) {
+	h := newHarness(t)
+	h.selectCodex()
+	b := h.batchUnderWay(3)
+	heads := []string{"aaa111", "bbb222", "ccc333"}
+	h.scriptBatchPublishes("cavu/tab-bar", heads...)
+	h.runner.onCall = func(c call) {
+		if c.method != "work" {
+			return
+		}
+
+		claim := c.cfg.Claim
+		assert.NoError(t, h.loop.BindThread(t.Context(), claim, "", "worker-"+c.work.SessionID))
+		assert.NoError(t, h.loop.ReserveInference(t.Context(), claim, 1))
+	}
+	s := h.schedule(nil)
+	h.eventually(func() bool { return h.verified(b.Tasks...) })
+	require.NoError(t, s.stop())
+
+	sessions := map[string]bool{}
+
+	var previous string
+
+	for i, id := range b.Tasks {
+		var got []string
+		for _, c := range h.runCalls(id) {
+			got = append(got, c.method)
+			require.Equal(t, id, c.cfg.TaskID)
+			require.Equal(t, previous, c.cfg.Repo.Start)
+
+			if c.method == "verify" {
+				require.Equal(t, heads[i], c.cfg.Verify.Commit)
+			}
+
+			if c.method != "work" {
+				require.Empty(t, c.cfg.Claim.ID)
+
+				continue
+			}
+
+			require.Equal(t, engine.HarnessCodex, c.cfg.Harness)
+			require.False(t, c.work.Resume)
+			require.Empty(t, c.cfg.ThreadID)
+			require.NotEmpty(t, c.work.SessionID)
+			require.False(t, sessions[c.work.SessionID])
+			require.Equal(t, c.work.SessionID, c.cfg.Claim.SessionID)
+			sessions[c.work.SessionID] = true
+		}
+
+		require.Equal(t, []string{"prepare", "work", "verify", "export", "publish"}, got)
+		require.Len(t, h.recordedOf(id, engine.ThreadBound), 1)
+		require.Len(t, h.recordedOf(id, engine.TurnReserved), 1)
+
+		previous = heads[i]
+	}
+
+	require.Equal(t, previous, h.batchView(b.ID, nil).PullRequest.Head)
 }

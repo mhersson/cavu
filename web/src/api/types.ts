@@ -36,6 +36,7 @@ export type Stop = {
   explanation: string
   action: 'answer' | 'retry' | 'none'
   resets_at: string | null
+  next_check?: string
 }
 
 // How a task needs a person, as the server says: "" when it does not.
@@ -82,8 +83,18 @@ export type Change = {
   flagged: { workflows: string[]; instructions: string[]; large: string[] }
 }
 
+export type Agent = {
+  harness: 'codex' | 'claude-code'
+  model: string
+  effort?: string
+  model_review: string
+  effort_review?: string
+  model_strong: string
+  effort_strong?: string
+}
+
 export type Usage = {
-  source: 'proxy' | 'agent'
+  source: 'proxy' | 'agent' | 'subscription'
   model: string
   input: number
   output: number
@@ -127,10 +138,12 @@ export type Task = {
   review: Review | null
   pull_request: PullRequest | null
   change: Change | null
+  agent?: Agent
   turns: number
   duration_ms: number
   cost_estimate_usd: number
   cost_missing_sessions: number
+  cost_unavailable?: boolean
   usage: Usage[]
   budget: Budget
   images: Image[]
@@ -194,7 +207,7 @@ export type BatchRow = {
 
 // GET /api/batches/{id}: the pull request is the batch's.
 export type Batch = BatchRow & {
-  tasks: (Row & { mark: BatchMark; duration_ms: number })[]
+  tasks: (Row & { mark: BatchMark; duration_ms: number; agent?: Agent; tokens?: number; turns?: number })[]
   complete: boolean
   pull_request: PullRequest | null
   branch: string
@@ -202,6 +215,7 @@ export type Batch = BatchRow & {
   duration_ms: number
   cost_estimate_usd: number
   cost_missing_sessions: number
+  cost_unavailable?: boolean
 }
 
 export type TaskEvent = {
@@ -269,7 +283,19 @@ export type Project = {
   }
 }
 
+export type ChatGPTAccount = {
+  state: 'disconnected' | 'connected' | 'declined' | 'reconnect'
+  label?: string
+  registered?: boolean
+  attempt?: { id: string; url?: string; expires_at: string; candidate?: string }
+  error?: string
+  models?: { id: string; name: string }[]
+}
+
 export type Settings = {
+  chatgpt?: ChatGPTAccount
+  claude_endpoint_mode?: 'key' | 'subscription'
+  endpoint_credential_mode?: 'key' | 'subscription' | ''
   settings: Record<string, string | Record<string, unknown>>
   secrets: Record<string, boolean>
   defaults: Record<string, string>

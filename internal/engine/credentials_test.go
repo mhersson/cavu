@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"maps"
 	"testing"
 
@@ -9,6 +10,45 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type credentialRaceStore struct {
+	engine.Store
+	before func()
+}
+
+func (s credentialRaceStore) UpdateSettings(ctx context.Context, update store.SettingsUpdate) error {
+	s.before()
+
+	return s.Store.UpdateSettings(ctx, update)
+}
+
+func TestCredentialRemovalSeesConcurrentWrites(t *testing.T) {
+	for _, action := range []string{"reference", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t)
+			ctx := t.Context()
+			require.NoError(t, engine.ChangeCredentials(ctx, h.store, h.vault, map[string]*engine.NewCredential{"bot": {Token: "ghp_bot"}}))
+
+			remove := map[string]*engine.NewCredential{"bot": nil}
+			s := credentialRaceStore{h.store, func() {
+				if action == "remove" {
+					require.NoError(t, engine.ChangeCredentials(ctx, h.store, h.vault, remove))
+				} else {
+					p := h.project()
+					p.ForgeCredential = "bot"
+					require.NoError(t, engine.EditProject(ctx, h.store, p))
+				}
+			}}
+			before, err := h.store.Settings(ctx)
+			require.NoError(t, err)
+			err = (&engine.Loop{Store: s, Vault: h.vault}).ChangeSettings(ctx, map[string]string{"model_work": "new"}, nil, remove)
+			require.ErrorIs(t, err, engine.ErrRefused)
+			after, err := h.store.Settings(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
 
 func (h *harness) secretValue(name string) (string, bool) {
 	h.t.Helper()

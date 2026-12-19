@@ -1,11 +1,13 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
@@ -13,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mhersson/cavu/internal/api"
+	"github.com/mhersson/cavu/internal/auth"
 	"github.com/mhersson/cavu/internal/engine"
 )
 
@@ -24,7 +28,7 @@ var (
 const settingSwitches = `{"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true, "screen": true}`
 
 // The parts every answer of GET /api/settings carries beside what is set.
-const settingDefaults = `{"runtime": "", "ca_bundle_path": "", "endpoint_mode": "", "endpoint_url": "", "endpoint_auth_header": "",
+const settingDefaults = `{"harness":"claude-code","runtime": "", "ca_bundle_path": "", "endpoint_mode": "", "endpoint_url": "", "endpoint_auth_header": "",
 	"model_work": "", "effort_work": "", "model_review": "", "effort_review": "", "model_strong": "", "effort_strong": "",
 	"task_timeout_minutes": "300", "task_max_turns": "1000", "task_budget_usd": "", "daily_budget_usd": "", "model_prices": "",
 	"verify_timeout_minutes": "10", "commit_name": "", "commit_email": "", "concurrency": "3", "listen_address": "127.0.0.1:7117",
@@ -346,4 +350,213 @@ func TestSettingsPatchRefusedWritesNothing(t *testing.T) {
 		status, body := f.call(t, "PATCH /api/settings", bad)
 		assert.Equal(t, http.StatusBadRequest, status, body)
 	}
+}
+
+func TestSettingsSwitchToClaude(t *testing.T) {
+	f := newServer(t)
+	ctx := t.Context()
+
+	for k, v := range map[string]string{
+		"harness": "codex", "endpoint_mode": "subscription", "model_work": "old",
+		"model_review": "old-review", "effort_work": "high",
+	} {
+		require.NoError(t, f.store.SetSetting(ctx, k, v))
+	}
+
+	require.NoError(t, f.vault.Set(ctx, "endpoint_credential", "saved"))
+	status, body := f.call(t, "PATCH /api/settings", `{"settings":{"harness":"claude-code","model_work":"new","effort_review":"low","endpoint_mode":"subscription"}}`)
+	require.Equal(t, http.StatusOK, status, body)
+
+	stored, err := f.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", stored["harness"])
+	assert.Equal(t, "new", stored["model_work"])
+	assert.Equal(t, "low", stored["effort_review"])
+	assert.Empty(t, stored["effort_work"])
+	assert.Empty(t, stored["model_review"])
+
+	got, ok, err := f.vault.Get(ctx, "endpoint_credential")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "saved", got)
+}
+
+func TestRejectedHarnessSwitchKeepsSettingsAndCredentials(t *testing.T) {
+	f := newServer(t)
+	status, body := f.call(t, "PATCH /api/settings", `{"settings":{"model_work":"a","effort_work":"high","endpoint_mode":"subscription"},"secrets":{"endpoint_credential":"old"},"forge_credentials":{"existing":{"token":"token"}}}`)
+	require.Equal(t, http.StatusOK, status, body)
+	before, err := f.store.Settings(t.Context())
+	require.NoError(t, err)
+
+	for _, change := range []string{
+		`{"harness":"codex"}`,
+		`{"harness":"codex","model_work":"b","endpoint_mode":"key"}`,
+		`{"harness":"codex","model_work":"b"}`,
+	} {
+		status, body = f.call(t, "PATCH /api/settings", `{"settings":`+change+`,"secrets":{"endpoint_credential":"new"},"forge_credentials":{"existing":null}}`)
+		require.Equal(t, http.StatusBadRequest, status, body)
+		after, err := f.store.Settings(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		got, ok, err := f.vault.Get(t.Context(), "endpoint_credential")
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "old", got)
+		got, ok, err = f.vault.Get(t.Context(), "forge.existing.token")
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "token", got)
+	}
+}
+
+type testAccount struct {
+	session string
+	ended   string
+	actions []api.ChatGPTAction
+}
+
+func (a *testAccount) Account(_ context.Context, session string, action api.ChatGPTAction) (api.ChatGPTStatus, error) {
+	a.session = session
+	a.actions = append(a.actions, action)
+
+	return api.ChatGPTStatus{State: "connected", Label: "owner@example.org"}, nil
+}
+
+func (a *testAccount) EndSession(session string) {
+	a.ended = session
+}
+
+func TestSettingsAccountNeedsCookieWithoutBearer(t *testing.T) {
+	f := newServer(t)
+	c := f.login(t)
+	account := &testAccount{}
+	loop := &engine.Loop{Store: f.store, Vault: f.vault}
+	handler := api.New(api.Deps{Store: f.store, Vault: f.vault, Auth: f.auth, Loop: loop, ChatGPT: account})
+
+	send := func(route, body string, session, csrfHeader bool, authorization string, want int) map[string]any {
+		t.Helper()
+
+		r := f.request(t, route, body)
+		if session {
+			withCookie(r, c.Value, csrfHeader)
+		}
+
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		require.Equal(t, want, w.Code)
+
+		if want == http.StatusNoContent {
+			return nil
+		}
+
+		if want == http.StatusOK {
+			assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		}
+
+		return object(t, w.Body.String())
+	}
+
+	const (
+		get   = "GET /api/settings"
+		patch = "PATCH /api/settings"
+		login = `{"chatgpt":{"action":"login"}}`
+		basic = "Basic dXNlcjpwYXNz"
+	)
+
+	bearer := "Bearer " + f.token
+
+	for _, session := range []bool{false, true} {
+		for _, route := range []string{get, patch} {
+			out := send(route, "{}", session, true, bearer, http.StatusOK)
+			assert.NotContains(t, out, "chatgpt")
+		}
+
+		send(patch, login, session, true, bearer, http.StatusForbidden)
+	}
+
+	send(patch, login, true, false, "", http.StatusForbidden)
+	send(patch, login, true, true, "bearer invalid", http.StatusForbidden)
+	send(patch, login, true, false, basic, http.StatusForbidden)
+	send(get, "", false, false, basic, http.StatusUnauthorized)
+
+	for _, body := range []string{
+		`{"chatgpt":null}`, `{"chatgpt":{}}`, `{"chatgpt":{"action":"reset"}}`,
+		`{"chatgpt":{"action":"confirm"}}`, `{"chatgpt":{"action":"cancel"}}`,
+		`{"chatgpt":{"action":"login","attempt":"old"}}`, `{"chatgpt":{"action":"logout","extra":"field"}}`,
+		`{"chatgpt":{"action":"login"},"settings":{"model_work":"a"}}`,
+		`{"chatgpt":{"action":"login"},"secrets":{"endpoint_credential":"secret"}}`,
+		`{"chatgpt":{"action":"login"},"forge_credentials":{"owner":{"token":"secret"}}}`,
+	} {
+		send(patch, body, true, true, "", http.StatusBadRequest)
+	}
+
+	require.Empty(t, account.actions)
+	settings, err := f.store.Settings(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, settings)
+	names, err := f.store.SecretNames(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, names)
+
+	out := send(get, "", true, false, basic, http.StatusOK)
+	assert.Contains(t, out, "chatgpt")
+	assert.Equal(t, auth.HashToken(c.Value), account.session)
+	assert.Equal(t, []api.ChatGPTAction{{}}, account.actions)
+
+	send(patch, login, true, true, basic, http.StatusOK)
+	send(patch, `{"chatgpt":{"action":"confirm","attempt":"abc"}}`, true, true, "", http.StatusOK)
+	assert.Equal(t, []api.ChatGPTAction{{Action: "login"}, {Action: "confirm", Attempt: "abc"}}, account.actions[1:])
+	send("POST /api/auth/logout", "", true, true, "", http.StatusNoContent)
+	assert.Equal(t, account.session, account.ended)
+	send(get, "", true, false, "", http.StatusUnauthorized)
+}
+
+func TestSettingsSwitchToConnectedCodex(t *testing.T) {
+	f := newServer(t)
+	c := f.login(t)
+	loop := &engine.Loop{Store: f.store, Vault: f.vault, CodexConnection: func(context.Context) (string, error) {
+		return "opaque", nil
+	}}
+	handler := api.New(api.Deps{Store: f.store, Vault: f.vault, Auth: f.auth, Loop: loop})
+	patch := func(body string) map[string]any {
+		t.Helper()
+
+		r := withCookie(f.request(t, "PATCH /api/settings", body), c.Value, true)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.NotContains(t, w.Body.String(), "opaque")
+
+		return object(t, w.Body.String())
+	}
+
+	first := patch(`{"settings":{"endpoint_mode":"key","endpoint_url":"https://example.org","endpoint_auth_header":"bearer","model_work":"claude","effort_work":"high"},"secrets":{"endpoint_credential":"saved"}}`)
+	assert.NotContains(t, first, "claude_endpoint_mode")
+	assert.Equal(t, "key", first["endpoint_credential_mode"])
+
+	changed := patch(`{"settings":{"harness":"codex","model_work":"new"}}`)
+	assert.Equal(t, "key", changed["claude_endpoint_mode"])
+	assert.Equal(t, "key", changed["endpoint_credential_mode"])
+	settings := changed["settings"].(map[string]any)
+	assert.Equal(t, "codex", settings["harness"])
+	assert.Equal(t, "subscription", settings["endpoint_mode"])
+	assert.Equal(t, "new", settings["model_work"])
+	assert.NotContains(t, settings, "effort_work")
+	assert.NotContains(t, settings, "claude_endpoint_mode")
+
+	back := patch(`{"settings":{"harness":"claude-code","model_work":"claude"}}`)
+	assert.NotContains(t, back, "claude_endpoint_mode")
+	assert.Equal(t, "key", back["settings"].(map[string]any)["endpoint_mode"])
+	key, found, err := f.vault.GetForMode(t.Context(), "endpoint_credential", "key")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "saved", key)
+
+	mismatch := patch(`{"settings":{"endpoint_mode":"subscription"}}`)
+	assert.Equal(t, "key", mismatch["endpoint_credential_mode"])
+	assert.Equal(t, "subscription", mismatch["settings"].(map[string]any)["endpoint_mode"])
 }

@@ -35,6 +35,7 @@ import (
 )
 
 const (
+	testWorkModel = "claude-haiku-5-5"
 	// verify passes on the fixture repository and on every change that keeps its first line,
 	// while CAVU_BASE_COMMIT names a commit in the workspace.
 	verify = `grep -qx 'first line' notes.txt && git cat-file -e "$CAVU_BASE_COMMIT^{commit}"`
@@ -302,7 +303,7 @@ func setup(t *testing.T, endpoint string) *instance {
 		{"endpoint_mode", "key"},
 		{"endpoint_url", endpoint},
 		{"endpoint_auth_header", "bearer"},
-		{"model_work", "claude-haiku-5-5"},
+		{"model_work", testWorkModel},
 		{"commit_name", "CAVU E2E"},
 		{"commit_email", "e2e@example.com"},
 	} {

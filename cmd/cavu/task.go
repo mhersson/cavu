@@ -388,6 +388,10 @@ func printView(w io.Writer, v engine.View) {
 
 	b := v.Budget
 
+	if a := v.Agent; a != nil {
+		fmt.Fprintf(w, "harness: %s\nwork:    %s\nreview:  %s\nstrong:  %s\n", a.Harness, roleText(a.Model, a.Effort), roleText(a.ReviewModel, a.ReviewEffort), roleText(a.StrongModel, a.StrongEffort))
+	}
+
 	fmt.Fprintf(w, "turns:   %d\nduration: %s\n", v.Turns, (time.Duration(v.DurationMS) * time.Millisecond).Round(time.Second))
 	fmt.Fprintf(w, "budget:  %d of %d turns, %d of %d minutes", b.Turns, b.MaxTurns, b.Minutes, b.MaxMinutes)
 
@@ -408,7 +412,7 @@ func printView(w io.Writer, v engine.View) {
 		fmt.Fprintf(w, "usage:   %s %s input=%d output=%d cache_read=%d cache_write=%d\n", u.Source, u.Model, u.Input, u.Output, u.CacheRead, u.CacheWrite)
 	}
 
-	printCost(w, v.CostEstimateUSD, v.CostMissingSessions)
+	printCost(w, v.Estimate)
 }
 
 // printStop prints the task's open stop with every question the agent asked
@@ -436,18 +440,41 @@ func printPullRequest(w io.Writer, pr *engine.PullRequest) {
 	fmt.Fprintf(w, "pr:      %s (%s)\nchecks:  %s\n", pr.URL, state, engine.ChecksText(pr.Checks, pr.Failed))
 }
 
-// printCost prints an estimate from list prices, not a bill, that leaves out
-// the sessions without a cost.
-func printCost(w io.Writer, usd float64, missing int) {
-	fmt.Fprintf(w, "cost (estimate): $%.4f", usd)
+func roleText(model, effort string) string {
+	if effort != "" {
+		return model + " (" + effort + ")"
+	}
 
-	if missing > 0 {
+	return model
+}
+
+func costText(e engine.Estimate) string {
+	if e.CostUnavailable {
+		return "unavailable"
+	}
+
+	amount := fmt.Sprintf("$%.4f", e.CostEstimateUSD)
+	if e.CostEstimateUSD > 0 && e.CostEstimateUSD < 0.0001 {
+		amount = "<$0.0001"
+	}
+
+	if e.CostMissingSessions > 0 {
+		return amount + " (partial)"
+	}
+
+	return amount
+}
+
+func printCost(w io.Writer, e engine.Estimate) {
+	fmt.Fprintf(w, "cost (estimate): %s", costText(e))
+
+	if missing := e.CostMissingSessions; missing > 0 {
 		noun := "sessions"
 		if missing == 1 {
 			noun = "session"
 		}
 
-		fmt.Fprintf(w, ", leaving out %d %s that ended without one", missing, noun)
+		fmt.Fprintf(w, ", %d %s without an estimate", missing, noun)
 	}
 
 	fmt.Fprintln(w)
@@ -534,7 +561,7 @@ func taskRun(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			}
 
 			if a.held != nil { // this verb held the lock, so it drove the task itself
-				fmt.Fprintf(stderr, "interrupted; cavu task run %d carries on where this run stopped\n", id)
+				fmt.Fprintf(stderr, "interrupted. Run cavu task run %d to resume or check whether the task needs your attention.\n", id)
 			} else {
 				fmt.Fprintf(stderr, "interrupted; the server carries on with task %d\n", id)
 			}

@@ -118,8 +118,8 @@ func TestBatchesRoundTrip(t *testing.T) {
 		"pull_request_ready": false, "created_at": %q, "started_at": null`, header, footer, rfc3339(b.CreatedAt))
 
 	assert.JSONEq(t, `{`+batchRow+`,
-		"tasks": [`+row(header, "Add a header", "", 1)+`, "mark": "draft", "duration_ms": 0},
-		          `+row(footer, "Add a footer", "Below the fold.", 2)+`, "mark": "draft", "duration_ms": 0}],
+		"tasks": [`+row(header, "Add a header", "", 1)+`, "mark": "draft", "duration_ms": 0, "turns": 0, "tokens": 0},
+		          `+row(footer, "Add a footer", "Below the fold.", 2)+`, "mark": "draft", "duration_ms": 0, "turns": 0, "tokens": 0}],
 		"complete": false, "pull_request": null, "branch": "cavu/header-and-footer",
 		"can": {"edit": true, "rename": true, "start": true, "skip": false, "finish": false, "cancel": false, "delete": true},
 		"duration_ms": 0, "cost_estimate_usd": 0, "cost_missing_sessions": 0}`, created)

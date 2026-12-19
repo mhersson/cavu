@@ -74,12 +74,22 @@ func EventText(e store.Event) string {
 		}
 
 		return "the sandbox was denied a connection to " + p.Host
+	case AgentStarted:
+		return "agent started with version " + decode[AgentStartedPayload](e.Payload).Version
 	case AgentText:
 		return decode[AgentTextPayload](e.Payload).Text
 	case AgentTool:
 		p := decode[AgentToolPayload](e.Payload)
 
 		return p.Name + " " + p.Summary
+	case ThreadBound:
+		if decode[ThreadBoundPayload](e.Payload).Missing != "" {
+			return "the session started a new thread because its saved thread was missing"
+		}
+
+		return "the session saved its thread for resumption"
+	case TurnReserved:
+		return fmt.Sprintf("Admitted model request %d", decode[TurnReservedPayload](e.Payload).Sequence)
 	case SessionStarted:
 		return decode[SessionStartedPayload](e.Payload).Mode
 	case SessionEnded:

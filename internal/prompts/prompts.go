@@ -24,6 +24,7 @@ const (
 	FixVerify      = "fix_verify"
 	Answer         = "answer"
 	Doctor         = "doctor"           // the health check's session
+	DoctorResume   = "doctor_resume"    // checks the previous tool result without repeating the call
 	Review         = "review"           // a full review; takes ReviewData
 	Rereview       = "rereview"         // a scoped review of one fix; takes RereviewData
 	FixReview      = "fix_review"       // the findings, to the session that did the work; takes FixReviewData

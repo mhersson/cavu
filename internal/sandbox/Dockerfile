@@ -1,6 +1,6 @@
 # The sandbox image: every agent container and sidecar runs from it. It sets no
 # ENV, so the only variables in a container are the ones CAVU passes.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # ^ multi-arch index digest; refresh with `docker buildx imagetools inspect debian:trixie-slim`.
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -64,6 +64,28 @@ RUN set -eux; \
     rm -f /tmp/mise; \
     mise --version
 
+ARG CODEX_VERSION
+ARG CODEX_SHA512_AMD64
+ARG CODEX_SHA512_ARM64
+RUN set -eux; \
+    : "${CODEX_VERSION:?}" "${CODEX_SHA512_AMD64:?}" "${CODEX_SHA512_ARM64:?}"; \
+    case "$(uname -m)" in \
+      x86_64) PLATFORM=x64; SHA512="${CODEX_SHA512_AMD64}" ;; \
+      aarch64) PLATFORM=arm64; SHA512="${CODEX_SHA512_ARM64}" ;; \
+      *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-${PLATFORM}.tgz" -o /tmp/codex.tgz; \
+    echo "${SHA512}  /tmp/codex.tgz" | sha512sum -c -; \
+    vendor="package/vendor/$(uname -m)-unknown-linux-musl"; \
+    mkdir -p /opt/codex; \
+    tar -xzf /tmp/codex.tgz -C /opt/codex --strip-components=3 \
+        "$vendor/bin/codex" "$vendor/bin/codex-code-mode-host" "$vendor/codex-path/rg" "$vendor/codex-resources/bwrap"; \
+    ln -s /opt/codex/bin/codex /usr/local/bin/codex; \
+    ln -s /opt/codex/codex-path/rg /usr/local/bin/rg; \
+    ln -s /opt/codex/codex-resources/bwrap /usr/local/bin/bwrap; \
+    rm -f /tmp/codex.tgz; \
+    test "$(codex --version)" = "codex-cli ${CODEX_VERSION}"
+
 # A fresh named volume takes its ownership from the image's directory, and is
 # root-owned without one. /etc/cavu/sandbox is checked by deleting scripts so
 # they do nothing outside a sandbox container.
@@ -77,8 +99,8 @@ COPY cavu /usr/local/bin/cavu
 
 ARG CAVU_VERSION
 ARG CA_BUNDLE_SHA256
-LABEL cavu.version="${CAVU_VERSION}" cavu.claude_code="${AGENT_VERSION}" cavu.ca_bundle="${CA_BUNDLE_SHA256}"
+LABEL cavu.version="${CAVU_VERSION}" cavu.claude_code="${AGENT_VERSION}" cavu.codex="${CODEX_VERSION}" cavu.ca_bundle="${CA_BUNDLE_SHA256}"
 
 USER agent
 WORKDIR /workspace
-RUN cavu version && claude --version
+RUN cavu version && claude --version && codex --version

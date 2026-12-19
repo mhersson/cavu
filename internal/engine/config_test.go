@@ -38,6 +38,7 @@ func TestBuildRunConfig(t *testing.T) {
 			check: func(t *testing.T, got engine.RunConfig, fx configFixture) {
 				var want engine.RunConfig
 
+				want.Harness = engine.HarnessClaudeCode
 				want.TaskID, want.RunID, want.ProjectID = fx.task.ID, fx.run.ID, fx.task.ProjectID
 				want.InstanceID, want.Image = "inst-1", "cavu-sandbox:test"
 				want.Repo.URL, want.Repo.BaseBranch, want.Repo.BaseCommit = "https://example.com/web.git", "main", "abc123"
@@ -287,6 +288,9 @@ func TestCheckSetting(t *testing.T) {
 		key, value string
 		ok         bool
 	}{
+		{"harness", "claude-code", true},
+		{"harness", "codex", true},
+		{"harness", "unknown", false},
 		{"endpoint_mode", "subscription", true},
 		{"endpoint_mode", "key", true},
 		{"endpoint_mode", "both", false},
@@ -389,6 +393,7 @@ func TestSettingDefaultsValues(t *testing.T) {
 	assert.ElementsMatch(t, engine.SettableKeys(), slices.Collect(maps.Keys(defaults)))
 
 	want := map[string]string{
+		"harness":     engine.HarnessClaudeCode,
 		"concurrency": "3", "ci_timeout_minutes": "120", "listen_address": "127.0.0.1:7117",
 		"verify_timeout_minutes": "10", "task_max_turns": "1000", "task_timeout_minutes": "300",
 	}

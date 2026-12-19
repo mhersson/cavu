@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mhersson/cavu/internal/driver/claudecode"
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/testkit/forgefake"
@@ -121,7 +122,11 @@ func assertBundle(t *testing.T, r *Runner, c engine.RunConfig, bundle []byte, he
 func TestRunProducesDiff(t *testing.T) {
 	r, c, _ := agentRun(t, bash("echo CAVU-ADDED-LINE >> notes.txt && git commit -qam 'docs(notes): add a line'"), done)
 
-	res := work(t, r, c, newSession(t))
+	var progress []engine.Progress
+
+	res, err := r.Work(t.Context(), c, newSession(t), func(p engine.Progress) { progress = append(progress, p) })
+	require.NoError(t, err)
+	assert.Contains(t, progress, engine.Progress{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: claudecode.Version}})
 	require.Equal(t, engine.OutcomeDone, res.Outcome, res.Detail)
 	assert.True(t, res.Changed)
 

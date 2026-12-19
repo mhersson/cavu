@@ -50,9 +50,9 @@ function rebuilt(b: Batch, ids: number[], name = b.name): Batch {
   })
   b.task_ids.forEach((id) => inBatch.delete(id))
   ids.forEach((id) => inBatch.add(id))
-  const { complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd } = b
+  const { complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, cost_missing_sessions, cost_unavailable } = b
   return makeBatch(b.id, b.project, name, b.status, b.started_at, members, {
-    complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, version: b.version + 1,
+    complete, pull_request, can, needs_you, needs, needs_you_since, needs_task, needs_position, stop_reason, waiting, pull_request_ready, cost_estimate_usd, cost_missing_sessions, cost_unavailable, version: b.version + 1,
   })
 }
 
@@ -368,6 +368,25 @@ const setup = SETUP[query.get('setup') ?? '']
 if (setup) {
   Object.assign(SETTINGS, { settings: setup.settings, secrets: setup.secrets, forge_credentials: [] })
   PROJECTS.splice(0, PROJECTS.length, ...setup.projects)
+}
+
+SETTINGS.defaults.harness = 'claude-code'
+SETTINGS.chatgpt = { state: 'disconnected' }
+const codex = query.get('codex')
+if (codex) {
+  const fresh = codex === 'disconnected' || codex === 'pending'
+  const state = codex === 'reconnect' || codex === 'declined' ? codex : fresh ? 'disconnected' : 'connected'
+  const expires_at = new Date(Date.now() + 5 * 60_000).toISOString()
+  SETTINGS.chatgpt = {
+    state, registered: !fresh, label: fresh ? undefined : 'ada@example.com',
+    attempt: codex === 'pending' ? { id: 'a', expires_at, url: 'https://login.example.invalid/authorize?state=sample' }
+      : codex === 'confirm' ? { id: 'b', expires_at, candidate: 'grace@example.com' } : undefined,
+  }
+  if (SETTINGS.settings.endpoint_mode) SETTINGS.claude_endpoint_mode = SETTINGS.settings.endpoint_mode === 'key' ? 'key' : 'subscription'
+  Object.assign(SETTINGS.settings, {
+    harness: 'codex', endpoint_mode: 'subscription', model_work: setup ? '' : 'example-work',
+    model_review: '', model_strong: '', effort_work: setup ? '' : 'high',
+  })
 }
 
 createRoot(document.getElementById('root')!).render(

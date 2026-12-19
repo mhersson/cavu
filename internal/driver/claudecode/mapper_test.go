@@ -147,6 +147,7 @@ func TestMapperBasicRun(t *testing.T) {
 	assert.Equal(t, []string{driver.KindStarted, driver.KindRateLimit, driver.KindText, driver.KindUsage}, kinds(evs))
 
 	started := evs[0]
+	assert.Equal(t, "2.1.322", started.Version)
 	assert.Equal(t, "e7d93133-865e-4f91-b7e2-348d66e79b59", started.SessionID)
 	assert.Equal(t, "claude-haiku-5-5", started.Model)
 	assert.NotEmpty(t, started.Capabilities)

@@ -61,6 +61,12 @@ var errImageTooLarge = errors.New("runner: the image is larger than an image of 
 // the project's commands, variables or secrets: it can answer and nothing else.
 func (r *Runner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.ScreenResult, error) {
 	rc := screenRunConfig(c)
+
+	d, err := r.drivers.Resolve(rc)
+	if err != nil {
+		return engine.ScreenResult{}, err
+	}
+
 	mask := masker(rc)
 
 	var (
@@ -96,7 +102,7 @@ func (r *Runner) Screen(ctx context.Context, c engine.ScreenConfig) (engine.Scre
 		return engine.ScreenResult{}, maskErr(err, mask)
 	}
 
-	st := &run{r: r, sb: sb}
+	st := &run{r: r, sb: sb, driver: d}
 	sctx, end := st.begin(ctx)
 
 	res, err := r.screen(sctx, st, c, rc, repo, urls)
@@ -118,6 +124,7 @@ func screenRunConfig(c engine.ScreenConfig) engine.RunConfig {
 	var rc engine.RunConfig
 
 	rc.InstanceID, rc.Image = c.InstanceID, c.Image
+	rc.Harness, rc.Connection, rc.Claim = c.Harness, c.Connection, c.Claim
 	rc.Repo.URL, rc.Repo.Access = c.Repo.URL, c.Repo.Access
 	rc.Endpoint = c.Endpoint
 	rc.Agent.Model, rc.Agent.Effort = c.Agent.Model, c.Agent.Effort
@@ -157,7 +164,7 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 	}
 
 	// A new request, so the sidecar that fetched is replaced by one that reaches the model alone.
-	st.req, st.standIn = modelProxy(rc, allowlist(r.driver.Hosts(rc.Endpoint.Mode)))
+	st.req, st.standIn = modelProxy(rc, allowlist(st.driver.Hosts(rc.Endpoint.Mode)))
 
 	a, err := st.up(ctx, sandbox.PhaseReadOnly, st.req)
 	if err != nil {
@@ -166,7 +173,7 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 
 	st.agent, st.phase = a, sandbox.PhaseReadOnly
 
-	spec, err := screenSpec(rc, st.standIn, c, images)
+	spec, err := screenSpec(rc, st.standIn, c, images, st.driver)
 	if err != nil {
 		return engine.ScreenResult{}, err
 	}
@@ -174,11 +181,12 @@ func (r *Runner) screen(ctx context.Context, st *run, c engine.ScreenConfig, rc 
 	s := &session{c: rc, st: st, mask: masker(rc, st.standIn), progress: func(engine.Progress) {}, proxied: map[string]store.Usage{}}
 
 	st.watching(s.line)
-	dr, limit, err := s.drive(ctx, r.driver, spec)
+	dr, limit, err := s.drive(ctx, spec)
 
 	st.watching(nil)
 
 	res := s.screenResult(dr, limit)
+	res.Version = s.version
 	res.Images, res.LeftOut, res.Usage = images, leftOut, s.usage(dr.Usage)
 
 	return res, err
@@ -268,7 +276,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 // screenSpec is the spec of the screen's one session: the review role's model,
 // one turn, no tool, the screen's instructions, the issue in the prompt and
 // its images beside it, and no file of the instance or of any repository.
-func screenSpec(rc engine.RunConfig, standIn string, c engine.ScreenConfig, images []engine.TaskImage) (driver.Spec, error) {
+func screenSpec(rc engine.RunConfig, standIn string, c engine.ScreenConfig, images []engine.TaskImage, d driver.Driver) (driver.Spec, error) {
 	instructions, err := prompts.Render(prompts.ScreenInstructions, nil)
 	if err != nil {
 		return driver.Spec{}, err
@@ -286,19 +294,14 @@ func screenSpec(rc engine.RunConfig, standIn string, c engine.ScreenConfig, imag
 	}
 
 	spec := driver.Spec{
-		Auth:  driver.Auth{Mode: rc.Endpoint.Mode, Token: rc.Endpoint.Credential},
+		Auth:  sessionAuth(rc, standIn),
 		Model: rc.Agent.Review.Model, Effort: rc.Agent.Review.Effort, MaxTurns: rc.Agent.MaxTurns,
 		SessionID: engine.NewSessionID(), Prompt: text, Instructions: instructions,
-		Home: home, ConfigDir: configDir, Env: slices.Concat(env.AgentEnv(nil, home), bridgeEnv), NoTools: true,
+		Home: home, ConfigDir: d.ConfigDir(home), Env: slices.Concat(env.AgentEnv(nil, home), bridgeEnv), NoTools: true,
 	}
 
 	for _, img := range images {
 		spec.Images = append(spec.Images, driver.Image{Type: img.Type, Data: img.Data})
-	}
-
-	if rc.Endpoint.Mode == modeKey {
-		// The session holds only the stand-in; the proxy swaps the credential in.
-		spec.Auth.Token, spec.Auth.BaseURL = standIn, sandbox.BridgeURL
 	}
 
 	return spec, nil
@@ -335,6 +338,10 @@ func (s *session) screenResult(dr driver.Result, limit error) engine.ScreenResul
 	}
 
 	if dr.Reason != driver.ReasonDone {
+		if s.c.Harness == engine.HarnessCodex {
+			res.Failure, res.ResetsAt = stopped(dr)
+		}
+
 		res.Detail = strings.TrimSpace("The screen's session ended: " + dr.Reason + ". " + s.mask(dr.Detail))
 
 		return res

@@ -629,7 +629,14 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // ensureSidecar keeps a live sidecar that serves p and starts one otherwise.
 func (s *Sandbox) ensureSidecar(ctx context.Context, p sidecar.ProxyRequest, lines func(sidecar.Line)) error {
-	if s.side != nil && s.side.alive() && reflect.DeepEqual(s.side.req, p) {
+	if p.Inference != nil {
+		policy := *p.Inference
+		if p.Authorize == nil || policy.ID == "" || len(policy.ID) > 256 || policy.Limit <= 0 || !time.Now().Before(policy.Deadline) {
+			return errControl
+		}
+
+		p.Inference = &policy
+	} else if s.side != nil && s.side.alive() && reflect.DeepEqual(s.side.req, p) {
 		s.side.lines.Store(&lines)
 
 		return nil
@@ -648,11 +655,7 @@ func (s *Sandbox) ensureSidecar(ctx context.Context, p sidecar.ProxyRequest, lin
 		return fmt.Errorf("%w: %w", ErrSidecarDown, err)
 	}
 
-	s.side = readSidecar(s.o.Runtime, spec, pr, p, lines)
-
-	// Stdin stays open, because its end ends the proxy. A request that never
-	// arrives shows as a sidecar that does not get ready.
-	go func() { _ = json.NewEncoder(pr.Stdin()).Encode(sidecar.Request{Proxy: &p}) }()
+	s.side = readSidecar(ctx, s.o.Runtime, spec, pr, p, lines)
 
 	return nil
 }
@@ -829,6 +832,7 @@ type sidecarProc struct {
 	req      sidecar.ProxyRequest
 	started  time.Time
 	lines    atomic.Pointer[func(sidecar.Line)]
+	control  *authorizationStream
 	stopping atomic.Bool // set before the sandbox ends it, so its end is no news
 
 	readyOnce sync.Once
@@ -839,12 +843,13 @@ type sidecarProc struct {
 	ended     chan struct{} // closed at the end of output
 }
 
-func readSidecar(rt Runtime, spec ContainerSpec, p proc.Process, req sidecar.ProxyRequest, lines func(sidecar.Line)) *sidecarProc {
+func readSidecar(ctx context.Context, rt Runtime, spec ContainerSpec, p proc.Process, req sidecar.ProxyRequest, lines func(sidecar.Line)) *sidecarProc {
 	sc := &sidecarProc{
 		p: p, rt: rt, spec: spec, req: req, started: time.Now(),
 		ready: make(chan struct{}), down: make(chan struct{}), ended: make(chan struct{}),
 	}
 	sc.lines.Store(&lines)
+	sc.startInput(ctx)
 
 	go sc.read()
 
@@ -856,7 +861,11 @@ func (sc *sidecarProc) read() {
 
 	for raw := range sc.p.Lines() {
 		var l sidecar.Line
-		if json.Unmarshal(raw, &l) != nil {
+		if (sc.control != nil && len(raw) > sidecar.MaxReply) || json.Unmarshal(raw, &l) != nil {
+			if sc.control != nil {
+				sc.fail(errControl)
+			}
+
 			continue
 		}
 
@@ -864,23 +873,37 @@ func (sc *sidecarProc) read() {
 		case "ready":
 			sc.readyOnce.Do(func() { close(sc.ready) })
 		case "error":
-			sc.fail(errors.New("its error: " + l.Error))
+			if sc.control != nil {
+				sc.fail(errControl)
+			} else {
+				sc.fail(errors.New("its error: " + l.Error))
+			}
+		case "authorize":
+			if !sc.dispatch(l.Admission) {
+				sc.fail(errControl)
+			}
+		case "inference":
+			if sc.control != nil {
+				sc.deliver(sidecar.InferenceFailure(l.Error, l.Diagnostic))
+			}
 		case "denied", "usage", "budget":
 			if l.Type == "denied" && l.Host == probeHost {
 				continue
 			}
 
+			l.Diagnostic = nil
 			sc.deliver(l)
 		}
 	}
 
+	sc.revoke()
 	sc.fail(sc.endCause())
 }
 
 // endCause is why the output ended. The runtime is asked only about an end
 // the sandbox did not cause, since a stopped container may be gone already.
 func (sc *sidecarProc) endCause() error {
-	if sc.alive() && !sc.stopping.Load() {
+	if sc.alive() && !sc.stopping.Load() && !sc.expired() {
 		ctx, cancel := context.WithTimeout(context.Background(), inspectTimeout)
 		defer cancel()
 
@@ -889,16 +912,21 @@ func (sc *sidecarProc) endCause() error {
 		}
 	}
 
+	if sc.control != nil {
+		return errControl
+	}
+
 	return errors.New("it exited: " + lastLine(sc.p.StderrTail()))
 }
 
 func (sc *sidecarProc) fail(cause error) {
 	sc.downOnce.Do(func() {
+		sc.revoke()
 		sc.cause = cause
 		close(sc.down)
 
 		// Before ready, Up's error reports it.
-		if sc.isReady() && !sc.stopping.Load() {
+		if sc.isReady() && !sc.stopping.Load() && !sc.expired() {
 			sc.deliver(sidecar.Line{Type: "error", Error: fmt.Errorf("%w: %w", ErrSidecarDown, cause).Error()})
 		}
 	})
@@ -961,7 +989,12 @@ func (sc *sidecarProc) waitReady(ctx context.Context, within time.Duration) erro
 // and stops the client if it outlives the grace.
 func (sc *sidecarProc) stop() {
 	sc.stopping.Store(true)
-	_ = sc.p.Stdin().Close()
+
+	if sc.control != nil {
+		sc.revoke()
+	} else {
+		_ = sc.p.Stdin().Close()
+	}
 
 	timer := time.NewTimer(sidecarStopGrace)
 	defer timer.Stop()

@@ -280,11 +280,11 @@ func decideCases() []decideCase {
 		},
 		{
 			name: "session usage limit with no reset time", snap: snap(ended(engine.SessionFact{Outcome: engine.OutcomeUsageLimit})),
-			want: engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, ResetsAt: fallback}, clock: true,
+			want: engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, NextCheck: fallback}, clock: true,
 		},
 		{
 			name: "session usage limit with a past reset", snap: snap(ended(engine.SessionFact{Outcome: engine.OutcomeUsageLimit, ResetsAt: reset})),
-			want: engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, ResetsAt: fallback}, clock: true,
+			want: engine.Action{Kind: engine.KindStop, Stop: engine.StopUsageLimit, Clear: engine.ClearNone, NextCheck: fallback}, clock: true,
 		},
 		{
 			name: "session usage limit with a status", snap: snap(ended(engine.SessionFact{Outcome: engine.OutcomeUsageLimit, ResetsAt: later, Detail: "429 rate_limit_error"})),
@@ -443,9 +443,10 @@ func TestUsageLimitCycleWaits(t *testing.T) {
 
 		stop := engine.Decide(s)
 		require.Equal(t, engine.KindStop, stop.Kind, "round %d", round)
-		require.True(t, stop.ResetsAt.After(at), "round %d", round)
+		require.Zero(t, stop.ResetsAt)
+		require.Equal(t, at.Add(engine.UsageLimitFallback), stop.NextCheck)
 
-		payload, err := json.Marshal(engine.StoppedPayload{Reason: stop.Stop, Explanation: stop.Explain, Action: stop.Clear, ResetsAt: stop.ResetsAt})
+		payload, err := json.Marshal(engine.StoppedPayload{Reason: stop.Stop, Explanation: stop.Explain, Action: stop.Clear, NextCheck: stop.NextCheck})
 		require.NoError(t, err)
 
 		events = append(events, ev(engine.Stopped, string(payload)))
@@ -454,9 +455,9 @@ func TestUsageLimitCycleWaits(t *testing.T) {
 
 		wait := engine.Decide(s)
 		assert.Equal(t, engine.KindWait, wait.Kind, "round %d", round)
-		assert.Equal(t, stop.ResetsAt, wait.Until, "round %d", round)
+		assert.Equal(t, stop.NextCheck, wait.Until, "round %d", round)
 
-		at = stop.ResetsAt
+		at = stop.NextCheck
 		s.Now = at
 		resume := engine.Decide(s)
 		assert.Equal(t, engine.KindWork, resume.Kind, "round %d", round)
@@ -464,6 +465,12 @@ func TestUsageLimitCycleWaits(t *testing.T) {
 
 		events = append(events, ev(engine.SessionStarted, `{"mode":"continue","session_id":"s1","resume":true}`), limited)
 	}
+
+	stop := engine.Decide(snap(engine.Reduce(events)))
+	require.Equal(t, engine.StopUsageLimit, stop.Stop)
+	require.Equal(t, engine.ClearRetry, stop.Clear)
+	require.Zero(t, stop.NextCheck)
+	require.Zero(t, stop.ResetsAt)
 }
 
 func TestDecidePublish(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 
 // Facts is what a task's events add up to.
 type Facts struct {
+	Selection                  *Selection // fixed by the first run until the task returns to draft
 	Started, Cancelled, Merged bool
 	RestorePending             bool      // the cancelled run still has resources to release
 	OpenStop                   *StopFact // newest stop with no human action, claim or merge seen after it
@@ -31,9 +32,11 @@ type Facts struct {
 	CIFixes, CommentRuns       int             // runs started on the pull request's failed checks and on its reviewers' requests, since the last human action
 	ReviewFixes                int             // automatic fix_review session starts since the last human action
 	Faults                     int             // sandbox stops and failed endpoints since the last human action
+	UsageChecks                int             // checks without a reset since the last success or human action
 	Turns                      int             // of sessions and reviews since the last human action
-	SessionTime                time.Duration   // from each session's or review's start to its end, since the last human action
-	CostMissing                int             // sessions and reviews of the whole task that ended without a cost
+	SessionTime                time.Duration   // recorded session and review time since the last human action
+	ActiveTime                 time.Duration   // lifetime session and review time, including interrupted attempts
+	CostMissing                int             // sessions, reviews and screens without a cost, including interrupted attempts
 	LastHumanEventID           int64           // the newest human action's event; the task's spend counts the usage after it
 	Review                     ReviewFact
 	Role                       string                // of the task's session, strong after a fresh fix session; "" means work
@@ -55,9 +58,26 @@ type Facts struct {
 	Cancel                     HumanCancelledPayload // a cancel through a batch, the engine's or a person's: its batch and why; empty for a cancel of the task alone
 	Import                     *ImportFact           // the issue the task was imported from and its screen; nil for a task a person or an agent filed
 
-	inBatch bool // the task joined a batch it has not left
+	inBatch  bool // the task joined a batch it has not left
+	unpriced bool // the current action already counted its first admission
 
-	started time.Time // of the newest session or review that has not ended, zero when none
+	pauseAborts     int
+	retryAfterPause time.Time
+
+	threads     map[string]string // Codex thread by engine session
+	worker      string            // the worker a PR follow-up returns to, even after a fresh strong fix
+	pending     *pendingPrompt
+	unconfirmed *pendingPrompt
+	retryWork   *WorkRequest // retry an unsent prompt or an unfinished read-only check
+}
+
+// An interrupted prompt keeps its input and identity through successive claims.
+// A new claim has a fresh request sequence and the remaining task allowance.
+type pendingPrompt struct {
+	claim    InferenceClaim
+	request  WorkRequest
+	admitted bool
+	replaced bool
 }
 
 // StopFact is the open stop.
@@ -65,6 +85,7 @@ type StopFact struct {
 	Reason, Explanation string
 	Action              string // the one action that clears the stop
 	ResetsAt            time.Time
+	NextCheck           time.Time
 	At                  time.Time // when the stop was recorded
 	Fault               bool      // an endpoint stop the endpoint's failure gave, which Decide retries
 }
@@ -110,30 +131,116 @@ type Resume struct {
 
 // Reduce folds a task's events, oldest first, into its facts in one pass.
 func Reduce(events []store.Event) Facts {
-	var f Facts
+	var (
+		f     Facts
+		meter turnMeter
+		clock sessionClock
+	)
 
 	for _, e := range events {
+		f.Turns += meter.charge(e)
+		elapsed := clock.charge(e)
+		f.ActiveTime += elapsed
+
+		if !f.Cancelled {
+			f.SessionTime += elapsed
+		}
+
 		f.apply(e)
 	}
 
 	return f
 }
 
+// A crash can leave only a binding or reservation. Count through that event
+// and start a new interval on recovery, excluding the wait between attempts.
+type sessionClock struct {
+	through time.Time
+}
+
+func (c *sessionClock) charge(e store.Event) time.Duration {
+	from := c.through
+
+	switch e.Type {
+	case SessionStarted, ReviewStarted:
+		c.through = e.At
+
+		return 0
+	case ThreadBound, TurnReserved:
+		if e.RunID == 0 || from.IsZero() || !e.At.After(from) {
+			return 0
+		}
+
+		c.through = e.At
+	case Stopped:
+		c.through = time.Time{}
+
+		// A configuration stop may be hours later. Older runner faults
+		// only identify a cut when they carry the session's missing cost.
+		p := decode[StoppedPayload](e.Payload)
+		legacyFault := p.Reason == StopSandbox && p.CostMissing
+
+		if !p.SessionCut && !legacyFault {
+			return 0
+		}
+	case SessionEnded, ReviewEnded, SessionCut:
+		c.through = time.Time{}
+	case RunEnded, HumanRestored:
+		c.through = time.Time{}
+
+		return 0
+	default:
+		return 0
+	}
+
+	if from.IsZero() {
+		return 0
+	}
+
+	return max(0, e.At.Sub(from))
+}
+
+// Codex spends turns at admission, even if the session has no end. An
+// issue screen has no run and spends only its own allowance.
+type turnMeter struct {
+	reserved bool
+}
+
+func (m *turnMeter) charge(e store.Event) int {
+	switch e.Type {
+	case SessionStarted, ReviewStarted:
+		m.reserved = false
+	case TurnReserved:
+		if e.RunID != 0 {
+			m.reserved = true
+
+			return 1
+		}
+	case SessionEnded, ReviewEnded:
+		if !m.reserved {
+			return decode[SessionCutPayload](e.Payload).Turns
+		}
+	}
+
+	return 0
+}
+
 // TurnsAndDuration counts lifetime turns and the elapsed time of the latest start.
 // Time spent back in draft does not extend the cancelled attempt.
 func TurnsAndDuration(events []store.Event) (turns int, d time.Duration) {
-	var started time.Time
+	var (
+		started time.Time
+		meter   turnMeter
+	)
 
 	for _, e := range events {
+		turns += meter.charge(e)
+
 		switch e.Type {
 		case TaskStarted:
 			started = e.At
 		case HumanRestored:
 			started = time.Time{}
-		case SessionEnded:
-			turns += decode[SessionEndedPayload](e.Payload).Turns
-		case ReviewEnded:
-			turns += decode[ReviewEndedPayload](e.Payload).Turns
 		}
 
 		if !started.IsZero() {
@@ -147,6 +254,17 @@ func TurnsAndDuration(events []store.Event) (turns int, d time.Duration) {
 // apply ignores run-scoped results while no run is open, since those facts
 // describe the open run.
 func (f *Facts) apply(e store.Event) {
+	switch e.Type {
+	case SessionStarted, ReviewStarted, ScreenStarted:
+		f.unpriced = false
+	case TurnReserved:
+		// The result and usage can be lost after the subscription was charged.
+		if !f.unpriced {
+			f.CostMissing++
+			f.unpriced = true
+		}
+	}
+
 	switch e.Type {
 	case TaskStarted:
 		f.Started = true
@@ -163,16 +281,15 @@ func (f *Facts) apply(e store.Event) {
 			f.PR.TakeBack = true
 		}
 
-		// A sandbox stop is a fault that cut an action short, an images stop kept
-		// one from starting, a review's halt cut a review, and a pull request's
-		// stop came after the export: none is the work session's result, so the
-		// retry is no resume and keeps the session, and Decide redoes what came
-		// after it.
-		if f.OpenStop != nil && keepsSession[f.OpenStop.Reason] || f.Review.Halt != nil {
+		if f.retryKeepsSession() {
 			f.clearStop(e)
 		} else {
 			f.resume("")
 			f.humanAction(e)
+
+			if f.unconfirmed != nil {
+				f.pending, f.unconfirmed = f.unconfirmed, nil
+			}
 		}
 	case HumanCancelled:
 		f.Cancelled, f.Cancel = true, decode[HumanCancelledPayload](e.Payload)
@@ -188,8 +305,13 @@ func (f *Facts) apply(e store.Event) {
 		// A fix run, started from the pull request's head, goes on with the
 		// task's session; any other run starts afresh.
 		p := decode[RunStartedPayload](e.Payload)
+		if f.Selection == nil {
+			f.Selection = p.Selection
+		}
+
 		if p.Head == "" {
 			f.SessionID, f.Role, f.Review = "", "", ReviewFact{}
+			f.worker, f.threads = "", nil
 		}
 
 		if f.LastRun == 0 {
@@ -214,6 +336,21 @@ func (f *Facts) apply(e store.Event) {
 		f.inBatch = e.Type == BatchJoined
 	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved:
 		f.imported(e)
+	case TurnReserved:
+		f.imported(e)
+
+		if q := f.pending; q != nil && q.claim.ID == decode[TurnReservedPayload](e.Payload).ClaimID {
+			q.admitted = true
+		}
+	case ThreadBound:
+		p := decode[ThreadBoundPayload](e.Payload)
+		if q := f.pending; q != nil && q.claim.ID == p.ClaimID && q.claim.SessionID == p.SessionID && p.Harness == HarnessCodex {
+			if f.threads == nil {
+				f.threads = make(map[string]string)
+			}
+
+			f.threads[p.SessionID], q.replaced = p.ThreadID, p.Missing != ""
+		}
 	case IssueDismissed:
 		f.imported(e)
 		f.Cancelled = true
@@ -241,10 +378,27 @@ func (f *Facts) apply(e store.Event) {
 		}
 	case SessionStarted:
 		f.sessionStarted(decode[SessionStartedPayload](e.Payload))
-		f.started = e.At
+	case SessionCut:
+		f.recordCost(decode[SessionCutPayload](e.Payload).CostMissing)
 	case SessionEnded:
 		p := decode[SessionEndedPayload](e.Payload)
-		f.sessionEnded(e.At, p.Turns, p.CostMissing)
+		if q := f.pending; q != nil && q.canRetry(p.Outcome) {
+			w := q.request
+			// A binding alone does not mean the opening task or fresh fix
+			// reached the model. Keep the full input on an unsent retry.
+			if q.admitted {
+				w.Resume = f.threads[w.SessionID] != ""
+			}
+
+			w.RequireThread = w.RequireThread || p.Outcome == OutcomeTurnStopped
+			f.retryWork = &w
+		}
+
+		if p.Outcome == OutcomeRecovery {
+			f.unconfirmed = f.pending
+		}
+
+		f.sessionEnded(e.At, p.Outcome, p.CostMissing)
 
 		f.Resumed = nil
 		if f.RunOpen {
@@ -269,10 +423,12 @@ func (f *Facts) apply(e store.Event) {
 		}
 	case ReviewStarted:
 		f.claimed()
-		f.started = e.At
+
+		p := decode[ReviewStartedPayload](e.Payload)
+		f.startPrompt(p.Claim, WorkRequest{SessionID: p.SessionID, Role: RoleReview})
 	case ReviewEnded:
 		p := decode[ReviewEndedPayload](e.Payload)
-		f.sessionEnded(e.At, p.Turns, p.CostMissing)
+		f.sessionEnded(e.At, p.Outcome, p.CostMissing)
 
 		if f.RunOpen {
 			f.reviewEnded(p)
@@ -297,18 +453,37 @@ func (f *Facts) apply(e store.Event) {
 		f.Merged, f.OpenStop = true, nil
 	case Stopped:
 		p := decode[StoppedPayload](e.Payload)
-		f.OpenStop = &StopFact{Reason: p.Reason, Explanation: p.Explanation, Action: p.Action, ResetsAt: p.ResetsAt, At: e.At, Fault: p.Fault}
+		f.OpenStop = &StopFact{Reason: p.Reason, Explanation: p.Explanation, Action: p.Action, ResetsAt: p.ResetsAt, NextCheck: p.NextCheck, At: e.At, Fault: p.Fault}
 
 		if p.Reason == StopSandbox || p.Fault {
 			f.Faults++
 		}
+
+		if !p.NextCheck.IsZero() {
+			f.UsageChecks++
+		}
+
+		f.recordCost(p.CostMissing)
 	}
 
 	if f.RestorePending && !f.RunOpen && !f.Home {
 		// Cleanup belongs to the cancelled run. A fresh draft keeps only lifetime accounting.
 		// The issue a task came from, and its screen, outlive the restore.
-		*f = Facts{CostMissing: f.CostMissing, LastHumanEventID: f.LastHumanEventID, Import: f.Import}
+		*f = Facts{CostMissing: f.CostMissing, ActiveTime: f.ActiveTime, LastHumanEventID: f.LastHumanEventID, Import: f.Import}
 	}
+}
+
+// A confirmed interruption needs a human retry. Otherwise keep an unsent
+// prompt and keep readiness retries in the read-only phase.
+func (q *pendingPrompt) canRetry(outcome string) bool {
+	switch outcome {
+	case OutcomeTurnStopped:
+		return true
+	case OutcomeUnfinished, OutcomeMaxTurns, OutcomeCrashed, OutcomeTimeout, OutcomeEndpointFailed, OutcomeUsageLimit, OutcomePaused, OutcomeRestricted, OutcomeUnsupported, OutcomeEndpoint:
+		return !q.admitted || q.request.Mode == ModeReadiness
+	}
+
+	return false
 }
 
 // Hiding the session before a person's action keeps Decide from stopping again
@@ -326,6 +501,8 @@ func (f *Facts) humanAction(e store.Event) {
 func (f *Facts) clearStop(e store.Event) {
 	f.OpenStop, f.Review.Halt = nil, nil
 	f.Continuations, f.VerifyFixes, f.ReviewFixes, f.Faults, f.CIFixes, f.CommentRuns = 0, 0, 0, 0, 0, 0
+	f.UsageChecks = 0
+	f.pauseAborts, f.retryAfterPause = 0, time.Time{}
 	f.Turns, f.SessionTime, f.LastHumanEventID = 0, 0, e.ID
 
 	if f.PR != nil {
@@ -333,20 +510,38 @@ func (f *Facts) clearStop(e store.Event) {
 	}
 }
 
-// sessionEnded counts a session or review that ended at end: its turns and
-// time toward the budget, and a missing cost. One a fault cut never ends, so it
-// counts nothing.
-func (f *Facts) sessionEnded(end time.Time, turns int, costMissing bool) {
-	f.Turns += turns
-	if !f.started.IsZero() {
-		f.SessionTime += end.Sub(f.started)
+func (f *Facts) sessionEnded(end time.Time, outcome string, costMissing bool) {
+	f.pending = nil
+	f.recordPause(end, outcome == OutcomePaused)
+
+	if outcome == OutcomeReady || outcome == OutcomeDone || outcome == ReviewReviewed {
+		f.UsageChecks = 0
 	}
 
-	if costMissing {
+	f.recordCost(costMissing)
+}
+
+func (f *Facts) recordCost(missing bool) {
+	if missing && !f.unpriced {
 		f.CostMissing++
 	}
 
-	f.started = time.Time{}
+	f.unpriced = false
+}
+
+// A peer's hold may clear between admission and the next decision. Let the
+// first retry through immediately, but space repeated races without charging faults.
+func (f *Facts) recordPause(at time.Time, paused bool) {
+	if !paused {
+		f.pauseAborts, f.retryAfterPause = 0, time.Time{}
+
+		return
+	}
+
+	f.pauseAborts++
+	if f.pauseAborts > 1 {
+		f.retryAfterPause = at.Add(firstFaultWait)
+	}
 }
 
 // claimed closes what an action's claim closes: the open stop, and the
@@ -365,14 +560,22 @@ func (f *Facts) resume(answer string) {
 
 func (f *Facts) sessionStarted(p SessionStartedPayload) {
 	f.claimed()
+	restart := f.retryWork != nil && f.retryWork.SessionID == p.SessionID
+	f.startPrompt(p.Claim, WorkRequest{SessionID: p.SessionID, Role: p.Role, Resume: p.Resume, Mode: p.Mode})
+
+	if restart && f.pending != nil {
+		f.pending.request = *f.retryWork
+	}
+
+	f.retryWork = nil
 
 	if p.Automatic {
-		switch p.Mode {
-		case ModeContinue:
+		switch {
+		case restart || p.Mode == ModeContinue:
 			f.Continuations++
-		case ModeFixVerify:
+		case p.Mode == ModeFixVerify:
 			f.VerifyFixes++
-		case ModeFixReview:
+		case p.Mode == ModeFixReview:
 			f.ReviewFixes++
 		}
 	}
@@ -387,6 +590,45 @@ func (f *Facts) sessionStarted(p SessionStartedPayload) {
 			f.Review.FixRan = true
 		}
 	}
+}
+
+func (f *Facts) startPrompt(c InferenceClaim, w WorkRequest) {
+	if f.Selection == nil || f.Selection.Harness != HarnessCodex || f.Selection.Connection != c.Connection ||
+		c.ID == "" || c.SessionID == "" || c.SessionID != w.SessionID || c.MessageID == "" {
+		f.pending = nil
+
+		return
+	}
+
+	if w.Role == RoleWork && f.worker == "" {
+		f.worker = w.SessionID
+	}
+
+	if q := f.pending; q != nil && q.claim.MessageID == c.MessageID && q.claim.SessionID == c.SessionID {
+		q.claim = c
+
+		return
+	}
+
+	f.pending = &pendingPrompt{claim: c, request: f.withInput(w)}
+}
+
+func (f *Facts) pendingReview() bool {
+	return f.pending != nil && f.pending.request.Role == RoleReview
+}
+
+func (f *Facts) retryKeepsSession() bool {
+	if f.Review.Halt != nil || f.pendingReview() {
+		return true
+	}
+
+	// A cap can prevent the next action after readiness, verification or
+	// review. Retry must still take that action with its original inputs.
+	if f.stoppedFor(StopBudget) || f.stoppedFor(StopTimeout) {
+		return f.Session == nil || f.Session.Outcome == OutcomeDone || f.Session.Outcome == OutcomeReady
+	}
+
+	return f.OpenStop != nil && keepsSession[f.OpenStop.Reason]
 }
 
 // keepsSession are the stops whose retry is no resume.
@@ -456,6 +698,11 @@ func (f *Facts) fixRunStarted(p RunStartedPayload) {
 // goes on with all three. A run that is no fix run forgets them as it starts.
 // The run's reason and requests outlive it too, for the run that replaces it.
 func (f *Facts) resetRun() {
+	f.pending, f.retryWork, f.unconfirmed = nil, nil, nil
+	if f.worker != "" {
+		f.SessionID, f.Role = f.worker, RoleWork
+	}
+
 	f.Prepared, f.PrepareFailure, f.Ecosystems = false, nil, nil
 	f.Session, f.Verify, f.LastVerifyOutput, f.VerifyCommand = nil, "", "", ""
 	f.Assumptions, f.RunHead, f.Replied = nil, "", false

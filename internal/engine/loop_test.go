@@ -401,6 +401,17 @@ type spyStore struct {
 	afterDeps  func(ctx context.Context, taskID int64) // runs after each read of a task's dependencies that succeeded
 }
 
+// Seeded untagged runs stand in for tasks from an older installation.
+// A migration fixture supplies the actual saved defaults instead.
+func (s *spyStore) LegacyAgentSettings(ctx context.Context) (map[string]string, error) {
+	old, err := s.Store.LegacyAgentSettings(ctx)
+	if err == nil && len(old) == 0 {
+		return s.Settings(ctx)
+	}
+
+	return old, err
+}
+
 func (s *spyStore) Append(ctx context.Context, taskID, expectLast int64, events []store.Event, usage []store.Usage) (int64, error) {
 	s.mu.Lock()
 	rival, fail := s.rival, s.failAppend
@@ -720,7 +731,7 @@ func TestLoopHappyPath(t *testing.T) {
 		assert.NotEmpty(t, payloadOf[struct{ Why string }](t, evs[i]).Why, "%s records why", evs[i].Type)
 	}
 
-	assert.Equal(t, engine.RunStartedPayload{Reason: "initial"}, payloadOf[engine.RunStartedPayload](t, evs[0]))
+	assert.Equal(t, initialRun, payloadOf[engine.RunStartedPayload](t, evs[0]))
 	assert.Equal(t, engine.RunExported, payloadOf[engine.RunEndedPayload](t, evs[9]).Outcome)
 
 	work := h.runner.callsOf("work")[0].work
@@ -814,7 +825,7 @@ func TestLoopRedoesInterruptedAction(t *testing.T) {
 			events: []store.Event{
 				ev(engine.RunStarted, `{"reason":"initial"}`), ev(engine.PrepareStarted, ""), ev(engine.Prepared, `{"base_commit":"base123"}`),
 				ev(engine.SessionStarted, `{"mode":"start","session_id":"`+seededSession+`"}`),
-				ev(engine.SessionEnded, `{"outcome":"done","changed":true}`), ev(engine.VerifyStarted, ""),
+				ev(engine.SessionEnded, `{"outcome":"done","changed":true,"head_commit":"head456"}`), ev(engine.VerifyStarted, ""),
 			},
 			starts: []string{"verify"},
 		},
@@ -832,6 +843,11 @@ func TestLoopRedoesInterruptedAction(t *testing.T) {
 			trace := h.runner.trace()
 			require.GreaterOrEqual(t, len(trace), len(tt.starts))
 			assert.Equal(t, tt.starts, trace[:len(tt.starts)])
+
+			if tt.starts[0] == "verify" {
+				assert.Equal(t, "head456", h.lastCall("verify").cfg.Verify.Commit)
+			}
+
 			assert.Zero(t, h.spy.created(), "no second run row")
 
 			for _, c := range h.runner.calls {
@@ -1385,7 +1401,7 @@ func TestLoopRepairsRunRows(t *testing.T) {
 	exportedRun := []store.Event{
 		ev(engine.RunStarted, `{"reason":"initial"}`), ev(engine.PrepareStarted, ""), ev(engine.Prepared, `{"base_commit":"base123"}`),
 		ev(engine.SessionStarted, `{"mode":"start","session_id":"`+seededSession+`"}`),
-		ev(engine.SessionEnded, `{"outcome":"done","changed":true}`), ev(engine.VerifyStarted, ""),
+		ev(engine.SessionEnded, `{"outcome":"done","changed":true,"head_commit":"head456"}`), ev(engine.VerifyStarted, ""),
 		ev(engine.VerifyEnded, `{"result":"passed"}`), ev(engine.ExportStarted, ""), ev(engine.Exported, `{"head_commit":"head456"}`),
 		ev(engine.RunEnded, `{"outcome":"exported"}`),
 	}
@@ -1895,6 +1911,40 @@ func TestLoopClaimConflict(t *testing.T) {
 	})
 }
 
+func TestLoopRedactsRotatedRegistrations(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.selectCodex()
+
+	tokens := []string{"original-token", "rotated-token", "latest-token"}
+	revision, err := h.vault.ReplaceRegistration(ctx, "test", nil, tokens[0], tokens[0])
+	require.NoError(t, err)
+
+	h.runner.onCall = func(c call) {
+		if c.method == "work" {
+			for _, token := range tokens[1:] {
+				revision, err = h.vault.ReplaceRegistration(ctx, "test", revision, token, token)
+				require.NoError(t, err)
+			}
+		}
+	}
+	res := workDone
+	res.Summary = strings.Join(tokens, " ")
+	h.runner.works = []step[engine.WorkResult]{{res: res}}
+	h.runner.progress = []engine.Progress{{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: res.Summary}}}
+	_, err = h.run(ctx)
+	require.NoError(t, err)
+
+	for _, typ := range []string{engine.AgentText, engine.SessionEnded} {
+		events := h.eventsOf(typ)
+		require.Len(t, events, 1)
+
+		for _, token := range tokens {
+			require.NotContains(t, string(events[0].Payload), token)
+		}
+	}
+}
+
 func TestLoopRedactsPayloads(t *testing.T) {
 	for _, secret := range []string{"sk-ant-api03-plainsecretvalue", `sk-ant<api>&"quoted"secret`} {
 		t.Run(secret, func(t *testing.T) {
@@ -2054,7 +2104,7 @@ func TestRunTaskReleasesAtAWait(t *testing.T) {
 	h := newHarness(t)
 
 	limited := false
-	h.loop.Paused = func(int64) engine.Pause {
+	h.loop.Paused = func(int64, *engine.Selection) engine.Pause {
 		if limited {
 			return engine.Pause{LimitedUntil: now.Add(time.Hour)}
 		}
@@ -2284,7 +2334,11 @@ func TestLoopActionCap(t *testing.T) {
 	h := newHarness(t)
 
 	// A usage limit that has reset by the time its stop is released never lets the task rest.
-	h.runner.works = slices.Repeat([]step[engine.WorkResult]{{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit}}}, 100)
+	for i := range 100 {
+		reset := h.clock.Now().Add(time.Duration(i+1) * time.Hour)
+		h.runner.works = append(h.runner.works, step[engine.WorkResult]{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit, ResetsAt: reset}})
+	}
+
 	h.runner.onCall = func(c call) {
 		if c.method == "release" {
 			h.clock.Advance(time.Hour)
@@ -2688,4 +2742,19 @@ func (s *spyStore) ReceiveImage(ctx context.Context, img store.Image, r io.Reade
 	}
 
 	return s.Store.ReceiveImage(ctx, img, r, most)
+}
+
+func TestMissingFrozenCommitStopsBeforeVerify(t *testing.T) {
+	h := newHarness(t)
+	h.selectCodex()
+	h.withPublish()
+	h.runner.works = []step[engine.WorkResult]{{res: engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true}}}
+	status, err := h.run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusBlocked, status)
+	require.Equal(t, engine.StopSandbox, h.lastStop().Reason)
+
+	for _, method := range []string{"verify", "review", "export", "publish"} {
+		require.Empty(t, h.runner.callsOf(method))
+	}
 }
