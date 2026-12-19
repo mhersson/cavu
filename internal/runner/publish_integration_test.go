@@ -31,7 +31,7 @@ const workflowChange = "mkdir -p .github/workflows && echo 'on: push' > .github/
 
 var appAccess = engine.ForgeAccess{AppID: 42, AppKey: forgefake.AppKey()}
 
-// publishFixture is a run prepared from a repository holding notes.txt, whose
+// publishFixture is a run on a repository holding notes.txt, whose
 // one TLS server serves the repository's git under /o/ and a fake forge under
 // /api/. The runner's forge client reaches that server from the host.
 type publishFixture struct {
@@ -47,9 +47,24 @@ type publishFixture struct {
 func newPublishFixture(t *testing.T, access engine.ForgeAccess) *publishFixture {
 	t.Helper()
 
+	px := openPublishFixture(t, access, "")
+	px.c.Verify.Waived = true
+
+	res, err := px.r.Prepare(t.Context(), px.c)
+	require.NoError(t, err)
+	require.Empty(t, res.FailedStep, res.Output)
+
+	px.c.Repo.BaseCommit, px.c.Ecosystems = res.BaseCommit, res.Ecosystems
+
+	return px
+}
+
+func openPublishFixture(t *testing.T, access engine.ForgeAccess, image string) *publishFixture {
+	t.Helper()
+
 	px := &publishFixture{}
 
-	r, c, _ := fixtureRunOn(t, map[string]string{"notes.txt": "first line\n"}, func(bare string) (http.Handler, string) {
+	r, c, _ := fixtureRunIn(t, image, map[string]string{"notes.txt": "first line\n"}, func(bare string) (http.Handler, string) {
 		gitrepo.AllowPush(t, bare)
 		px.bare, px.fake = bare, forgefake.New(t, bare)
 
@@ -84,13 +99,6 @@ func newPublishFixture(t *testing.T, access engine.ForgeAccess) *publishFixture 
 
 	r.forge = client
 	c.Repo.Access = access
-	c.Verify.Waived = true
-
-	res, err := r.Prepare(t.Context(), c)
-	require.NoError(t, err)
-	require.Empty(t, res.FailedStep, res.Output)
-
-	c.Repo.BaseCommit, c.Ecosystems = res.BaseCommit, res.Ecosystems
 	px.r, px.c = r, c
 
 	return px

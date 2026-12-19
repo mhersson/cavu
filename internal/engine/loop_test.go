@@ -825,7 +825,7 @@ func TestLoopRedoesInterruptedAction(t *testing.T) {
 			events: []store.Event{
 				ev(engine.RunStarted, `{"reason":"initial"}`), ev(engine.PrepareStarted, ""), ev(engine.Prepared, `{"base_commit":"base123"}`),
 				ev(engine.SessionStarted, `{"mode":"start","session_id":"`+seededSession+`"}`),
-				ev(engine.SessionEnded, `{"outcome":"done","changed":true}`), ev(engine.VerifyStarted, ""),
+				ev(engine.SessionEnded, `{"outcome":"done","changed":true,"head_commit":"head456"}`), ev(engine.VerifyStarted, ""),
 			},
 			starts: []string{"verify"},
 		},
@@ -843,6 +843,11 @@ func TestLoopRedoesInterruptedAction(t *testing.T) {
 			trace := h.runner.trace()
 			require.GreaterOrEqual(t, len(trace), len(tt.starts))
 			assert.Equal(t, tt.starts, trace[:len(tt.starts)])
+
+			if tt.starts[0] == "verify" {
+				assert.Equal(t, "head456", h.lastCall("verify").cfg.Verify.Commit)
+			}
+
 			assert.Zero(t, h.spy.created(), "no second run row")
 
 			for _, c := range h.runner.calls {
@@ -1396,7 +1401,7 @@ func TestLoopRepairsRunRows(t *testing.T) {
 	exportedRun := []store.Event{
 		ev(engine.RunStarted, `{"reason":"initial"}`), ev(engine.PrepareStarted, ""), ev(engine.Prepared, `{"base_commit":"base123"}`),
 		ev(engine.SessionStarted, `{"mode":"start","session_id":"`+seededSession+`"}`),
-		ev(engine.SessionEnded, `{"outcome":"done","changed":true}`), ev(engine.VerifyStarted, ""),
+		ev(engine.SessionEnded, `{"outcome":"done","changed":true,"head_commit":"head456"}`), ev(engine.VerifyStarted, ""),
 		ev(engine.VerifyEnded, `{"result":"passed"}`), ev(engine.ExportStarted, ""), ev(engine.Exported, `{"head_commit":"head456"}`),
 		ev(engine.RunEnded, `{"outcome":"exported"}`),
 	}
@@ -2699,4 +2704,19 @@ func (s *spyStore) ReceiveImage(ctx context.Context, img store.Image, r io.Reade
 	}
 
 	return s.Store.ReceiveImage(ctx, img, r, most)
+}
+
+func TestMissingFrozenCommitStopsBeforeVerify(t *testing.T) {
+	h := newHarness(t)
+	h.selectCodex()
+	h.withPublish()
+	h.runner.works = []step[engine.WorkResult]{{res: engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true}}}
+	status, err := h.run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, engine.StatusBlocked, status)
+	require.Equal(t, engine.StopSandbox, h.lastStop().Reason)
+
+	for _, method := range []string{"verify", "review", "export", "publish"} {
+		require.Empty(t, h.runner.callsOf(method))
+	}
 }

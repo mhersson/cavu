@@ -170,6 +170,13 @@ func buildBinary(dir, flags string) (string, error) {
 func ResponsesImage(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, host string) string {
 	t.Helper()
 
+	return ResponsesImageWithCA(t, r, agentVersion, agentSHA512, host, nil)
+}
+
+// ResponsesImageWithCA also trusts the test CA serving the fixture repository.
+func ResponsesImageWithCA(t *testing.T, r sandbox.Runtime, agentVersion string, agentSHA512 map[string]string, host string, ca []byte) string {
+	t.Helper()
+
 	name, port, err := net.SplitHostPort(host)
 	require.NoError(t, err)
 	require.Equal(t, "host.docker.internal", name)
@@ -180,7 +187,7 @@ func ResponsesImage(t *testing.T, r sandbox.Runtime, agentVersion string, agentS
 	bin, err := buildBinary(t.TempDir(), "-X github.com/mhersson/cavu/internal/driver/codex.responsesURL=http://"+host+"/v1/responses")
 	require.NoError(t, err)
 
-	return buildImage(t, r, agentVersion, agentSHA512, nil, bin, host)
+	return buildImage(t, r, agentVersion, agentSHA512, ca, bin, host)
 }
 
 // Image builds the sandbox image through BuildImage, trusting ca when it is not

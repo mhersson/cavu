@@ -40,8 +40,6 @@ func (adapter) Probe(ctx context.Context, t proc.Target) (string, error) {
 
 func validateSpec(s driver.Spec) error {
 	switch {
-	case s.NoTools:
-		return errors.New("codex: tool-free sessions are unavailable")
 	case s.Auth.Mode != "subscription" || strings.TrimSpace(s.Model) == "" || s.MaxTurns < 1:
 		return errors.New("codex: select a subscription model and set a positive turn limit")
 	case s.Effort != "" && !versionID.MatchString(s.Effort):
@@ -50,6 +48,11 @@ func validateSpec(s driver.Spec) error {
 		return errors.New("codex: check the prompt and its size")
 	case (s.Resume == "") == (s.SessionID == "") || uuid.Validate(cmp.Or(s.SessionID, s.Resume)) != nil:
 		return errors.New("codex: supply one session UUID")
+	case s.NoTools:
+		if s.MaxTurns != 1 || s.WebTools || s.Resume != "" || s.ThreadID != "" || s.Recover || s.RecoverAdmitted ||
+			len(s.OutputSchema) != 0 || strings.TrimSpace(s.Instructions) == "" {
+			return errors.New("codex: supply a fresh one-turn screen with its instructions and no tools")
+		}
 	case s.MessageID == "" || len(s.MessageID) > 256 || len(s.ThreadID) > 256 || (s.RecoverAdmitted && !s.Recover) ||
 		(s.ThreadID == "" && (s.BindThread == nil || s.Recover || s.Resume != "")):
 		return errors.New("codex: the thread binding or message identity is missing")
@@ -70,9 +73,17 @@ func validateSpec(s driver.Spec) error {
 	return nil
 }
 
+func imageURL(i driver.Image) string {
+	return "data:" + i.Type + ";base64," + base64.StdEncoding.EncodeToString(i.Data)
+}
+
 func (a adapter) Run(ctx context.Context, t proc.Target, s driver.Spec, sink func(driver.Event)) (driver.Result, error) {
 	if err := validateSpec(s); err != nil {
 		return driver.Result{}, err
+	}
+
+	if s.NoTools {
+		return screen(ctx, t, s, sink)
 	}
 
 	schema, err := strictSchema(s.OutputSchema)
@@ -243,7 +254,7 @@ func (r *session) startTurn(ctx context.Context) error {
 	input := make([]object, 0, len(s.Images)+1)
 
 	for _, i := range s.Images {
-		input = append(input, object{"type": "image", "url": "data:" + i.Type + ";base64," + base64.StdEncoding.EncodeToString(i.Data)})
+		input = append(input, object{"type": "image", "url": imageURL(i)})
 	}
 
 	input = append(input, object{"type": "text", "text": s.Prompt})

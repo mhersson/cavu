@@ -2,11 +2,27 @@ package runner
 
 import (
 	"context"
+	"errors"
 
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/proc"
 	"github.com/mhersson/cavu/internal/sandbox"
 )
+
+// Rebuild tracked files without consulting the worker's index, filters or
+// excludes. Keep dependencies ignored by the checked-out tree.
+var restoreFrozen = proc.SandboxOnly(gitFunc + `set -eu
+[ -d .git/objects ] && [ ! -L .git ] || exit 1
+head=$(g rev-parse --verify HEAD)
+[ "$head" = "$1" ] || exit 1
+meta=$(mktemp -d /run/cavu/verify.XXXXXXXX)
+g init -q --bare --template= "$meta"
+export GIT_DIR="$meta" GIT_WORK_TREE=/workspace GIT_OBJECT_DIRECTORY=/workspace/.git/objects
+g read-tree "$1"
+g checkout-index --force --all
+g clean -fdq -e .git/
+extra=$(g ls-files --others --exclude-standard --directory)
+[ -z "$extra" ]`)
 
 // Verify runs the verify command on the frozen work as a command of its own,
 // in an agent container started afresh, so nothing the session left running
@@ -19,6 +35,22 @@ func (r *Runner) Verify(ctx context.Context, c engine.RunConfig) (engine.VerifyR
 	return act(ctx, r, c, sandbox.PhaseAgent, func(ctx context.Context, st *run, mask func(string) string) (engine.VerifyResult, error) {
 		if err := st.restartAgent(ctx); err != nil {
 			return engine.VerifyResult{}, err
+		}
+
+		if c.Verify.Commit != "" {
+			check := proc.Command{
+				Argv: scriptArgv(restoreFrozen, c.Verify.Commit), Dir: workspace,
+				Env: []string{"PATH=/usr/bin:/bin", "HOME=/run/cavu", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"},
+			}
+
+			result, err := st.agent.Run(ctx, check, gitTimeout)
+			if err != nil {
+				return engine.VerifyResult{}, err
+			}
+
+			if result.ExitCode != 0 || result.TimedOut {
+				return engine.VerifyResult{}, errors.New("cannot restore the frozen checkout, inspect the workspace and its Git objects before retrying verification")
+			}
 		}
 
 		res, err := runVerify(ctx, st, c)

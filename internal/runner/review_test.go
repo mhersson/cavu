@@ -403,6 +403,12 @@ func TestReviewResultMapping(t *testing.T) {
 
 			res, err := newFake().workRunner(d).Review(t.Context(), c, tt.r, noProgress)
 			require.NoError(t, err)
+
+			if tt.want.Outcome == engine.ReviewFailed && tt.want.Detail == "" {
+				require.NotEmpty(t, res.Detail)
+				res.Detail = ""
+			}
+
 			assert.Equal(t, tt.want, res)
 		})
 	}

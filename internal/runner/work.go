@@ -230,7 +230,11 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 	}
 
 	res := s.result(dr, w.Mode)
+
 	res.Outcome, res.Detail = s.limited(limit, res.Outcome, res.Detail)
+	if res.Outcome != engine.OutcomeUsageLimit {
+		res.ResetsAt = time.Time{}
+	}
 
 	if res.Outcome == engine.OutcomeDone {
 		if s.c.Harness == engine.HarnessCodex {
@@ -639,9 +643,13 @@ func (s *session) line(l sidecar.Line) {
 		s.proxied[l.Usage.Model] = u
 	case "inference":
 		s.mu.Lock()
-		if s.cut != nil && s.failure == "" {
+		// A screen has a single request. Its proxy failure can arrive
+		// while the helper is exiting and the runner drains the sidecar.
+		if (s.cut != nil || s.c.Claim.Screen) && s.failure == "" {
 			s.failure = l.Error
-			s.cut(errInference)
+			if s.cut != nil {
+				s.cut(errInference)
+			}
 		}
 		s.mu.Unlock()
 	case "budget":

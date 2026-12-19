@@ -34,7 +34,10 @@ func TestReviewReplacesMissingThreadBeforeAdmission(t *testing.T) {
 	}{
 		{"full", fullReview(), passing()},
 		{"scoped", scopedReview(), driver.Result{Reason: driver.ReasonDone, Structured: structured(map[string]any{
-			"verdicts": []map[string]any{{"finding": 1, "addressed": true}, {"finding": 2, "addressed": false}}, "breakage": []any{},
+			"verdicts": []map[string]any{
+				{"finding": 1, "addressed": true, "evidence": "The trim is gone."},
+				{"finding": 2, "addressed": false, "evidence": "No test covers spaces."},
+			}, "breakage": []any{},
 		})}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

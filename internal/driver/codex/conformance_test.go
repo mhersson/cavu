@@ -305,3 +305,23 @@ func checkRequest(t *testing.T, r mockresponses.Request) {
 
 	assert.ElementsMatch(t, []string{"functions.exec", "functions.wait", "functions.request_user_input_async", "functions.send_message_to_user_async", "clock.sleep"}, names)
 }
+
+func TestReadOnlyRejectsEditTool(t *testing.T) {
+	edit := mockresponses.Step{Patch: "*** Begin Patch\n*** Update File: value\n@@\n-17\n+42\n*** End Patch\n"}
+	done := mockresponses.Step{Text: `{"done":true}`}
+	f := setup(t, edit, done, edit, done)
+	command(t, f.up(t, sandbox.PhaseAgent), "git init -q && echo 17 > value")
+	read := f.up(t, sandbox.PhaseReadOnly)
+	a := start(t, read, f.api.Host, false)
+	a.open(t, "")
+	require.JSONEq(t, done.Text, a.finish(t, a.begin(t, "done"), "completed"))
+	a.close(t)
+	command(t, read, `test "$(cat value)" = 17`)
+	write := f.up(t, sandbox.PhaseAgent)
+	b := start(t, write, f.api.Host, false)
+	b.open(t, a.thread)
+	require.JSONEq(t, done.Text, b.finish(t, b.begin(t, "done"), "completed"))
+	b.close(t)
+	command(t, write, `test "$(cat value)" = 42`)
+	require.Len(t, f.api.Requests(), 4)
+}

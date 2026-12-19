@@ -69,7 +69,7 @@ func (r *fakeRunner) Work(ctx context.Context, c engine.RunConfig, w engine.Work
 	}
 
 	if len(r.works) == 0 {
-		return engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, Title: "Done", Turns: 1}, nil
+		return engine.WorkResult{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done", Turns: 1}, nil
 	}
 
 	res := r.works[0]
@@ -347,7 +347,7 @@ func TestReplayAlongsideAnOrdinaryTask(t *testing.T) {
 	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
 	started, release := make(chan struct{}), make(chan struct{})
 	e.runner.works = []engine.WorkResult{
-		{Outcome: engine.OutcomeDone, Changed: true, Title: "Done"},
+		{Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done"},
 		{Outcome: engine.OutcomeBlocked, Questions: []string{"which?"}},
 	}
 	e.runner.beforeWork = func(c engine.RunConfig) {
@@ -517,7 +517,7 @@ func TestReplayRecordsItems(t *testing.T) {
 	e := newEnv(t)
 	src := e.task(t, "one", true, "aaa")
 	e.runner.works = []engine.WorkResult{{
-		Outcome: engine.OutcomeDone, Changed: true, Title: "Done", Turns: 4, CostEstimateUSD: 0.5,
+		Outcome: engine.OutcomeDone, Changed: true, HeadCommit: "head", Title: "Done", Turns: 4, CostEstimateUSD: 0.5,
 		Usage: []store.Usage{
 			{Source: "agent", Model: "model-a", Input: 10, Output: 5, CacheRead: 100, CacheWrite: 20, CostEstimateUSD: 0.25},
 			{Source: "proxy", Model: "model-a", Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, CostEstimateUSD: 0.5},

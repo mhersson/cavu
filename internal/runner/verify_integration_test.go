@@ -74,3 +74,28 @@ func TestVerificationProcessCannotReachNextGrant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, engine.OutcomeDone, work.Outcome, work.Detail)
 }
+
+func TestVerifyChecksFrozenHeadAfterRestart(t *testing.T) {
+	r, c, _ := fixtureRun(t, map[string]string{"notes.txt": "initial\n"})
+	c.Verify.Waived = true
+	prepared, err := r.Prepare(t.Context(), c)
+	require.NoError(t, err)
+	require.Empty(t, prepared.FailedStep, prepared.Output)
+	c.Repo.BaseCommit, c.Ecosystems = prepared.BaseCommit, prepared.Ecosystems
+	c.Verify.Commit, c.Verify.Waived, c.WithoutModel = prepared.BaseCommit, false, true
+
+	c.Verify.Command, c.Verify.Timeout = `test "$(cat notes.txt)" = initial && test ! -e coverage.out && test ! -e hidden && touch /home/agent/verified`, time.Minute
+
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		dirty := `git update-index "$1" notes.txt && echo change > notes.txt &&
+echo hidden >> .git/info/exclude && touch hidden coverage.out`
+		require.Zero(t, runIn(t, r.state(c.RunID), "sh", "-ec", dirty, "sh", flag).ExitCode)
+		res, err := r.Verify(t.Context(), c)
+		require.NoError(t, err)
+		require.Equal(t, engine.ResultPassed, res.Result, res.Output)
+	}
+
+	require.Zero(t, runIn(t, r.state(c.RunID), "git", "-c", "user.name=CAVU", "-c", "user.email=cavu@example.com", "commit", "--allow-empty", "-qm", "other").ExitCode)
+	_, err = r.Verify(t.Context(), c)
+	require.Error(t, err)
+}

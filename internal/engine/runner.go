@@ -37,6 +37,7 @@ type RunConfig struct {
 		EgressHosts   []string
 	}
 	Verify struct {
+		Commit         string // expected frozen HEAD, empty for the baseline
 		Command        string
 		Waived         bool
 		Timeout        time.Duration

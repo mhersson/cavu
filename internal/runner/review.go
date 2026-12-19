@@ -2,8 +2,9 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"slices"
+	"strings"
 
 	"github.com/mhersson/cavu/internal/driver"
 	"github.com/mhersson/cavu/internal/engine"
@@ -136,7 +137,7 @@ func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.R
 			dr.Reason, dr.CostMissing = driver.ReasonRecovery, true
 			dr.Detail = "CAVU could not safely resume the saved review. Inspect the change before merging."
 
-			return s.reviewResult(dr, rq), dr.Usage, nil
+			return s.reviewResult(dr, rq, nil), dr.Usage, nil
 		}
 
 		// The replacement's tmpfs is empty. Restore the frozen diffs and
@@ -161,10 +162,7 @@ func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.R
 		return engine.ReviewResult{Turns: dr.Turns}, dr.Usage, err
 	}
 
-	res := s.reviewResult(dr, rq)
-	res.Outcome, res.Detail = s.limited(limit, res.Outcome, res.Detail)
-
-	return res, dr.Usage, nil
+	return s.reviewResult(dr, rq, limit), dr.Usage, nil
 }
 
 // reviewPrompt is a full review's prompt, or a scoped one's on the findings
@@ -194,11 +192,12 @@ func numberFindings(findings []engine.Finding) []prompts.ReviewFinding {
 	return out
 }
 
-// reviewResult maps how a review session ended: reviewed when its result fits
-// the schema, a session outcome that stops the task, and otherwise failed
-// with the session's detail, so no other outcome reaches the record.
-func (s *session) reviewResult(dr driver.Result, rq engine.ReviewRequest) engine.ReviewResult {
+// A deadline or proxy stop takes precedence over a verdict that arrived late.
+func (s *session) reviewResult(dr driver.Result, rq engine.ReviewRequest, limit error) engine.ReviewResult {
 	res := engine.ReviewResult{Turns: dr.Turns, CostEstimateUSD: dr.CostEstimateUSD, CostMissing: dr.CostMissing, Detail: s.mask(dr.Detail)}
+	if res.Outcome, res.Detail = s.limited(limit, "", res.Detail); res.Outcome != "" {
+		return res
+	}
 
 	if res.Outcome, res.ResetsAt = stopped(dr); res.Outcome != "" {
 		return res
@@ -206,53 +205,97 @@ func (s *session) reviewResult(dr driver.Result, rq engine.ReviewRequest) engine
 
 	res.Outcome = engine.ReviewFailed
 
-	var out struct {
-		Asked, Built *engine.Verdict
-		Findings     []engine.Finding
-		Verdicts     []struct {
-			Finding   int
-			Addressed bool
-		}
-		Breakage []engine.Finding
-	}
-
-	if dr.Reason != driver.ReasonDone || json.Unmarshal(dr.Structured, &out) != nil {
+	if dr.Reason != driver.ReasonDone {
 		return res
 	}
 
+	strict := s.c.Harness == engine.HarnessCodex
 	if scoped(rq) {
-		if out.Verdicts == nil || !severities(out.Breakage) {
+		addressed, breakage := fixVerdicts(dr.Structured, len(rq.Findings), strict)
+		if addressed == nil {
+			res.Detail = "The review did not return valid verdicts for the earlier findings. Check the fix manually."
+
 			return res
 		}
 
-		res.Addressed = make([]bool, len(rq.Findings))
-
-		for _, v := range out.Verdicts {
-			if v.Finding >= 1 && v.Finding <= len(res.Addressed) {
-				res.Addressed[v.Finding-1] = v.Addressed
-			}
-		}
-
-		res.Outcome, res.Findings = engine.ReviewReviewed, maskFindings(s.mask, out.Breakage)
+		res.Outcome, res.Addressed, res.Findings = engine.ReviewReviewed, addressed, maskFindings(s.mask, breakage)
 
 		return res
 	}
 
-	if out.Asked == nil || out.Built == nil || !severities(out.Findings) {
+	// A missing pass must not become a failed verdict and start a fix.
+	type verdict struct {
+		Pass   *bool  `json:"pass"`
+		Reason string `json:"reason"`
+	}
+
+	var out struct {
+		Asked    verdict          `json:"asked"`
+		Built    verdict          `json:"built"`
+		Findings []engine.Finding `json:"findings"`
+	}
+
+	if json.Unmarshal(dr.Structured, &out, json.RejectUnknownMembers(strict)) != nil || !validFindings(out.Findings) ||
+		out.Asked.Pass == nil || out.Built.Pass == nil {
+		res.Detail = "The review did not return two verdicts with valid findings. Check the change manually."
+
 		return res
 	}
 
 	res.Outcome, res.Findings = engine.ReviewReviewed, maskFindings(s.mask, out.Findings)
-	res.Asked = engine.Verdict{Pass: out.Asked.Pass, Reason: s.mask(out.Asked.Reason)}
-	res.Built = engine.Verdict{Pass: out.Built.Pass, Reason: s.mask(out.Built.Reason)}
+	res.Asked = engine.Verdict{Pass: *out.Asked.Pass, Reason: s.mask(out.Asked.Reason)}
+	res.Built = engine.Verdict{Pass: *out.Built.Pass, Reason: s.mask(out.Built.Reason)}
 
 	return res
 }
 
-// severities reports that every finding has one of the three severities.
-func severities(findings []engine.Finding) bool {
-	return !slices.ContainsFunc(findings, func(f engine.Finding) bool {
-		return !slices.Contains([]string{engine.SeverityCritical, engine.SeverityImportant, engine.SeverityMinor}, f.Severity)
+// A strict review must rule on every finding exactly once. Claude may omit
+// findings, which remain open, or mention extra numbers, which are ignored.
+func fixVerdicts(raw []byte, count int, strict bool) ([]bool, []engine.Finding) {
+	var out struct {
+		Verdicts []struct {
+			Finding   int    `json:"finding"`
+			Addressed *bool  `json:"addressed"`
+			Evidence  string `json:"evidence"`
+		} `json:"verdicts"`
+		Breakage []engine.Finding `json:"breakage"`
+	}
+
+	if json.Unmarshal(raw, &out, json.RejectUnknownMembers(strict)) != nil || !validFindings(out.Breakage) ||
+		len(out.Verdicts) == 0 || strict && len(out.Verdicts) != count {
+		return nil, nil
+	}
+
+	addressed, seen := make([]bool, count), make([]bool, count)
+
+	for _, v := range out.Verdicts {
+		if v.Finding < 1 || v.Addressed == nil || strict && strings.TrimSpace(v.Evidence) == "" {
+			return nil, nil
+		}
+
+		if !strict && v.Finding > count {
+			continue
+		}
+
+		i := v.Finding - 1
+		if i >= count || seen[i] {
+			return nil, nil
+		}
+
+		seen[i], addressed[i] = true, *v.Addressed
+	}
+
+	if !slices.Contains(seen, true) {
+		return nil, nil
+	}
+
+	return addressed, out.Breakage
+}
+
+func validFindings(findings []engine.Finding) bool {
+	return findings != nil && !slices.ContainsFunc(findings, func(f engine.Finding) bool {
+		return !slices.Contains([]string{engine.SeverityCritical, engine.SeverityImportant, engine.SeverityMinor}, f.Severity) ||
+			strings.TrimSpace(f.What) == ""
 	})
 }
 

@@ -1054,6 +1054,12 @@ func (p *pass) verify(ctx context.Context, v view, a Action, o openRun) error {
 		return err
 	}
 
+	if v.Facts.Session == nil || v.Facts.Session.HeadCommit == "" {
+		return p.fault(ctx, o, 0, nil, errors.New("the session has no frozen commit to verify, check the runner and restore the task to a draft"))
+	}
+
+	o.cfg.Verify.Commit = v.Facts.Session.HeadCommit
+
 	res, err := p.Runner.Verify(ctx, o.cfg)
 	if err == nil && res.Result == "" {
 		err = errNoVerifyResult

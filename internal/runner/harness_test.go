@@ -436,3 +436,13 @@ func TestRejectIncompleteQuestions(t *testing.T) {
 		require.Empty(t, res.Questions)
 	}
 }
+
+func TestScreenPreservesFailureDuringProxyDrain(t *testing.T) {
+	s := session{c: codexConfig()}
+	s.line(sidecar.Line{Type: "inference", Error: proxy.Revoked})
+	require.Empty(t, s.failure)
+	s.c.Claim.Screen = true
+	s.line(sidecar.Line{Type: "inference", Error: proxy.UsageLimit})
+	s.line(sidecar.Line{Type: "inference", Error: proxy.Revoked})
+	require.Equal(t, proxy.UsageLimit, s.failure)
+}
