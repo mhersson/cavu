@@ -40,6 +40,12 @@ func setup(t *testing.T, steps ...mockresponses.Step) *fixture {
 	image := sandboxtest.Image(t, rt, claudecode.Version, claudecode.SHA512, nil)
 	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt), steps...)
 
+	return openFixture(t, rt, image, api)
+}
+
+func openFixture(t *testing.T, rt sandbox.Runtime, image string, api *mockresponses.Server) *fixture {
+	t.Helper()
+
 	var b [8]byte
 
 	_, _ = rand.Read(b[:])

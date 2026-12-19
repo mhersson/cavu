@@ -141,7 +141,10 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 
 	o.cfg.Agent.MaxTurns, o.cfg.Agent.Timeout = left(v.Snapshot)
 
+	o.cfg.claimInference(RoleReview)
+
 	if err := p.claim(ctx, v, o, draft{ReviewStarted, actorEngine, ReviewStartedPayload{
+		Claim:     o.cfg.Claim,
 		SessionID: r.SessionID, Scoped: a.Scoped, Head: r.Head, Why: a.Why,
 	}}); err != nil {
 		return err
@@ -150,6 +153,10 @@ func (p *pass) review(ctx context.Context, v view, a Action, o openRun) error {
 	add, stop := p.progress(ctx, o.row.ID)
 	res, err := p.Runner.Review(ctx, o.cfg, r, add)
 	p.hold(stop())
+
+	if countErr := p.reconcileTurns(ctx, o.cfg.Claim, &res.Turns); countErr != nil {
+		return countErr
+	}
 
 	if err != nil {
 		return p.fault(ctx, o, res.Turns, runUsage(o.row.ID, res.Usage), err)

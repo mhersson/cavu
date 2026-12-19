@@ -10,6 +10,7 @@ import (
 // RunConfig is everything a runner needs for one run. Serialisable: a
 // networked runner will receive it over the wire.
 type RunConfig struct {
+	Claim                    InferenceClaim
 	WithoutModel             bool   // verify, export and publish need no model route or credentials
 	Harness, Connection      string // selected harness and opaque account reference, never a credential
 	TaskID, RunID, ProjectID int64
@@ -341,6 +342,7 @@ type Issue struct {
 // nothing a session could use beyond its verdict: no project's command,
 // variable or secret. Serialisable.
 type ScreenConfig struct {
+	Claim               InferenceClaim
 	Harness, Connection string
 	InstanceID, Image   string
 	// Repo is where the issue's images come from, read only with Images.

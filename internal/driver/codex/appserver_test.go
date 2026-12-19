@@ -58,6 +58,12 @@ type client struct {
 func start(t *testing.T, c sandbox.Container, host string, screen bool) *client {
 	t.Helper()
 
+	return startWithToken(t, c, host, screen, "dummy")
+}
+
+func startWithToken(t *testing.T, c sandbox.Container, host string, screen bool, token string) *client {
+	t.Helper()
+
 	args := []string{"codex", "app-server", "--listen", "stdio://"}
 	for _, setting := range []string{
 		fmt.Sprintf("model=%q", model), `model_provider="cavu"`, `model_providers.cavu.name="CAVU"`,
@@ -73,7 +79,7 @@ func start(t *testing.T, c sandbox.Container, host string, screen bool) *client 
 	}
 
 	env := []string{
-		"HOME=/home/agent", "CODEX_HOME=/home/agent/.codex", "CAVU_TOKEN=dummy",
+		"HOME=/home/agent", "CODEX_HOME=/home/agent/.codex", "CAVU_TOKEN=" + token, "NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost",
 		"HTTP_PROXY=" + sandbox.BridgeURL, "HTTPS_PROXY=" + sandbox.BridgeURL, "http_proxy=" + sandbox.BridgeURL, "https_proxy=" + sandbox.BridgeURL,
 	}
 	p, err := c.Start(t.Context(), proc.Command{Argv: args, Env: env, Dir: "/workspace"})

@@ -2,6 +2,7 @@
 package mockresponses
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 
 // Step answers one admitted request with a tool call, text or a held stream.
 type Step struct {
+	Credential  string
 	Command     string
 	Text        string
 	Hold        chan struct{}
@@ -65,12 +67,12 @@ func (s *Server) Requests() []Request {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	req := Request{Path: r.URL.RequestURI()}
-	valid := r.Method == "POST" && req.Path == "/v1/responses" && r.Header.Get("Authorization") == "Bearer dummy" && r.Header.Get("Upgrade") == "" &&
+	valid := r.Method == "POST" && req.Path == "/v1/responses" && r.Header.Get("Upgrade") == "" &&
 		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req.Body) == nil
 
 	s.mu.Lock()
 	n := len(s.requests) + 1
-	req.Admitted = valid && len(s.steps) > 0
+	req.Admitted = valid && len(s.steps) > 0 && r.Header.Get("Authorization") == "Bearer "+cmp.Or(s.steps[0].Credential, "dummy")
 	s.requests = append(s.requests, req)
 
 	var step Step

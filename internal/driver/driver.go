@@ -52,7 +52,7 @@ type Auth struct {
 	Mode       string // "subscription" or "key"
 	Token      string // the subscription token, or the stand-in token
 	Connection string // opaque reference to the subscription account, when bound
-	BaseURL    string // key mode: the bridge address
+	BaseURL    string // the bridge address for proxied inference
 }
 
 // Spec describes one session.

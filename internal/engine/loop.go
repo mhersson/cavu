@@ -865,8 +865,11 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 		w.Comments = requested(v.Facts.PR.Seen, a.Requests)
 	}
 
+	o.cfg.claimInference(w.Role)
+
 	if err := p.claim(ctx, v, o, draft{SessionStarted, actorEngine, SessionStartedPayload{
-		Mode: w.Mode, SessionID: w.SessionID, Resume: w.Resume, Automatic: a.Automatic, Role: w.Role, Why: a.Why,
+		Claim: o.cfg.Claim,
+		Mode:  w.Mode, SessionID: w.SessionID, Resume: w.Resume, Automatic: a.Automatic, Role: w.Role, Why: a.Why,
 	}}); err != nil {
 		return err
 	}
@@ -881,6 +884,10 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 	add, stop := p.progress(ctx, o.row.ID)
 	res, err := p.Runner.Work(ctx, o.cfg, w, add)
 	p.hold(stop())
+
+	if countErr := p.reconcileTurns(ctx, o.cfg.Claim, &res.Turns); countErr != nil {
+		return countErr
+	}
 
 	if err != nil {
 		return p.fault(ctx, o, res.Turns, runUsage(o.row.ID, res.Usage), err)
@@ -1101,7 +1108,7 @@ func writeArtifact(dir, name string, data []byte) (string, error) {
 // on a session_cut event, the claim stays pending and the next RunTask redoes it.
 func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Usage, cause error) error {
 	if err := ctx.Err(); err != nil {
-		if len(usage) == 0 {
+		if len(usage) == 0 && o.cfg.Claim.ID == "" {
 			return err
 		}
 

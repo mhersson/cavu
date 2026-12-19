@@ -11,7 +11,9 @@ import (
 
 	"github.com/mhersson/cavu/internal/driver"
 	"github.com/mhersson/cavu/internal/engine"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/sandbox"
+	"github.com/mhersson/cavu/internal/sidecar"
 )
 
 type otherAgent struct{ *fakeAgent }
@@ -26,7 +28,14 @@ func codexConfig() engine.RunConfig {
 	c.Harness, c.Connection = engine.HarnessCodex, "account-1"
 	c.Endpoint.Mode, c.Endpoint.Credential, c.Endpoint.URL, c.Endpoint.AuthHeader = "subscription", "", "", ""
 
+	c.Agent.Review.Model = c.Agent.Model
+	c.Claim = engine.InferenceClaim{ID: "work", TaskID: c.TaskID, RunID: c.RunID, Model: c.Agent.Model, Connection: c.Connection, Limit: c.Agent.MaxTurns}
+
 	return c
+}
+
+func fakeInference(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error) {
+	return func(context.Context, int) proxy.Authorization { return proxy.Authorization{Token: "synthetic-access"} }, nil
 }
 
 func TestConcurrentHarnesses(t *testing.T) {
@@ -44,6 +53,7 @@ func TestConcurrentHarnesses(t *testing.T) {
 	other := otherAgent{&fakeAgent{results: []driver.Result{readyResult()}, during: during}}
 	installed := Drivers{ClaudeCode: claude, Codex: other}
 	r := NewWithDrivers(sandbox.Runtime{}, installed, nil)
+	r.OpenInference = fakeInference
 	installed.Codex = nil
 
 	old, next := workConfig(), codexConfig()
@@ -84,9 +94,13 @@ func TestConcurrentHarnesses(t *testing.T) {
 	assert.Equal(t, claude.specs[0].Model, other.specs[0].Model)
 	assert.Equal(t, home+"/.fake", claude.specs[0].ConfigDir)
 	assert.Equal(t, home+"/.other", other.specs[0].ConfigDir)
-	assert.Equal(t, driver.Auth{Mode: "subscription", Connection: next.Connection}, other.specs[0].Auth)
+	assert.Equal(t, next.Connection, other.specs[0].Auth.Connection)
 	require.Len(t, first.ups, 1)
-	require.Len(t, second.ups, 1)
+	require.Len(t, second.ups, 3)
+	require.Nil(t, second.ups[0].req.Inference)
+	require.NotNil(t, second.ups[1].req.Inference)
+	require.Equal(t, other.specs[0].Auth.Token, second.ups[1].req.Inference.StandIn)
+	require.Nil(t, second.ups[2].req.Inference)
 	require.NotNil(t, first.ups[0].req.Model)
 	assert.Equal(t, first.ups[0].req.Model.StandIn, claude.specs[0].Auth.Token)
 	assert.NotContains(t, first.ups[0].req.AllowHosts, "other.example")
@@ -108,6 +122,7 @@ func TestScreenAndReviewUseSelectedHarness(t *testing.T) {
 		},
 	}}
 	r := NewWithDrivers(sandbox.Runtime{}, Drivers{Codex: other}, nil)
+	r.OpenInference = fakeInference
 	r.open = reviewed().runner().open
 
 	var progress []engine.Progress
@@ -118,19 +133,25 @@ func TestScreenAndReviewUseSelectedHarness(t *testing.T) {
 
 	sc := screenConfig()
 	sc.Harness, sc.Connection, sc.Endpoint = c.Harness, c.Connection, c.Endpoint
+	sc.Claim = engine.InferenceClaim{ID: "screen", TaskID: c.TaskID, Connection: c.Connection, Model: sc.Agent.Model, Limit: 1, Screen: true}
 	f := newFake()
 	r.open = f.runner().open
 	res, err := r.Screen(t.Context(), sc)
 	require.NoError(t, err)
 	assert.Equal(t, "9.8.7", res.Version)
-	require.Len(t, f.ups, 1)
+	require.Len(t, f.ups, 2)
+	require.True(t, f.ups[1].req.Inference.Screen)
+	require.Equal(t, 1, f.ups[1].req.Inference.Limit)
 	assert.Equal(t, []string{"other.example"}, f.ups[0].req.AllowHosts)
 	require.Len(t, other.specs, 2)
 	assert.True(t, other.specs[1].NoTools)
 
 	for _, spec := range other.specs {
 		assert.Equal(t, home+"/.other", spec.ConfigDir)
-		assert.Equal(t, driver.Auth{Mode: "subscription", Connection: c.Connection}, spec.Auth)
+		assert.Equal(t, c.Connection, spec.Auth.Connection)
+		assert.Equal(t, sandbox.BridgeURL, spec.Auth.BaseURL)
+		assert.NotEmpty(t, spec.Auth.Token)
+		assert.NotEqual(t, "synthetic-access", spec.Auth.Token)
 	}
 }
 
@@ -205,4 +226,82 @@ func TestVerificationDropsModelAccessUntilTheNextSession(t *testing.T) {
 	assert.Nil(t, f.ups[1].req.Model)
 	assert.Nil(t, f.ups[1].req.Budget)
 	assert.NotNil(t, f.ups[2].req.Model)
+}
+
+func TestGrantRevocationAndNewInvocation(t *testing.T) {
+	f, c := newFake(), codexConfig()
+	d := &fakeAgent{results: []driver.Result{readyResult()}}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+
+	var previous sidecar.ProxyRequest
+
+	d.during = func(ctx context.Context, _ func(driver.Event)) {
+		req := f.ups[len(f.ups)-1].req
+		require.NotNil(t, req.Inference)
+		require.True(t, req.Guarded)
+		require.Equal(t, c.Agent.Model, req.Inference.Model)
+		require.Equal(t, c.Agent.MaxTurns, req.Inference.Limit)
+		require.Equal(t, d.specs[len(d.specs)-1].Auth.Token, req.Inference.StandIn)
+
+		if previous.Authorize != nil {
+			assert.NotEqual(t, previous.Inference.StandIn, req.Inference.StandIn)
+			assert.Equal(t, proxy.Revoked, previous.Authorize(ctx, 2).Failure)
+		}
+
+		require.Equal(t, proxy.Revoked, req.Authorize(ctx, 2).Failure)
+		require.Equal(t, "synthetic-access", req.Authorize(ctx, 1).Token)
+		require.Equal(t, proxy.Revoked, req.Authorize(ctx, 1).Failure)
+		previous = req
+	}
+
+	for _, id := range []string{"first", "second"} {
+		c.Claim.ID = id
+		res, err := r.Work(t.Context(), c, readinessWork, noProgress)
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Turns)
+		assert.Equal(t, proxy.Revoked, previous.Authorize(t.Context(), 2).Failure)
+		require.Nil(t, f.ups[len(f.ups)-1].req.Inference)
+	}
+}
+
+func TestInferenceRefusalOverridesDriverSuccess(t *testing.T) {
+	for reason, outcome := range map[string]string{proxy.LimitReached: engine.OutcomeMaxTurns, proxy.UsageLimit: engine.OutcomeUsageLimit, proxy.Reconnect: engine.OutcomeEndpoint, proxy.Unavailable: engine.OutcomeEndpointFailed} {
+		f, c := newFake(), codexConfig()
+		d := &fakeAgent{results: []driver.Result{readyResult()}}
+		r := f.runner()
+		r.drivers.Codex = otherAgent{d}
+		r.OpenInference = fakeInference
+		d.during = func(ctx context.Context, _ func(driver.Event)) {
+			f.lines(sidecar.Line{Type: "usage", Usage: &proxy.Usage{Model: c.Agent.Model, Input: 3, CacheRead: 2, Output: 1}})
+			f.lines(sidecar.Line{Type: "inference", Error: reason})
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		}
+		res, err := r.Work(t.Context(), c, readinessWork, noProgress)
+		require.NoError(t, err)
+		assert.Equal(t, outcome, res.Outcome)
+		require.Len(t, res.Usage, 1)
+		assert.Equal(t, "subscription", res.Usage[0].Source)
+		assert.EqualValues(t, 3, res.Usage[0].Input)
+		assert.EqualValues(t, 2, res.Usage[0].CacheRead)
+		assert.EqualValues(t, 1, res.Usage[0].Output)
+	}
+}
+
+func TestFreshGrantAfterRefusedResume(t *testing.T) {
+	f, c := newFake(), codexConfig()
+	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonResumeRefused}, {Reason: driver.ReasonInterrupted}}}
+	r := f.runner()
+	r.drivers.Codex = otherAgent{d}
+	r.OpenInference = fakeInference
+	d.during = func(context.Context, func(driver.Event)) {
+		if len(d.specs) == 2 {
+			require.Contains(t, f.calls(), "restart")
+			require.NotEqual(t, d.specs[0].Auth.Token, d.specs[1].Auth.Token)
+		}
+	}
+	_, err := r.Work(t.Context(), c, engine.WorkRequest{SessionID: sessionUUID, Resume: true, Mode: engine.ModeContinue}, noProgress)
+	require.NoError(t, err)
+	require.Len(t, d.specs, 2)
 }

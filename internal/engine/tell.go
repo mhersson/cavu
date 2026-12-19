@@ -82,6 +82,8 @@ func EventText(e store.Event) string {
 		p := decode[AgentToolPayload](e.Payload)
 
 		return p.Name + " " + p.Summary
+	case TurnReserved:
+		return fmt.Sprintf("Admitted model request %d", decode[TurnReservedPayload](e.Payload).Sequence)
 	case SessionStarted:
 		return decode[SessionStartedPayload](e.Payload).Mode
 	case SessionEnded:

@@ -20,6 +20,7 @@ import (
 	"github.com/mhersson/cavu/internal/env"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/proc"
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/redact"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/mhersson/cavu/internal/sidecar"
@@ -62,11 +63,13 @@ var noProxyEnv = []string{"NO_PROXY=" + loopback, "no_proxy=" + loopback}
 
 // Runner carries out the engine's actions over a container runtime.
 type Runner struct {
-	rt      sandbox.Runtime
-	drivers Drivers
-	forge   *forge.Client
-	labels  map[string]string // added to every container and volume; tests set it
-	open    func(sandbox.Options) (sandboxer, error)
+	// OpenInference issues an invocation-scoped grant for the trusted proxy.
+	OpenInference func(context.Context, string, engine.InferenceClaim) (proxy.Authorize, error)
+	rt            sandbox.Runtime
+	drivers       Drivers
+	forge         *forge.Client
+	labels        map[string]string // added to every container and volume; tests set it
+	open          func(sandbox.Options) (sandboxer, error)
 
 	mu sync.Mutex
 	// runs holds only runs whose volumes are in place and whose ecosystems
@@ -491,7 +494,13 @@ func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox
 	// starts anew, and so does whatever ran in it.
 	st.kept = st.agent != nil && st.phase == phase
 
+	// A sidecar swap alone leaves verification processes running.
+	fresh := st.kept && harness == engine.HarnessCodex && !c.WithoutModel
 	if live && st.phase == phase {
+		if fresh {
+			return st.restartAgent(ctx)
+		}
+
 		return nil
 	}
 
@@ -525,6 +534,9 @@ func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox
 	}
 
 	st.agent, st.phase = a, phase
+	if fresh {
+		return st.restartAgent(ctx)
+	}
 
 	return nil
 }

@@ -20,7 +20,7 @@ type Event struct {
 // Usage is token and cost accounting for one source and model within a run.
 type Usage struct {
 	RunID                                int64
-	Source                               string // "proxy" or "agent"
+	Source                               string // "proxy", "agent" or "subscription"
 	Model                                string
 	Input, Output, CacheRead, CacheWrite int64
 	CostEstimateUSD                      float64

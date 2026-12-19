@@ -1,4 +1,4 @@
-// Package codex identifies the pinned Codex executable in the sandbox.
+// Package codex adapts the pinned Codex executable and ChatGPT authorization to CAVU.
 package codex
 
 import (

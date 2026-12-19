@@ -126,6 +126,15 @@ func imagePaths(c engine.RunConfig) []string {
 	return paths
 }
 
+func copyImages(ctx context.Context, st *run, c engine.RunConfig) error {
+	images := map[string][]byte{}
+	for i, p := range imagePaths(c) {
+		images[p] = c.Task.Images[i].Data
+	}
+
+	return st.agent.CopyIn(ctx, images)
+}
+
 // runSession copies the task's images into the session's container, builds a
 // session, runs it with the sidecar's lines watched, sends the count of each
 // host the proxy refused more than once in it, and returns its result with the
@@ -133,12 +142,7 @@ func imagePaths(c engine.RunConfig) []string {
 // recorded. A resumed session gets the images again: its container's tmpfs
 // may not be the one it first read them in.
 func runSession[T any](ctx context.Context, st *run, c engine.RunConfig, mask func(string) string, progress func(engine.Progress), do func(*session) (T, []driver.Usage, error)) (T, []store.Usage, error) {
-	images := map[string][]byte{}
-	for i, p := range imagePaths(c) {
-		images[p] = c.Task.Images[i].Data
-	}
-
-	if err := st.agent.CopyIn(ctx, images); err != nil {
+	if err := copyImages(ctx, st, c); err != nil {
 		var zero T
 
 		return zero, nil, err
@@ -168,7 +172,9 @@ type session struct {
 	mask     func(string) string
 	progress func(engine.Progress)
 	version  string
-	proxied  map[string]store.Usage       // key mode: the usage lines' sums per model
+	admitted int
+	failure  string
+	proxied  map[string]store.Usage       // the proxy's sums per model
 	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
 
 	mu  sync.Mutex
@@ -197,6 +203,16 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 
 	dr, limit, err := s.drive(ctx, spec)
 	if err == nil && dr.Reason == driver.ReasonResumeRefused {
+		if s.c.Harness == engine.HarnessCodex {
+			if err := s.st.replaceAgent(ctx); err != nil {
+				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+			}
+
+			if err := copyImages(ctx, s.st, s.c); err != nil {
+				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+			}
+		}
+
 		// A new session under the engine's id, which every later step resumes.
 		if spec, err = s.spec(engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}, ""); err == nil {
 			dr, limit, err = s.drive(ctx, spec)
@@ -211,6 +227,12 @@ func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (e
 	res.Outcome, res.Detail = s.limited(limit, res.Outcome, res.Detail)
 
 	if res.Outcome == engine.OutcomeDone {
+		if s.c.Harness == engine.HarnessCodex {
+			if err := s.st.replaceAgent(ctx); err != nil {
+				return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
+			}
+		}
+
 		if err := s.freeze(ctx, &res); err != nil {
 			return engine.WorkResult{Turns: dr.Turns}, dr.Usage, err
 		}
@@ -234,7 +256,11 @@ func (s *session) drive(ctx context.Context, spec driver.Spec) (dr driver.Result
 	s.cut = cut
 	s.mu.Unlock()
 
-	dr, err = s.st.driver.Run(sctx, s.st.agent, spec, s.event)
+	if s.c.Harness == engine.HarnessCodex {
+		dr, err = s.runGranted(sctx, spec)
+	} else {
+		dr, err = s.st.driver.Run(sctx, s.st.agent, spec, s.event)
+	}
 
 	// A budget line from here on leaves the result as it is.
 	s.mu.Lock()
@@ -246,7 +272,7 @@ func (s *session) drive(ctx context.Context, spec driver.Spec) (dr driver.Result
 	case ctx.Err() != nil:
 		return dr, nil, ctx.Err()
 	case err != nil:
-		return driver.Result{}, nil, err
+		return dr, nil, err
 	}
 
 	return dr, limit, nil
@@ -335,7 +361,7 @@ func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driv
 // stand-in its model route takes in place of the credential.
 func agentProxy(c engine.RunConfig, ecosystems []string, d driver.Driver) (sidecar.ProxyRequest, string) {
 	if c.WithoutModel {
-		return sidecar.ProxyRequest{AllowHosts: allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts)}, ""
+		return sidecar.ProxyRequest{AllowHosts: allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts), Guarded: c.Harness == engine.HarnessCodex}, ""
 	}
 
 	return modelProxy(c, allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts, d.Hosts(c.Endpoint.Mode)))
@@ -344,7 +370,7 @@ func agentProxy(c engine.RunConfig, ecosystems []string, d driver.Driver) (sidec
 // modelProxy is a proxy request that allows hosts and, in key mode, routes
 // model calls under c's budget, with the stand-in its route takes.
 func modelProxy(c engine.RunConfig, hosts []string) (sidecar.ProxyRequest, string) {
-	req := sidecar.ProxyRequest{AllowHosts: hosts}
+	req := sidecar.ProxyRequest{AllowHosts: hosts, Guarded: c.Harness == engine.HarnessCodex}
 	if c.Endpoint.Mode != modeKey {
 		return req, ""
 	}
@@ -503,6 +529,13 @@ func (s *session) line(l sidecar.Line) {
 		u.Input, u.Output = u.Input+l.Usage.Input, u.Output+l.Usage.Output
 		u.CacheRead, u.CacheWrite = u.CacheRead+l.Usage.CacheRead, u.CacheWrite+l.Usage.CacheWrite
 		s.proxied[l.Usage.Model] = u
+	case "inference":
+		s.mu.Lock()
+		if s.cut != nil && s.failure == "" {
+			s.failure = l.Error
+			s.cut(errInference)
+		}
+		s.mu.Unlock()
 	case "budget":
 		s.mu.Lock()
 		if s.cut != nil {
@@ -645,10 +678,20 @@ func lastCommit(out string) string {
 	return ""
 }
 
-// usage is the session's rows: in key mode the proxy's count of every model
-// call, otherwise the agent's own totals; the costs are the agent's estimates.
+// A resumed thread's totals can include earlier calls. Count each Codex
+// response at the proxy and keep it out of paid gateway accounting.
 func (s *session) usage(totals []driver.Usage) []store.Usage {
 	var rows []store.Usage
+
+	if s.c.Harness == engine.HarnessCodex {
+		for _, model := range slices.Sorted(maps.Keys(s.proxied)) {
+			u := s.proxied[model]
+			u.Source, u.Model = "subscription", s.mask(model)
+			rows = append(rows, u)
+		}
+
+		return rows
+	}
 
 	if s.c.Endpoint.Mode != modeKey {
 		// The engine masks event payloads, not usage rows.

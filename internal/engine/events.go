@@ -18,6 +18,7 @@ const (
 	PrepareStarted  = "prepare_started"  // engine
 	Prepared        = "prepared"         // runner
 	PrepareFailed   = "prepare_failed"   // runner
+	TurnReserved    = "turn_reserved"    // engine
 	SessionStarted  = "session_started"  // engine
 	AgentStarted    = "agent_started"    // runner
 	AgentText       = "agent_text"       // agent
@@ -167,7 +168,14 @@ type (
 		Output string `json:"output"`
 	}
 
+	TurnReservedPayload struct {
+		ClaimID  string `json:"claim_id"`
+		Sequence int    `json:"sequence"`
+	}
+
 	SessionStartedPayload struct {
+		Claim InferenceClaim `json:"claim,omitzero"`
+
 		Mode      string `json:"mode"`
 		SessionID string `json:"session_id"`
 		Resume    bool   `json:"resume"`
@@ -201,7 +209,7 @@ type (
 	}
 
 	// SessionCutPayload is the payload of the event that carries the usage of a
-	// session or review its caller cut. Reduce does not read it.
+	// session or review its caller cut. End events share its turn field.
 	SessionCutPayload struct {
 		Turns int `json:"turns"`
 	}
@@ -236,6 +244,8 @@ type (
 	}
 
 	ReviewStartedPayload struct {
+		Claim InferenceClaim `json:"claim,omitzero"`
+
 		SessionID string `json:"session_id"`
 		Scoped    bool   `json:"scoped"`
 		Head      string `json:"head"`
@@ -354,6 +364,8 @@ type (
 	}
 
 	ScreenStartedPayload struct {
+		Claim InferenceClaim `json:"claim,omitzero"`
+
 		Selection *Selection `json:"selection,omitempty"`
 		Images    bool       `json:"images"` // the issue's images are fetched and screened
 		Why       string     `json:"why"`

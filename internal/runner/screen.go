@@ -124,7 +124,7 @@ func screenRunConfig(c engine.ScreenConfig) engine.RunConfig {
 	var rc engine.RunConfig
 
 	rc.InstanceID, rc.Image = c.InstanceID, c.Image
-	rc.Harness, rc.Connection = c.Harness, c.Connection
+	rc.Harness, rc.Connection, rc.Claim = c.Harness, c.Connection, c.Claim
 	rc.Repo.URL, rc.Repo.Access = c.Repo.URL, c.Repo.Access
 	rc.Endpoint = c.Endpoint
 	rc.Agent.Model, rc.Agent.Effort = c.Agent.Model, c.Agent.Effort

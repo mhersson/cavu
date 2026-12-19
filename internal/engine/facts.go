@@ -111,30 +111,60 @@ type Resume struct {
 
 // Reduce folds a task's events, oldest first, into its facts in one pass.
 func Reduce(events []store.Event) Facts {
-	var f Facts
+	var (
+		f     Facts
+		meter turnMeter
+	)
 
 	for _, e := range events {
+		f.Turns += meter.charge(e)
 		f.apply(e)
 	}
 
 	return f
 }
 
+// Codex spends turns at admission, even if the session has no end. An
+// issue screen has no run and spends only its own allowance.
+type turnMeter struct {
+	reserved bool
+}
+
+func (m *turnMeter) charge(e store.Event) int {
+	switch e.Type {
+	case SessionStarted, ReviewStarted:
+		m.reserved = false
+	case TurnReserved:
+		if e.RunID != 0 {
+			m.reserved = true
+
+			return 1
+		}
+	case SessionEnded, ReviewEnded:
+		if !m.reserved {
+			return decode[SessionCutPayload](e.Payload).Turns
+		}
+	}
+
+	return 0
+}
+
 // TurnsAndDuration counts lifetime turns and the elapsed time of the latest start.
 // Time spent back in draft does not extend the cancelled attempt.
 func TurnsAndDuration(events []store.Event) (turns int, d time.Duration) {
-	var started time.Time
+	var (
+		started time.Time
+		meter   turnMeter
+	)
 
 	for _, e := range events {
+		turns += meter.charge(e)
+
 		switch e.Type {
 		case TaskStarted:
 			started = e.At
 		case HumanRestored:
 			started = time.Time{}
-		case SessionEnded:
-			turns += decode[SessionEndedPayload](e.Payload).Turns
-		case ReviewEnded:
-			turns += decode[ReviewEndedPayload](e.Payload).Turns
 		}
 
 		if !started.IsZero() {
@@ -217,7 +247,7 @@ func (f *Facts) apply(e store.Event) {
 		f.Home = false
 	case BatchJoined, BatchLeft:
 		f.inBatch = e.Type == BatchJoined
-	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved:
+	case IssueImported, ScreenStarted, ScreenEnded, ScreenRetried, IssueApproved, TurnReserved:
 		f.imported(e)
 	case IssueDismissed:
 		f.imported(e)
@@ -249,7 +279,7 @@ func (f *Facts) apply(e store.Event) {
 		f.started = e.At
 	case SessionEnded:
 		p := decode[SessionEndedPayload](e.Payload)
-		f.sessionEnded(e.At, p.Turns, p.CostMissing)
+		f.sessionEnded(e.At, p.CostMissing)
 
 		f.Resumed = nil
 		if f.RunOpen {
@@ -277,7 +307,7 @@ func (f *Facts) apply(e store.Event) {
 		f.started = e.At
 	case ReviewEnded:
 		p := decode[ReviewEndedPayload](e.Payload)
-		f.sessionEnded(e.At, p.Turns, p.CostMissing)
+		f.sessionEnded(e.At, p.CostMissing)
 
 		if f.RunOpen {
 			f.reviewEnded(p)
@@ -338,11 +368,7 @@ func (f *Facts) clearStop(e store.Event) {
 	}
 }
 
-// sessionEnded counts a session or review that ended at end: its turns and
-// time toward the budget, and a missing cost. One a fault cut never ends, so it
-// counts nothing.
-func (f *Facts) sessionEnded(end time.Time, turns int, costMissing bool) {
-	f.Turns += turns
+func (f *Facts) sessionEnded(end time.Time, costMissing bool) {
 	if !f.started.IsZero() {
 		f.SessionTime += end.Sub(f.started)
 	}

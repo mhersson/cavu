@@ -58,6 +58,7 @@ type ImportFact struct {
 	State       string    // one of the Import states
 	Trigger     string    // a flag's: what in the issue set it off
 	FlaggedAt   time.Time // when the screen flagged it
+	screenTurns int
 	Screening   bool      // a screen started and its end is not recorded
 	Failures    int       // screens in a row that gave no verdict, since the import or a person's retry
 	Failure     string    // why the newest of them gave none
@@ -131,7 +132,12 @@ func (f *Facts) imported(e store.Event) {
 	}
 
 	switch e.Type {
+	case TurnReserved:
+		if im.Screening && e.RunID == 0 {
+			im.screenTurns++
+		}
 	case ScreenStarted:
+		im.screenTurns = 0
 		im.Screening = im.State == ImportScreening
 	case ScreenEnded:
 		if im.State != ImportScreening {
@@ -370,7 +376,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	}
 
 	if f.Import.Screening {
-		return pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Detail: screenCut}})
+		return pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Detail: screenCut, Turns: f.Import.screenTurns}})
 	}
 
 	p, err := l.Store.Project(ctx, t.ProjectID)
@@ -417,11 +423,17 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 		why = "screening the issue's text and images"
 	}
 
-	if err := pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenStarted, actorEngine, ScreenStartedPayload{Selection: selection, Images: c.Images, Why: why}}); err != nil {
+	c.claimInference(taskID)
+
+	if err := pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenStarted, actorEngine, ScreenStartedPayload{Claim: c.Claim, Selection: selection, Images: c.Images, Why: why}}); err != nil {
 		return err
 	}
 
 	res, err := l.Runner.Screen(ctx, *c)
+	if countErr := l.reconcileTurns(ctx, c.Claim, &res.Turns); countErr != nil {
+		return countErr
+	}
+
 	if !c.Images {
 		res.Images = nil // the project asked for none
 	}

@@ -38,6 +38,10 @@ func (st *run) restartAgent(ctx context.Context) error {
 		return nil
 	}
 
+	return st.replaceAgent(ctx)
+}
+
+func (st *run) replaceAgent(ctx context.Context) error {
 	st.agent = nil
 
 	a, err := st.sb.Restart(ctx)

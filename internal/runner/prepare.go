@@ -305,6 +305,7 @@ func (p *preparation) setup(ctx context.Context, det env.Detection) (*stepFailur
 
 	req := sidecar.ProxyRequest{
 		AllowHosts: allowlist(env.SetupHosts(det.Ecosystems), p.c.Setup.EgressHosts),
+		Guarded:    p.c.Harness == engine.HarnessCodex,
 	}
 
 	sc, err := p.st.up(ctx, sandbox.PhaseSetup, req)

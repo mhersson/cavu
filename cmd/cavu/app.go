@@ -398,7 +398,11 @@ func (a *app) checkImage(ctx context.Context, rt containerRuntime) error {
 // loop is the engine over rt's runner, on the image actions names.
 func (a *app) loop(rt containerRuntime) *engine.Loop {
 	l := a.actions()
+
 	l.Runner = rt.Runner()
+	if r, ok := l.Runner.(*runner.Runner); ok {
+		r.OpenInference = a.openInference
+	}
 
 	return l
 }

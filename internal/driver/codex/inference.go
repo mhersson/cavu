@@ -1,0 +1,255 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mhersson/cavu/internal/proxy"
+)
+
+// The integration binary links a scripted endpoint here. There is no
+// runtime override, including in a replay or a project's environment.
+var responsesURL = oauthResource + "/responses"
+
+const requestLimit = 64 << 20 // Up to 32 MiB of task images, base64 encoded, plus history.
+
+// BlockHost keeps a project wildcard from opening a second model route.
+func BlockHost(host string) bool {
+	for _, domain := range []string{"openai.com", "chatgpt.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+
+	return false
+}
+
+type inferenceRoute struct {
+	policy    proxy.Policy
+	authorize proxy.Authorize
+	usage     func(proxy.Usage)
+	failure   func(string)
+	transport http.RoundTripper
+	queue     chan struct{}
+	active    chan struct{}
+	sequence  int
+}
+
+func Inference(p proxy.Policy, authorize proxy.Authorize, usage func(proxy.Usage), failure func(string)) (http.Handler, error) {
+	if p.ID == "" || p.StandIn == "" || p.Model == "" || p.Limit < 1 || p.Deadline.IsZero() ||
+		(p.Screen && (p.WebTools || p.Limit != 1)) || authorize == nil {
+		return nil, errors.New("invalid inference grant")
+	}
+
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+
+	return &inferenceRoute{
+		policy: p, authorize: authorize, usage: usage, failure: failure,
+		queue: make(chan struct{}, 2), active: make(chan struct{}, 1),
+		// One fresh HTTP/1 connection per admission. No transport-level
+		// retries, proxy from the environment, redirects or decompression.
+		transport: &http.Transport{
+			Protocols: &protocols, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10,
+			TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 2 * time.Minute,
+		},
+	}, nil
+}
+
+func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.RequestURI != "/v1/responses" || r.URL.IsAbs() || r.URL.RequestURI() != r.RequestURI ||
+		len(r.Header.Values("Upgrade")) > 0 || strings.Contains(strings.ToLower(strings.Join(r.Header.Values("Connection"), ",")), "upgrade") {
+		w.WriteHeader(http.StatusNotFound)
+
+		return
+	}
+
+	if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(
+		[]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.policy.StandIn)) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+
+		return
+	}
+
+	// Inspect one body at a time. A second call must not interrupt an
+	// answer that is streaming on the final permitted request.
+	select {
+	case h.queue <- struct{}{}:
+		defer func() { <-h.queue }()
+	default:
+		w.WriteHeader(http.StatusTooManyRequests)
+
+		return
+	}
+
+	ctx, cancel := context.WithDeadline(r.Context(), h.policy.Deadline)
+	defer cancel()
+
+	select {
+	case h.active <- struct{}{}:
+		defer func() { <-h.active }()
+	case <-ctx.Done():
+		w.WriteHeader(http.StatusForbidden)
+
+		return
+	}
+
+	rc := http.NewResponseController(w)
+
+	readDeadline := time.Now().Add(30 * time.Second)
+	if h.policy.Deadline.Before(readDeadline) {
+		readDeadline = h.policy.Deadline
+	}
+
+	_ = rc.SetReadDeadline(readDeadline)
+	_ = rc.SetWriteDeadline(h.policy.Deadline)
+
+	if ctx.Err() != nil {
+		w.WriteHeader(http.StatusForbidden)
+
+		return
+	}
+
+	if r.ContentLength > requestLimit || len(r.Header.Values("Content-Encoding")) != 0 || len(r.Trailer) != 0 {
+		h.fail(w, proxy.InvalidRequest)
+
+		return
+	}
+
+	body := validatedBody(http.MaxBytesReader(w, r.Body, requestLimit), h.policy)
+
+	_ = rc.SetReadDeadline(h.policy.Deadline)
+	if body == nil || len(r.Trailer) != 0 {
+		h.fail(w, proxy.InvalidRequest)
+
+		return
+	}
+
+	if ctx.Err() != nil {
+		w.WriteHeader(http.StatusForbidden)
+
+		return
+	}
+
+	if h.sequence >= h.policy.Limit {
+		h.fail(w, proxy.LimitReached)
+
+		return
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, responsesURL, bytes.NewReader(body))
+	if err != nil {
+		h.fail(w, proxy.Unavailable)
+
+		return
+	}
+
+	h.sequence++
+
+	auth := h.authorize(ctx, h.sequence)
+	if ctx.Err() != nil {
+		w.WriteHeader(http.StatusForbidden)
+
+		return
+	}
+
+	if auth.Failure != "" || auth.Token == "" {
+		h.fail(w, auth.Failure)
+
+		return
+	}
+
+	req.GetBody = nil
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+auth.Token)
+	req.Header.Set("User-Agent", "CAVU")
+
+	res, err := h.transport.RoundTrip(req)
+	if err != nil {
+		if ctx.Err() == nil {
+			h.fail(w, proxy.Unavailable)
+		} else {
+			w.WriteHeader(http.StatusForbidden)
+		}
+
+		return
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if ctx.Err() == nil {
+			h.fail(w, responseFailure(res.StatusCode, data))
+		}
+
+		return
+	}
+
+	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if kind != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
+		h.fail(w, proxy.Unavailable)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+
+	started, reason := h.stream(w, res.Body, auth.Token)
+	if reason != "" && ctx.Err() == nil {
+		if !started {
+			h.fail(w, reason)
+		} else if h.failure != nil {
+			h.failure(reason)
+		}
+	}
+}
+
+func (h *inferenceRoute) fail(w http.ResponseWriter, reason string) {
+	var status int
+
+	switch reason {
+	case proxy.LimitReached, proxy.UsageLimit:
+		status = http.StatusTooManyRequests
+	case proxy.InvalidRequest:
+		status = http.StatusBadRequest
+	case proxy.Reconnect, proxy.Revoked:
+		status = http.StatusForbidden
+	default:
+		reason, status = proxy.Unavailable, http.StatusBadGateway
+	}
+
+	if h.failure != nil {
+		h.failure(reason)
+	}
+
+	w.WriteHeader(status)
+}
+
+func responseFailure(status int, data []byte) string {
+	var res struct {
+		Error struct{ Code string }
+		Code  string
+	}
+
+	_ = json.Unmarshal(data, &res)
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return proxy.Reconnect
+	case res.Error.Code == "usage_limit_reached" || res.Code == "usage_limit_reached":
+		return proxy.UsageLimit
+	case status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout:
+		return proxy.InvalidRequest
+	default:
+		return proxy.Unavailable
+	}
+}

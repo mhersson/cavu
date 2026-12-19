@@ -190,6 +190,11 @@ func (h *handler) dialContext(ctx context.Context, network, addr string) (net.Co
 		return nil, err
 	}
 
+	// HTTP may have normalized an internationalized name since dispatch.
+	if h.cfg.BlockHost != nil && h.cfg.BlockHost(normHost(host)) {
+		return nil, errRefusedAddress
+	}
+
 	control := h.controlFor(host)
 
 	if h.lookup != nil {
@@ -211,6 +216,10 @@ func (h *handler) deny(w http.ResponseWriter, host, port string) {
 	http.Error(w, "forbidden by the egress allowlist", http.StatusForbidden)
 }
 
+func (h *handler) permits(host, port, def string) bool {
+	return (h.cfg.BlockHost == nil || !h.cfg.BlockHost(host)) && h.allow.permits(host, port, def)
+}
+
 // connect opens a raw tunnel to an allowed host:port.
 func (h *handler) connect(w http.ResponseWriter, r *http.Request) {
 	host, port, err := splitAuthority(r.Host, "443")
@@ -220,7 +229,7 @@ func (h *handler) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.allow.permits(host, port, "443") {
+	if !h.permits(host, port, "443") {
 		h.deny(w, host, port)
 
 		return
@@ -295,7 +304,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.URL.Scheme != "http" || !h.allow.permits(host, port, "80") {
+	if r.URL.Scheme != "http" || !h.permits(host, port, "80") {
 		h.deny(w, host, port)
 
 		return
