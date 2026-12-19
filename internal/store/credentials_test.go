@@ -44,7 +44,7 @@ func TestRemoveCredentialRefusedWhileNamed(t *testing.T) {
 	p, err := s.CreateProject(ctx, Project{Name: "demo", ForgeCredential: "acme"})
 	require.NoError(t, err)
 
-	require.Error(t, s.RemoveCredential(ctx, "acme", "forge.acme."))
+	require.ErrorIs(t, s.RemoveCredential(ctx, "acme", "forge.acme."), ErrConflict)
 
 	creds, err := s.Credentials(ctx)
 	require.NoError(t, err)

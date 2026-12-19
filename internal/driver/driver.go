@@ -36,6 +36,8 @@ const (
 
 // Driver runs one agent session on a Target.
 type Driver interface {
+	// ConfigDir names this adapter's session state beneath the task home.
+	ConfigDir(home string) string
 	Probe(ctx context.Context, t proc.Target) (version string, err error)
 	// Hosts returns the hosts the agent's own traffic reaches in the given auth
 	// mode ("subscription" or "key"), for the agent phase's egress allowlist.
@@ -47,9 +49,10 @@ type Driver interface {
 
 // Auth selects how the agent reaches its model.
 type Auth struct {
-	Mode    string // "subscription" or "key"
-	Token   string // the subscription token, or the stand-in token
-	BaseURL string // key mode: the bridge address
+	Mode       string // "subscription" or "key"
+	Token      string // the subscription token, or the stand-in token
+	Connection string // opaque reference to the subscription account, when bound
+	BaseURL    string // key mode: the bridge address
 }
 
 // Spec describes one session.
@@ -94,6 +97,7 @@ type Event struct {
 	Kind         string
 	SessionID    string // started
 	Model        string // started
+	Version      string // started, as reported by the executable
 	Capabilities []string
 	Text         string // text
 	ToolID       string // tool_use, tool_result

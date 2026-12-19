@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhersson/cavu/internal/driver/claudecode"
 	"github.com/mhersson/cavu/internal/driver/codex"
+	"github.com/mhersson/cavu/internal/runner"
 	"github.com/mhersson/cavu/internal/testkit/mockapi"
 	"github.com/mhersson/cavu/internal/testkit/sandboxtest"
 )
@@ -47,7 +48,7 @@ func TestDoctorAgainstMock(t *testing.T) {
 			"endpoint_auth_header": "bearer", "model_work": "claude-haiku-5-5", "commit_name": "CAVU", "commit_email": "cavu@example.com",
 		},
 		Credential: credential,
-		Driver:     claudecode.New(),
+		Drivers:    runner.Drivers{ClaudeCode: claudecode.New()},
 		host:       &runtimeHost{image: image, instance: instance, labels: sandboxtest.Labels()},
 	})
 

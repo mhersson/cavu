@@ -24,7 +24,7 @@ var (
 const settingSwitches = `{"continuations": true, "verify_fix": true, "web_tools": false, "readiness": true, "review": true, "publish": true, "screen": true}`
 
 // The parts every answer of GET /api/settings carries beside what is set.
-const settingDefaults = `{"runtime": "", "ca_bundle_path": "", "endpoint_mode": "", "endpoint_url": "", "endpoint_auth_header": "",
+const settingDefaults = `{"harness":"claude-code","runtime": "", "ca_bundle_path": "", "endpoint_mode": "", "endpoint_url": "", "endpoint_auth_header": "",
 	"model_work": "", "effort_work": "", "model_review": "", "effort_review": "", "model_strong": "", "effort_strong": "",
 	"task_timeout_minutes": "300", "task_max_turns": "1000", "task_budget_usd": "", "daily_budget_usd": "", "model_prices": "",
 	"verify_timeout_minutes": "10", "commit_name": "", "commit_email": "", "concurrency": "3", "listen_address": "127.0.0.1:7117",
@@ -345,5 +345,62 @@ func TestSettingsPatchRefusedWritesNothing(t *testing.T) {
 	for _, bad := range []string{`{"forge_credentials": {"x": {"kind": "token"}}}`, `{"forge_credentials": {"x": {"app_id": "5", "app_key": "k"}}}`} {
 		status, body := f.call(t, "PATCH /api/settings", bad)
 		assert.Equal(t, http.StatusBadRequest, status, body)
+	}
+}
+
+func TestSettingsSwitchToClaude(t *testing.T) {
+	f := newServer(t)
+	ctx := t.Context()
+
+	for k, v := range map[string]string{
+		"harness": "codex", "endpoint_mode": "subscription", "model_work": "old",
+		"model_review": "old-review", "effort_work": "high",
+	} {
+		require.NoError(t, f.store.SetSetting(ctx, k, v))
+	}
+
+	require.NoError(t, f.vault.Set(ctx, "endpoint_credential", "saved"))
+	status, body := f.call(t, "PATCH /api/settings", `{"settings":{"harness":"claude-code","model_work":"new","effort_review":"low","endpoint_mode":"subscription"}}`)
+	require.Equal(t, http.StatusOK, status, body)
+
+	stored, err := f.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", stored["harness"])
+	assert.Equal(t, "new", stored["model_work"])
+	assert.Equal(t, "low", stored["effort_review"])
+	assert.Empty(t, stored["effort_work"])
+	assert.Empty(t, stored["model_review"])
+
+	got, ok, err := f.vault.Get(ctx, "endpoint_credential")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "saved", got)
+}
+
+func TestRejectedHarnessSwitchKeepsSettingsAndCredentials(t *testing.T) {
+	f := newServer(t)
+	status, body := f.call(t, "PATCH /api/settings", `{"settings":{"model_work":"a","effort_work":"high","endpoint_mode":"subscription"},"secrets":{"endpoint_credential":"old"},"forge_credentials":{"existing":{"token":"token"}}}`)
+	require.Equal(t, http.StatusOK, status, body)
+	before, err := f.store.Settings(t.Context())
+	require.NoError(t, err)
+
+	for _, change := range []string{
+		`{"harness":"codex"}`,
+		`{"harness":"codex","model_work":"b","endpoint_mode":"key"}`,
+		`{"harness":"codex","model_work":"b"}`,
+	} {
+		status, body = f.call(t, "PATCH /api/settings", `{"settings":`+change+`,"secrets":{"endpoint_credential":"new"},"forge_credentials":{"existing":null}}`)
+		require.Equal(t, http.StatusBadRequest, status, body)
+		after, err := f.store.Settings(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		got, ok, err := f.vault.Get(t.Context(), "endpoint_credential")
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "old", got)
+		got, ok, err = f.vault.Get(t.Context(), "forge.existing.token")
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "token", got)
 	}
 }

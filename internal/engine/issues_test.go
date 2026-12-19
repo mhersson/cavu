@@ -247,6 +247,67 @@ func TestAPassingScreenMakesAnOrdinaryDraft(t *testing.T) {
 	assert.Equal(t, engine.StatusQueued, h.statusOf(task.ID))
 }
 
+func TestScreenSelectionDoesNotBindTheTask(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	task := h.imported(7)
+
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	h.set("harness", engine.HarnessCodex)
+	h.set("model_review", "model-b")
+	h.set("effort_review", "low")
+	h.set("task_budget_usd", "1")
+	h.set("endpoint_url", "https://gateway.example")
+	h.set("endpoint_auth_header", "bearer")
+	require.NoError(t, h.store.PutSecret(ctx, engine.SecretEndpointCredential, []byte("invalid ciphertext")))
+
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass, Version: "1.2.3"})
+	calls := h.runner.callsOf("screen")
+	require.Len(t, calls, 1)
+	c := calls[0].screen
+	assert.Equal(t, engine.HarnessCodex, c.Harness)
+	assert.Equal(t, "connection-1", c.Connection)
+	assert.Equal(t, "subscription", c.Endpoint.Mode)
+	assert.Empty(t, c.Endpoint.URL)
+	assert.Empty(t, c.Endpoint.AuthHeader)
+	assert.Empty(t, c.Endpoint.Credential)
+	assert.False(t, c.Budget.Capped)
+	assert.Equal(t, "model-b", c.Agent.Model)
+	assert.Equal(t, "low", c.Agent.Effort)
+
+	starts := h.recordedOf(task.ID, engine.ScreenStarted)
+	require.Len(t, starts, 1)
+
+	ends := h.recordedOf(task.ID, engine.ScreenEnded)
+	require.Len(t, ends, 1)
+	selection := payloadOf[engine.ScreenStartedPayload](t, starts[0]).Selection
+	require.NotNil(t, selection)
+	assert.Equal(t, c.Harness, selection.Harness)
+	assert.Equal(t, c.Connection, selection.Connection)
+	assert.Equal(t, c.Agent.Model, selection.ReviewModel)
+	assert.Equal(t, c.Agent.Effort, selection.ReviewEffort)
+	assert.Equal(t, "1.2.3", payloadOf[engine.ScreenEndedPayload](t, ends[0]).Version)
+
+	h.set("harness", engine.HarnessClaudeCode)
+	h.set("endpoint_mode", "key")
+	h.loop.CodexConnection = nil
+	require.NoError(t, h.vault.Set(ctx, engine.SecretEndpointCredential, "claude-key"))
+	require.NoError(t, h.loop.Start(ctx, task.ID))
+	_, err := h.loop.RunTask(ctx, task.ID)
+	require.NoError(t, err)
+
+	work := h.runner.callsOf("work")
+	require.NotEmpty(t, work)
+	worker := work[0].cfg
+	assert.Equal(t, engine.HarnessClaudeCode, worker.Harness)
+	assert.Equal(t, "key", worker.Endpoint.Mode)
+	assert.Equal(t, "claude-key", worker.Endpoint.Credential)
+	assert.True(t, worker.Budget.Capped)
+}
+
 // pngOf is a PNG image of one pixel.
 func pngOf(t *testing.T) []byte {
 	t.Helper()
@@ -762,6 +823,45 @@ func TestAScreenWaitsForTheDaysCapAndSaysSo(t *testing.T) {
 	assert.NotEmpty(t, v.Waiting)
 	require.NotNil(t, v.WaitingUntil, "it waits until local midnight")
 	assert.Equal(t, 0, v.Issue.Failures, "a wait is no failed screen")
+}
+
+func TestScreenWaitsOnlyForItsSelectedEndpoint(t *testing.T) {
+	h := newHarness(t)
+	h.importOn(false)
+	h.clock.Advance(time.Minute)
+	h.deliver(issueAt(7, 7, h.clock.Now()))
+	task := h.imported(7)
+
+	h.set("harness", engine.HarnessCodex)
+	h.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	pause := engine.Pause{EndpointTask: h.task.ID}
+	h.loop.Paused = func(_ int64, selection *engine.Selection) engine.Pause {
+		if selection != nil && selection.Harness == engine.HarnessCodex && selection.Connection == "connection-1" {
+			return pause
+		}
+
+		return engine.Pause{}
+	}
+
+	h.screen(task.ID)
+	assert.Empty(t, h.runner.callsOf("screen"))
+	assert.Nil(t, h.viewOf(task.ID, nil).WaitingUntil)
+
+	pause = engine.Pause{LimitedBy: h.task.ID, LimitedUntil: h.clock.Now().Add(time.Hour)}
+
+	h.screen(task.ID)
+	assert.Empty(t, h.runner.callsOf("screen"))
+	assert.Empty(t, h.recordedOf(task.ID, engine.ScreenStarted))
+	view := h.viewOf(task.ID, nil)
+	require.NotNil(t, view.WaitingUntil)
+	assert.True(t, view.WaitingUntil.Equal(pause.LimitedUntil))
+	assert.Zero(t, view.Issue.Failures)
+
+	h.set("harness", engine.HarnessClaudeCode)
+	h.screen(task.ID, engine.ScreenResult{Outcome: engine.ScreenPass})
+	calls := h.runner.callsOf("screen")
+	require.Len(t, calls, 1)
+	assert.Equal(t, engine.HarnessClaudeCode, calls[0].screen.Harness)
 }
 
 // lookHeld starts a look for the project's new issues that waits, once the

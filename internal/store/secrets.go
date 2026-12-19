@@ -9,12 +9,19 @@ import (
 
 // PutSecret stores the sealed bytes under name verbatim, replacing any previous value.
 func (s *Store) PutSecret(ctx context.Context, name string, sealed []byte) error {
+	return putSecret(ctx, s.db, name, sealed)
+}
+
+func putSecret(ctx context.Context, db settingsDB, name string, sealed []byte) error {
 	if sealed == nil {
 		sealed = []byte{}
 	}
 
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO secrets (name, sealed) VALUES (?, ?)
-		ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed`, name, sealed); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO secrets (name, sealed, endpoint_mode)
+		VALUES (?1, ?2, CASE WHEN ?1 = 'endpoint_credential' THEN COALESCE(
+			(SELECT value FROM settings WHERE key = CASE WHEN (SELECT value FROM settings WHERE key = 'harness') = 'codex'
+				THEN 'claude_endpoint_mode' ELSE 'endpoint_mode' END), '') ELSE '' END)
+		ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed, endpoint_mode = excluded.endpoint_mode`, name, sealed); err != nil {
 		return fmt.Errorf("write secret: %w", err)
 	}
 
@@ -23,9 +30,18 @@ func (s *Store) PutSecret(ctx context.Context, name string, sealed []byte) error
 
 // Secret returns the sealed bytes for name; false when unset.
 func (s *Store) Secret(ctx context.Context, name string) ([]byte, bool, error) {
-	var b []byte
+	return s.SecretForMode(ctx, name, "")
+}
 
-	err := s.db.QueryRowContext(ctx, `SELECT sealed FROM secrets WHERE name = ?`, name).Scan(&b)
+// SecretForMode reads the bytes and their mode together. A plain vault read
+// for redaction does not use the credential and passes an empty mode.
+func (s *Store) SecretForMode(ctx context.Context, name, mode string) ([]byte, bool, error) {
+	var (
+		b     []byte
+		bound string
+	)
+
+	err := s.db.QueryRowContext(ctx, `SELECT sealed, endpoint_mode FROM secrets WHERE name = ?`, name).Scan(&b, &bound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -34,12 +50,20 @@ func (s *Store) Secret(ctx context.Context, name string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("read secret: %w", err)
 	}
 
+	if mode != "" && mode != bound {
+		return nil, false, fmt.Errorf("endpoint_credential is incompatible with %s mode, select that mode and supply a matching credential before retrying", mode)
+	}
+
 	return b, true, nil
 }
 
 // DeleteSecret removes the secret name; an unknown name is a no-op.
 func (s *Store) DeleteSecret(ctx context.Context, name string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name); err != nil {
+	return deleteSecret(ctx, s.db, name)
+}
+
+func deleteSecret(ctx context.Context, db settingsDB, name string) error {
+	if _, err := db.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name); err != nil {
 		return fmt.Errorf("delete secret: %w", err)
 	}
 

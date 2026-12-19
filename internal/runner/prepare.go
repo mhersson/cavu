@@ -45,6 +45,10 @@ var reshimScript = proc.SandboxOnly("exec mise reshim")
 // set up at the base commit, then its task branch moves to the head, else to
 // the start commit when it has one.
 func (r *Runner) Prepare(ctx context.Context, c engine.RunConfig) (engine.PrepareResult, error) {
+	if _, err := r.drivers.Resolve(c); err != nil {
+		return engine.PrepareResult{}, err
+	}
+
 	res, _, err := r.prepare(ctx, c, false)
 
 	return res, err
@@ -54,6 +58,10 @@ func (r *Runner) Prepare(ctx context.Context, c engine.RunConfig) (engine.Prepar
 // id 0 and never reusing a baseline, then releases it with its volumes. It
 // also returns the verify command the repository's root files suggest, or "".
 func (r *Runner) CheckEnvironment(ctx context.Context, c engine.RunConfig) (res engine.PrepareResult, verifySuggestion string, err error) {
+	if _, err := r.drivers.Resolve(c); err != nil {
+		return engine.PrepareResult{}, "", err
+	}
+
 	c.RunID, c.TaskID = 0, 0
 
 	res, files, err := r.prepare(ctx, c, true)

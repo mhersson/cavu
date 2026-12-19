@@ -19,6 +19,7 @@ const (
 	Prepared        = "prepared"         // runner
 	PrepareFailed   = "prepare_failed"   // runner
 	SessionStarted  = "session_started"  // engine
+	AgentStarted    = "agent_started"    // runner
 	AgentText       = "agent_text"       // agent
 	AgentTool       = "agent_tool"       // agent
 	RateLimit       = "rate_limit"       // agent
@@ -56,7 +57,7 @@ const (
 )
 
 // ProgressTypes are the event types a session reports while it runs; Reduce reads none of them.
-var ProgressTypes = []string{AgentText, AgentTool, RateLimit, EgressDenied}
+var ProgressTypes = []string{AgentStarted, AgentText, AgentTool, RateLimit, EgressDenied}
 
 // Session outcomes.
 const (
@@ -141,10 +142,11 @@ type (
 	}
 
 	RunStartedPayload struct {
-		Reason   string   `json:"reason"`
-		Head     string   `json:"head,omitempty"`     // the pull request's head a fix run starts from
-		Requests []string `json:"requests,omitempty"` // a comments run's: the ids of the reviewers' requests it is given
-		Start    string   `json:"start,omitempty"`    // a task of a batch's: the commit after the setup, its batch's last verified one at its first run
+		Selection *Selection `json:"selection,omitempty"`
+		Reason    string     `json:"reason"`
+		Head      string     `json:"head,omitempty"`     // the pull request's head a fix run starts from
+		Requests  []string   `json:"requests,omitempty"` // a comments run's: the ids of the reviewers' requests it is given
+		Start     string     `json:"start,omitempty"`    // a task of a batch's: the commit after the setup, its batch's last verified one at its first run
 	}
 
 	PrepareStartedPayload struct {
@@ -172,6 +174,10 @@ type (
 		Automatic bool   `json:"automatic"` // counted toward its mode's cap
 		Role      string `json:"role,omitempty"`
 		Why       string `json:"why,omitempty"`
+	}
+
+	AgentStartedPayload struct {
+		Version string `json:"version"`
 	}
 
 	AgentTextPayload struct {
@@ -348,8 +354,9 @@ type (
 	}
 
 	ScreenStartedPayload struct {
-		Images bool   `json:"images"` // the issue's images are fetched and screened
-		Why    string `json:"why"`
+		Selection *Selection `json:"selection,omitempty"`
+		Images    bool       `json:"images"` // the issue's images are fetched and screened
+		Why       string     `json:"why"`
 	}
 
 	// ScreenEndedPayload is how a screen ended: Trigger is a flag's, what in
@@ -357,6 +364,7 @@ type (
 	// verdict. Images is how many of the issue's images it screened and the
 	// task got.
 	ScreenEndedPayload struct {
+		Version         string  `json:"version,omitempty"`
 		Outcome         string  `json:"outcome"`
 		Trigger         string  `json:"trigger,omitempty"`
 		Detail          string  `json:"detail,omitempty"`

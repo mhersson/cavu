@@ -10,6 +10,7 @@ import (
 
 // Facts is what a task's events add up to.
 type Facts struct {
+	Selection                  *Selection // fixed by the first run until the task returns to draft
 	Started, Cancelled, Merged bool
 	RestorePending             bool      // the cancelled run still has resources to release
 	OpenStop                   *StopFact // newest stop with no human action, claim or merge seen after it
@@ -188,6 +189,10 @@ func (f *Facts) apply(e store.Event) {
 		// A fix run, started from the pull request's head, goes on with the
 		// task's session; any other run starts afresh.
 		p := decode[RunStartedPayload](e.Payload)
+		if f.Selection == nil {
+			f.Selection = p.Selection
+		}
+
 		if p.Head == "" {
 			f.SessionID, f.Role, f.Review = "", "", ReviewFact{}
 		}

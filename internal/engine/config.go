@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net"
 	"os"
@@ -36,15 +35,19 @@ const (
 
 // BuildRunConfig reads the project, settings and secrets and the instance's
 // files for every action of a run, but not the task's images, which only a
-// work or review action reads. overrides (may be nil) replace model_work,
+// work or review action reads. overrides (may be nil) replace harness, model_work,
 // effort_work and switches for a replay.
 func (l *Loop) BuildRunConfig(ctx context.Context, t store.Task, r store.Run, overrides map[string]string) (RunConfig, error) {
+	return l.buildRunConfig(ctx, t, r, overrides, nil, KindWork)
+}
+
+func (l *Loop) buildRunConfig(ctx context.Context, t store.Task, r store.Run, overrides map[string]string, pinned *Selection, kind ActionKind) (RunConfig, error) {
 	p, err := l.Store.Project(ctx, t.ProjectID)
 	if err != nil {
 		return RunConfig{}, fmt.Errorf("project %d: %w", t.ProjectID, err)
 	}
 
-	c, err := l.runConfig(ctx, p, t, r, overrides)
+	c, err := l.runConfig(ctx, p, t, r, overrides, pinned, kind)
 	if err != nil {
 		return RunConfig{}, err
 	}
@@ -74,17 +77,29 @@ func (l *Loop) BuildRunConfig(ctx context.Context, t store.Task, r store.Run, ov
 	return c, nil
 }
 
-// forgeConfig builds the config of a call on the task's pull request as an
-// environment check's is built, without the instance's files, since the watch
-// looks every 10 seconds. runID is the open run's, 0 when none is open.
+// A watch or reply needs forge access and project secrets for redaction.
+// Losing model access must not prevent CAVU from observing a merge.
 func (l *Loop) forgeConfig(ctx context.Context, t store.Task, runID int64, pr *PRFact) (RunConfig, error) {
 	p, err := l.Store.Project(ctx, t.ProjectID)
 	if err != nil {
 		return RunConfig{}, fmt.Errorf("project %d: %w", t.ProjectID, err)
 	}
 
-	c, err := l.runConfig(ctx, p, t, store.Run{ID: runID}, t.Overrides)
-	c.Repo.Branch = pr.Branch
+	values, err := l.Store.Settings(ctx)
+	if err != nil {
+		return RunConfig{}, err
+	}
+
+	c := RunConfig{TaskID: t.ID, RunID: runID, ProjectID: p.ID}
+	c.Repo.URL, c.Repo.Branch = p.RepoURL, pr.Branch
+	c.Repo.IgnoredChecks, c.Repo.ReviewBots = p.Forge.IgnoredChecks, p.Forge.ReviewBots
+
+	c.Repo.Access, err = l.forgeAccess(ctx, p, values)
+	if err != nil {
+		return RunConfig{}, err
+	}
+
+	err = l.projectSecrets(ctx, p, &c)
 
 	return c, err
 }
@@ -175,7 +190,7 @@ func readSkills(root string) (map[string]File, error) {
 }
 
 // runConfig builds BuildRunConfig's config from a project already read.
-func (l *Loop) runConfig(ctx context.Context, p store.Project, t store.Task, r store.Run, overrides map[string]string) (RunConfig, error) {
+func (l *Loop) runConfig(ctx context.Context, p store.Project, t store.Task, r store.Run, overrides map[string]string, pinned *Selection, kind ActionKind) (RunConfig, error) {
 	sw, err := resolveSwitches(p, overrides)
 	if err != nil {
 		return RunConfig{}, err
@@ -186,20 +201,36 @@ func (l *Loop) runConfig(ctx context.Context, p store.Project, t store.Task, r s
 		return RunConfig{}, err
 	}
 
-	values := map[string]string{}
-	maps.Copy(values, all)
+	if pinned == nil && t.ID != 0 {
+		events, err := l.Store.EventsOmitting(ctx, t.ID, ProgressTypes...)
+		if err != nil {
+			return RunConfig{}, err
+		}
 
-	for _, k := range []string{keyModelWork, keyEffortWork} {
-		if v, ok := overrides[k]; ok {
-			values[k] = v
+		pinned, err = l.binding(ctx, Reduce(events), overrides)
+		if err != nil {
+			return RunConfig{}, err
 		}
 	}
 
-	c, err := ReadSettings(values)
+	values, selection, err := l.resolveSelection(ctx, all, overrides, pinned)
 	if err != nil {
 		return RunConfig{}, err
 	}
 
+	withoutModel := kind == KindVerify || kind == KindExport || kind == KindPublish
+	if !withoutModel && pinned != nil {
+		if err := l.checkConnection(ctx, selection.Harness, selection.Connection); err != nil {
+			return RunConfig{}, err
+		}
+	}
+
+	c, err := runSettings(values, withoutModel, "commit_name", "commit_email")
+	if err != nil {
+		return RunConfig{}, err
+	}
+
+	c.WithoutModel, c.Connection = withoutModel, selection.Connection
 	c.TaskID, c.RunID, c.ProjectID, c.Image = t.ID, r.ID, p.ID, l.Image
 	c.Repo.URL, c.Repo.BaseBranch, c.Repo.BaseCommit, c.Repo.Branch = p.RepoURL, p.BaseBranch, t.BaseCommit, BranchName(t.Title)
 	c.Repo.IgnoredChecks, c.Repo.ReviewBots = p.Forge.IgnoredChecks, p.Forge.ReviewBots
@@ -242,9 +273,17 @@ func (l *Loop) readSecrets(ctx context.Context, p store.Project, c *RunConfig) e
 		return err
 	}
 
-	if c.Endpoint.Credential, _, err = l.Vault.Get(ctx, SecretEndpointCredential); err != nil {
-		return err
+	if !c.WithoutModel && c.Harness == HarnessClaudeCode {
+		if c.Endpoint.Credential, _, err = l.Vault.GetForMode(ctx, SecretEndpointCredential, c.Endpoint.Mode); err != nil {
+			return err
+		}
 	}
+
+	return l.projectSecrets(ctx, p, c)
+}
+
+func (l *Loop) projectSecrets(ctx context.Context, p store.Project, c *RunConfig) error {
+	var err error
 
 	c.Setup.Secrets = make(map[string]string, len(p.SecretVars))
 
@@ -312,20 +351,19 @@ func requiredSecret(ctx context.Context, vault *auth.Vault, name string) (string
 // names every required setting not set, else the first value that does not
 // parse.
 func ReadSettings(values map[string]string) (RunConfig, error) {
-	return readSettings(values, "commit_name", "commit_email")
+	return runSettings(values, false, "commit_name", "commit_email")
 }
 
-// readSettings is ReadSettings that requires, beside the instance id, the
-// endpoint and the work model, only the keys in more.
-func readSettings(values map[string]string, more ...string) (RunConfig, error) {
-	required := append([]string{"instance_id", "endpoint_mode", keyModelWork}, more...)
-	if values["endpoint_mode"] == "key" {
-		// The proxy routes model calls to the URL and refuses an empty header.
-		required = append(required, "endpoint_url", "endpoint_auth_header")
+// A finished session's verification and publication must still work when
+// the owner has removed the endpoint or changed the credential's mode.
+func runSettings(values map[string]string, withoutModel bool, more ...string) (RunConfig, error) {
+	need := append([]string{"instance_id"}, more...)
+	if !withoutModel {
+		need = agentKeys(values, need...)
 	}
 
-	if missing := slices.DeleteFunc(required, func(k string) bool { return values[k] != "" }); len(missing) > 0 {
-		return RunConfig{}, fmt.Errorf("settings not set: %s", strings.Join(missing, ", "))
+	if err := requireSettings(values, need); err != nil {
+		return RunConfig{}, err
 	}
 
 	set := settingsReader{values: values}
@@ -338,10 +376,32 @@ func readSettings(values map[string]string, more ...string) (RunConfig, error) {
 	return c, nil
 }
 
+func requireAgentSettings(values map[string]string) error {
+	return requireSettings(values, agentKeys(values))
+}
+
+func agentKeys(values map[string]string, more ...string) []string {
+	required := append([]string{"endpoint_mode", keyModelWork}, more...)
+	if values["harness"] != HarnessCodex && values["endpoint_mode"] == "key" {
+		// The proxy routes model calls to the URL and refuses an empty header.
+		required = append(required, "endpoint_url", "endpoint_auth_header")
+	}
+
+	return required
+}
+
+func requireSettings(values map[string]string, required []string) error {
+	if missing := slices.DeleteFunc(required, func(k string) bool { return values[k] != "" }); len(missing) > 0 {
+		return fmt.Errorf("settings not set: %s", strings.Join(missing, ", "))
+	}
+
+	return nil
+}
+
 // settableKeys are the settings a person sets. instance_id is generated, and
 // another value would orphan the instance's volumes.
 var settableKeys = []string{
-	"runtime", "ca_bundle_path", "endpoint_mode", "endpoint_url", "endpoint_auth_header",
+	"runtime", "ca_bundle_path", "harness", "endpoint_mode", "endpoint_url", "endpoint_auth_header",
 	keyModelWork, keyEffortWork, "model_review", "effort_review", "model_strong", "effort_strong",
 	keyTaskTimeout, keyTaskTurns, keyTaskBudget, keyDayBudget, keyPrices, "verify_timeout_minutes",
 	"commit_name", "commit_email", "concurrency", "listen_address", keySkillsPath, keyInstructionsPath,
@@ -356,6 +416,10 @@ func SettableKeys() []string {
 // CheckSetting refuses a key a person cannot set and a value a run or the
 // server would not read. An empty value unsets the key.
 func CheckSetting(key, value string) error {
+	return errors.Join(checkValue(key, value), checkInstancePath(key, value))
+}
+
+func checkValue(key, value string) error {
 	if !slices.Contains(settableKeys, key) {
 		return fmt.Errorf("%s cannot be set; the settings are %s", key, strings.Join(settableKeys, ", "))
 	}
@@ -366,7 +430,7 @@ func CheckSetting(key, value string) error {
 
 	_, prices := Prices(values)
 
-	return errors.Join(set.err, prices, checkInstancePath(key, value))
+	return errors.Join(set.err, prices)
 }
 
 // SettingDefaults gives every settable key its default as text, "" for a key
@@ -462,7 +526,7 @@ func resolveSwitches(p store.Project, overrides map[string]string) (Switches, er
 	}
 
 	for k, v := range overrides {
-		if k == keyModelWork || k == keyEffortWork {
+		if k == "harness" || k == keyModelWork || k == keyEffortWork {
 			continue
 		}
 
@@ -524,9 +588,19 @@ func (s *settingsReader) read() RunConfig {
 
 	c.InstanceID = s.values["instance_id"]
 	s.oneOf("runtime", "docker", "podman")
+	s.recordDefault("harness", HarnessClaudeCode)
+	c.Harness = cmp.Or(s.oneOf("harness", HarnessClaudeCode, HarnessCodex), HarnessClaudeCode)
+
 	c.Endpoint.Mode = s.oneOf("endpoint_mode", "subscription", "key")
-	c.Endpoint.URL = s.values["endpoint_url"]
-	c.Endpoint.AuthHeader = s.oneOf("endpoint_auth_header", "bearer", "x-api-key")
+	if c.Harness == HarnessCodex {
+		if c.Endpoint.Mode == "key" {
+			s.fail("endpoint_mode", "codex requires subscription")
+		}
+	} else {
+		c.Endpoint.URL = s.values["endpoint_url"]
+		c.Endpoint.AuthHeader = s.oneOf("endpoint_auth_header", "bearer", "x-api-key")
+	}
+
 	c.Agent.Model, c.Agent.Effort = s.values[keyModelWork], s.values[keyEffortWork]
 	c.Agent.Review.Model, c.Agent.Review.Effort = cmp.Or(s.values["model_review"], c.Agent.Model), cmp.Or(s.values["effort_review"], c.Agent.Effort)
 	c.Agent.Strong.Model, c.Agent.Strong.Effort = cmp.Or(s.values["model_strong"], c.Agent.Model), cmp.Or(s.values["effort_strong"], c.Agent.Effort)

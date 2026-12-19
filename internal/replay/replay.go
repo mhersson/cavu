@@ -22,13 +22,17 @@ var ErrNoReferenceTasks = errors.New("replay: no reference task has a base commi
 
 // Config names a replay and what it changes. Empty and nil fields change nothing.
 type Config struct {
-	Name, Model, Effort                                   string
+	Name, Harness, Model, Effort                          string
 	Continuations, VerifyFix, WebTools, Readiness, Review *bool
 }
 
 // overrides maps c onto the task override keys the engine understands.
 func (c Config) overrides() map[string]string {
 	o := map[string]string{}
+
+	if c.Harness != "" {
+		o["harness"] = c.Harness
+	}
 
 	if c.Model != "" {
 		o["model_work"] = c.Model
@@ -50,27 +54,35 @@ func (c Config) overrides() map[string]string {
 	return o
 }
 
-// Run runs a shadow of every reference task under c, one after another. drive
-// blocks until the shadow rests and returns its status. A shadow starts as any
-// task does, and a stop is its item's outcome. Any error ends the replay, which
-// then stays unended and is never a comparison base.
-func Run(ctx context.Context, s *store.Store, l *engine.Loop, c Config, drive func(ctx context.Context, taskID int64) (engine.Status, error), out io.Writer) (store.Replay, error) {
+// CheckHarness lets the CLI reject an unusable selection before its scheduler can
+// restart an unfinished shadow. Run checks again against the current settings.
+func (c Config) CheckHarness(ctx context.Context, l *engine.Loop) error {
+	err := l.ValidateReplay(ctx, c.overrides())
+	if err != nil && c.Harness == "" {
+		// A fresh installation has nothing to replay and needs no credentials.
+		if _, _, readErr := candidates(ctx, l.Store); readErr != nil {
+			return readErr
+		}
+	}
+
+	return err
+}
+
+func candidates(ctx context.Context, s engine.Store) (sources, shadows []store.Task, err error) {
 	all, err := s.Tasks(ctx, true)
 	if err != nil {
-		return store.Replay{}, fmt.Errorf("replay: %w", err)
+		return nil, nil, fmt.Errorf("replay: %w", err)
 	}
 
 	projects, err := s.Projects(ctx)
 	if err != nil {
-		return store.Replay{}, fmt.Errorf("replay: %w", err)
+		return nil, nil, fmt.Errorf("replay: %w", err)
 	}
 
 	live := make(map[int64]bool, len(projects))
 	for _, p := range projects {
 		live[p.ID] = true
 	}
-
-	var sources, shadows []store.Task
 
 	for _, t := range all {
 		switch {
@@ -82,14 +94,32 @@ func Run(ctx context.Context, s *store.Store, l *engine.Loop, c Config, drive fu
 	}
 
 	if len(sources) == 0 {
-		return store.Replay{}, ErrNoReferenceTasks
+		return nil, nil, ErrNoReferenceTasks
+	}
+
+	return sources, shadows, nil
+}
+
+// Run runs a shadow of every reference task under c, one after another. drive
+// blocks until the shadow rests and returns its status. A shadow starts as any
+// task does, and a stop is its item's outcome. Any error ends the replay, which
+// then stays unended and is never a comparison base.
+func Run(ctx context.Context, s *store.Store, l *engine.Loop, c Config, drive func(ctx context.Context, taskID int64) (engine.Status, error), out io.Writer) (store.Replay, error) {
+	sources, shadows, err := candidates(ctx, s)
+	if err != nil {
+		return store.Replay{}, err
+	}
+
+	overrides := c.overrides()
+	if err := l.ValidateReplay(ctx, overrides); err != nil {
+		return store.Replay{}, fmt.Errorf("replay: %w", err)
 	}
 
 	if err := cancelUnfinished(ctx, s, l, shadows); err != nil {
 		return store.Replay{}, err
 	}
 
-	r, err := s.CreateReplay(ctx, store.Replay{Name: c.Name, Image: l.Image, Config: c.overrides()})
+	r, err := s.CreateReplay(ctx, store.Replay{Name: c.Name, Image: l.Image, Config: overrides})
 	if err != nil {
 		return store.Replay{}, fmt.Errorf("replay: %w", err)
 	}

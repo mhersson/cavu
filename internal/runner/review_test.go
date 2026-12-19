@@ -269,7 +269,7 @@ func TestReviewSpec(t *testing.T) {
 				Auth:  driver.Auth{Mode: "subscription", Token: plantedEndpoint},
 				Model: "claude-review", Effort: "max", MaxTurns: 50, SessionID: reviewUUID,
 				Prompt: tt.prompt, OutputSchema: tt.schema,
-				Dir: workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.claude-cavu",
+				Dir: workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.fake",
 				Env: withProjectVars(sessionEnv([]string{"go"}, baseCommit), c), ReadOnly: true,
 			}, d.specs[0])
 		})

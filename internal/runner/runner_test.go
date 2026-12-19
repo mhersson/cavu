@@ -345,7 +345,7 @@ func TestAgentPhaseLinksTheHome(t *testing.T) {
 		f.results[link] = sandbox.Result{ExitCode: 1, Output: "ln: Permission denied\n"}
 
 		require.Error(t, r.ensureUp(t.Context(), c, sandbox.PhaseAgent))
-		assert.False(t, r.state(c.RunID).serves(nil))
+		assert.False(t, r.state(c.RunID).serves(c))
 
 		delete(f.results, link)
 

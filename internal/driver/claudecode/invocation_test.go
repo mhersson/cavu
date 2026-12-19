@@ -384,7 +384,7 @@ func TestEnvValues(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := environment(driver.Spec{
-				Auth: tt.auth, Home: "/home/agent", ConfigDir: "/home/agent/.claude-cavu",
+				Auth: tt.auth, Home: "/home/agent", ConfigDir: New().ConfigDir("/home/agent"),
 				Env: append([]string{"PATH=/opt/go/bin:/usr/bin"}, strayAuth...),
 			})
 

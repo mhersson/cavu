@@ -60,7 +60,7 @@ func readLimits(settings, caps map[string]string) (Limits, error) {
 	set := settingsReader{values: values}
 	l := set.limits()
 
-	if values["endpoint_mode"] != "key" {
+	if values["harness"] == HarnessCodex || values["endpoint_mode"] != "key" {
 		l.TaskMicroUSD, l.DayMicroUSD = 0, 0
 	}
 

@@ -364,7 +364,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 		return nil
 	}
 
-	pass, err := l.newPass(ctx, taskID)
+	pass, err := l.passFor(ctx, taskID, s.Selection)
 	if err != nil {
 		return err
 	}
@@ -398,11 +398,11 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 				dollars(s.Spent.TaskMicroUSD), dollars(c))}})
 	}
 
-	if _, waits := dayUsed(s); waits {
-		return nil // the day spent its cap: the draft says so, and the scheduler reads it again later
+	if _, waits := sessionWait(s); waits {
+		return nil // The scheduler reads the draft again later.
 	}
 
-	c, err := l.screenConfig(ctx, p, s)
+	c, selection, err := l.screenConfig(ctx, p, s)
 	if err != nil {
 		// Recorded as a screen with no verdict, so its count and its cap hold, and a person reads why.
 		return pass.write(ctx, s.LastEventID, 0, nil,
@@ -410,12 +410,14 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 			draft{ScreenEnded, actorEngine, ScreenEndedPayload{Outcome: ScreenIncomplete, Detail: "The screen cannot be configured: " + err.Error()}})
 	}
 
+	pass.maskCredential(c.Endpoint.Credential)
+
 	why := "screening the issue's text"
 	if c.Images {
 		why = "screening the issue's text and images"
 	}
 
-	if err := pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenStarted, actorEngine, ScreenStartedPayload{Images: c.Images, Why: why}}); err != nil {
+	if err := pass.write(ctx, s.LastEventID, 0, nil, draft{ScreenStarted, actorEngine, ScreenStartedPayload{Selection: selection, Images: c.Images, Why: why}}); err != nil {
 		return err
 	}
 
@@ -450,6 +452,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 	defer discard(staged)
 
 	end := ScreenEndedPayload{
+		Version: res.Version,
 		Outcome: res.Outcome, Detail: res.Detail, Images: len(staged), LeftOut: res.LeftOut, Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
 	}
 
@@ -470,6 +473,7 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 
 	if _, err := l.Store.AppendKeeping(rctx, taskID, -1, staged, events, res.Usage); err != nil {
 		lost := ScreenEndedPayload{
+			Version: res.Version,
 			Outcome: ScreenIncomplete, Detail: "The screen's images and verdict could not be kept: " + err.Error(), Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD,
 		}
 
@@ -483,39 +487,56 @@ func (l *Loop) Screen(ctx context.Context, taskID int64) error {
 // the endpoint, the review role's model and effort, and while a money cap is
 // in force the least of what the task's cap and the day's have left, the
 // task's counted since a person last acted, earlier screens included.
-func (l *Loop) screenConfig(ctx context.Context, p store.Project, s Snapshot) (*ScreenConfig, error) {
+func (l *Loop) screenConfig(ctx context.Context, p store.Project, s Snapshot) (*ScreenConfig, *Selection, error) {
+	if s.selectionErr != nil {
+		return nil, nil, s.selectionErr
+	}
+
 	t := s.Task
 
 	values, err := l.Store.Settings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+
+	// Keep the screen on the harness whose limits the snapshot read.
+	values, selection, err := l.resolveSelection(ctx, values, nil, s.Selection)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := l.checkConnection(ctx, selection.Harness, selection.Connection); err != nil {
+		return nil, nil, err
 	}
 
 	// Only what the screen uses: no commit identity, and none of the project's secrets.
-	rc, err := readSettings(values)
+	rc, err := runSettings(values, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if rc.Endpoint.Credential, _, err = l.Vault.Get(ctx, SecretEndpointCredential); err != nil {
-		return nil, err
+	if rc.Harness == HarnessClaudeCode {
+		if rc.Endpoint.Credential, _, err = l.Vault.GetForMode(ctx, SecretEndpointCredential, rc.Endpoint.Mode); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// The forge is asked only for images.
 	if p.Issues.Images {
 		if rc.Repo.Access, err = l.forgeAccess(ctx, p, values); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	im, err := l.Store.ImportOf(ctx, t.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var c ScreenConfig
 
 	c.InstanceID, c.Image = rc.InstanceID, l.Image
+	c.Harness, c.Connection = selection.Harness, selection.Connection
 	c.Repo.URL, c.Repo.Access = p.RepoURL, rc.Repo.Access
 	c.Issue.Number, c.Issue.Title, c.Issue.Body = s.Facts.Import.Number, t.Title, t.Body
 	c.Issue.Repo, c.Issue.ID = im.Repo, im.IssueID
@@ -527,7 +548,7 @@ func (l *Loop) screenConfig(ctx context.Context, p store.Project, s Snapshot) (*
 		c.Budget.Capped, c.Budget.MicroUSD, c.Budget.Prices = true, moneyLeft(s), s.prices
 	}
 
-	return &c, nil
+	return &c, selection, nil
 }
 
 // stageScreened receives the images a screen read as uploads of the task's,
@@ -640,8 +661,12 @@ func screenWait(s Snapshot) (why string, until *time.Time, ok bool) {
 		return "", nil, true
 	}
 
-	if day, waits := dayUsed(s); waits {
-		return "The issue's screen waits: " + day.Why, new(day.Until.UTC()), true
+	if wait, waits := sessionWait(s); waits {
+		if !wait.Until.IsZero() {
+			until = new(wait.Until.UTC())
+		}
+
+		return "The issue's screen waits: " + wait.Why, until, true
 	}
 
 	if im.Failures > 0 {

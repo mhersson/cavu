@@ -76,6 +76,11 @@ func TestReplayVerbEmptySet(t *testing.T) {
 	assert.Empty(t, replays)
 }
 
+func TestReplayVerbBeforeSetup(t *testing.T) {
+	code, _, stderr := runCavu("replay", "--name", "first", "--data-dir", t.TempDir())
+	assert.Equal(t, 0, code, stderr)
+}
+
 func TestReplayVerbRequiresName(t *testing.T) {
 	dir, _, fake := runSetup(t)
 
@@ -162,7 +167,7 @@ func TestReplayVerbFlagsReachConfig(t *testing.T) {
 	dir, id, fake := runSetup(t)
 	markWithBase(t, dir, id)
 
-	code, _, stderr := runCavu("replay", "--name", "tuned", "--model", "model-b", "--effort", "high",
+	code, _, stderr := runCavu("replay", "--name", "tuned", "--harness", "claude-code", "--model", "model-b", "--effort", "high",
 		"--no-continuations", "--no-verify-fix", "--no-readiness", "--web-tools", "--image", "cavu-sandbox:other", "--data-dir", dir)
 	require.Equal(t, 0, code, stderr)
 
@@ -172,7 +177,7 @@ func TestReplayVerbFlagsReachConfig(t *testing.T) {
 	assert.Equal(t, "cavu-sandbox:other", replays[0].Image)
 	assert.Equal(t, map[string]string{
 		"model_work": "model-b", "effort_work": "high", "continuations": "false", "verify_fix": "false", "web_tools": "true",
-		"readiness": "false",
+		"readiness": "false", "harness": "claude-code",
 	}, replays[0].Config)
 	assert.Empty(t, fake.image, "an explicit image is not checked")
 	require.NotEmpty(t, fake.runner.releases)
@@ -180,6 +185,28 @@ func TestReplayVerbFlagsReachConfig(t *testing.T) {
 	for _, r := range fake.runner.releases {
 		assert.Equal(t, "cavu-sandbox:other", r.ref.Image, "the runs drive on the image named")
 	}
+}
+
+func TestReplayVerbRefusesUnavailableHarness(t *testing.T) {
+	dir, id, fake := runSetup(t)
+	markWithBase(t, dir, id)
+
+	for _, harness := range []string{"", "unknown", "codex"} {
+		code, _, _ := runCavu("replay", "--name", "other", "--harness", harness, "--model", "model-b", "--data-dir", dir)
+		assert.NotZero(t, code)
+	}
+
+	a, err := openApp(t.Context(), dir)
+	require.NoError(t, err)
+	require.NoError(t, a.store.SetSetting(t.Context(), "harness", engine.HarnessCodex))
+	a.close()
+
+	code, _, _ := runCavu("replay", "--name", "default", "--data-dir", dir)
+	assert.NotZero(t, code)
+	assert.Empty(t, fake.removals)
+	assert.Empty(t, fake.runner.actions)
+	replays, _ := storedReplays(t, dir)
+	assert.Empty(t, replays)
 }
 
 func TestReplayNoReview(t *testing.T) {

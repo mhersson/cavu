@@ -107,6 +107,8 @@ func (p *pass) publish(ctx context.Context, v view, a Action, o openRun) error {
 		return fmt.Errorf("task %d: publish: %w", p.taskID, err)
 	}
 
+	req.Title, req.Body = p.mask(req.Title), p.mask(req.Body)
+
 	res, err := p.Runner.Publish(ctx, o.cfg, req)
 	if err != nil {
 		return p.fault(ctx, o, 0, nil, err)
@@ -300,7 +302,7 @@ func (p *pass) reply(ctx context.Context, v view, a Action) error {
 		return err
 	}
 
-	if err := p.Runner.Reply(ctx, o.cfg, f.PR.Number, body); err != nil {
+	if err := p.Runner.Reply(ctx, o.cfg, f.PR.Number, p.mask(body)); err != nil {
 		return p.fault(ctx, o, 0, nil, err)
 	}
 
@@ -328,7 +330,7 @@ func (p *pass) describe(ctx context.Context, v view, a Action) error {
 		return err
 	}
 
-	if err := p.Runner.Describe(ctx, o.cfg, pr.Number, body); err != nil {
+	if err := p.Runner.Describe(ctx, o.cfg, pr.Number, p.mask(body)); err != nil {
 		return p.fault(ctx, o, 0, nil, err)
 	}
 

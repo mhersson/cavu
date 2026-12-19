@@ -45,7 +45,7 @@ func (r *Runner) Review(ctx context.Context, c engine.RunConfig, rq engine.Revie
 		}
 
 		res, usage, err := runSession(ctx, st, c, mask, progress, func(s *session) (engine.ReviewResult, []driver.Usage, error) {
-			return s.review(ctx, r.driver, rq)
+			return s.review(ctx, rq)
 		})
 		res.Usage = usage
 
@@ -111,7 +111,7 @@ func writeDiffs(ctx context.Context, st *run, c engine.RunConfig, args ...string
 // review runs the review session under the agent's time limit and maps how it
 // ended. It also returns the agent's usage, and with an error the turns and
 // usage so far.
-func (s *session) review(ctx context.Context, d driver.Driver, rq engine.ReviewRequest) (engine.ReviewResult, []driver.Usage, error) {
+func (s *session) review(ctx context.Context, rq engine.ReviewRequest) (engine.ReviewResult, []driver.Usage, error) {
 	text, err := reviewPrompt(s.c, rq)
 	if err != nil {
 		return engine.ReviewResult{}, nil, err
@@ -130,7 +130,7 @@ func (s *session) review(ctx context.Context, d driver.Driver, rq engine.ReviewR
 	spec.SessionID = rq.SessionID
 	readOnly(&spec, schema)
 
-	dr, limit, err := s.drive(ctx, d, spec)
+	dr, limit, err := s.drive(ctx, spec)
 	if err != nil {
 		return engine.ReviewResult{Turns: dr.Turns}, dr.Usage, err
 	}

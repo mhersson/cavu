@@ -74,6 +74,8 @@ func EventText(e store.Event) string {
 		}
 
 		return "the sandbox was denied a connection to " + p.Host
+	case AgentStarted:
+		return "agent started with version " + decode[AgentStartedPayload](e.Payload).Version
 	case AgentText:
 		return decode[AgentTextPayload](e.Payload).Text
 	case AgentTool:

@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 	"github.com/mhersson/cavu/internal/env"
 	"github.com/mhersson/cavu/internal/forge"
 	"github.com/mhersson/cavu/internal/proc"
-	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/mhersson/cavu/internal/redact"
 	"github.com/mhersson/cavu/internal/sandbox"
 	"github.com/mhersson/cavu/internal/sidecar"
@@ -62,11 +62,11 @@ var noProxyEnv = []string{"NO_PROXY=" + loopback, "no_proxy=" + loopback}
 
 // Runner carries out the engine's actions over a container runtime.
 type Runner struct {
-	rt     sandbox.Runtime
-	driver driver.Driver
-	forge  *forge.Client
-	labels map[string]string // added to every container and volume; tests set it
-	open   func(sandbox.Options) (sandboxer, error)
+	rt      sandbox.Runtime
+	drivers Drivers
+	forge   *forge.Client
+	labels  map[string]string // added to every container and volume; tests set it
+	open    func(sandbox.Options) (sandboxer, error)
 
 	mu sync.Mutex
 	// runs holds only runs whose volumes are in place and whose ecosystems
@@ -94,10 +94,46 @@ type turnKey struct {
 
 var _ engine.Runner = (*Runner)(nil)
 
-// New returns a runner that runs sandboxes on rt and agents through d, and
-// gets a GitHub App's tokens from f.
+// Drivers is the set of installed session adapters. A runner takes a copy,
+// so a concurrent replay can never change another task's choice.
+type Drivers struct {
+	ClaudeCode, Codex driver.Driver
+}
+
+// Resolve selects only the requested harness, before starting a sandbox or
+// allowing any host. Empty is the historical Claude Code configuration.
+func (d Drivers) Resolve(c engine.RunConfig) (driver.Driver, error) {
+	switch c.Harness {
+	case "", engine.HarnessClaudeCode:
+		if d.ClaudeCode == nil {
+			return nil, errors.New("runner: Claude Code is unavailable")
+		}
+
+		return d.ClaudeCode, nil
+	case engine.HarnessCodex:
+		switch {
+		case d.Codex == nil:
+			return nil, errors.New("runner: Codex sessions are unavailable in this build")
+		case c.Endpoint.Mode != "subscription" || c.Endpoint.Credential != "" || c.Endpoint.URL != "" || c.Endpoint.AuthHeader != "":
+			return nil, errors.New("runner: Codex requires subscription mode without Claude endpoint settings")
+		case c.Connection == "":
+			return nil, errors.New("runner: connect the ChatGPT account before using Codex")
+		}
+
+		return d.Codex, nil
+	default:
+		return nil, fmt.Errorf("runner: unknown harness %q", c.Harness)
+	}
+}
+
+// New returns a runner with only the Claude Code adapter installed.
 func New(rt sandbox.Runtime, d driver.Driver, f *forge.Client) *Runner {
-	return &Runner{rt: rt, driver: d, forge: f, open: openSandbox, runs: map[int64]*run{}, turns: map[turnKey]chan struct{}{}}
+	return NewWithDrivers(rt, Drivers{ClaudeCode: d}, f)
+}
+
+// NewWithDrivers runs sandboxes on rt and gets a GitHub App's tokens from f.
+func NewWithDrivers(rt sandbox.Runtime, d Drivers, f *forge.Client) *Runner {
+	return &Runner{rt: rt, drivers: d, forge: f, open: openSandbox, runs: map[int64]*run{}, turns: map[turnKey]chan struct{}{}}
 }
 
 // sandboxer is the part of *sandbox.Sandbox the runner uses.
@@ -174,14 +210,19 @@ func openSandbox(o sandbox.Options) (sandboxer, error) {
 // run is what the runner keeps of one run between calls. A sandbox is not
 // safe for concurrent use; the engine makes one call on a run at a time.
 type run struct {
-	r          *Runner // for the import's turn on the project's mirror
-	sb         sandboxer
-	agent      container     // the agent's container while a session phase is up
-	phase      sandbox.Phase // that session phase: the agent phase or the read-only one
-	kept       bool          // the action in flight found that phase's container up and kept it
-	ecosystems []string
-	req        sidecar.ProxyRequest // the session phases' proxy request, kept while their sidecar lives
-	standIn    string               // req's stand-in token in key mode
+	r            *Runner // for the import's turn on the project's mirror
+	sb           sandboxer
+	driver       driver.Driver
+	harness      string
+	mode         string
+	connection   string
+	withoutModel bool
+	agent        container     // the agent's container while a session phase is up
+	phase        sandbox.Phase // that session phase: the agent phase or the read-only one
+	kept         bool          // the action in flight found that phase's container up and kept it
+	ecosystems   []string
+	req          sidecar.ProxyRequest // the session phases' proxy request, kept while their sidecar lives
+	standIn      string               // req's stand-in token in key mode
 
 	mu       sync.Mutex // guards the fields below, which the sidecar's reader sets
 	lost     bool       // the sidecar of the phase that is up has ended
@@ -333,13 +374,27 @@ func (st *run) down(ctx context.Context) error {
 	return st.sb.Down(ctx)
 }
 
-// serves reports whether a session phase is up with a sidecar that counts
-// against budget and has not refused.
-func (st *run) serves(budget *proxy.Budget) bool {
+// serves reports whether the live sidecar still has the current budget
+// and credentials. Key rotation requires a fresh model route.
+func (st *run) serves(c engine.RunConfig) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	return st.agent != nil && !st.lost && !st.refusing && reflect.DeepEqual(st.req.Budget, budget)
+	if st.agent == nil || st.lost || st.refusing || st.withoutModel != c.WithoutModel {
+		return false
+	}
+
+	if c.WithoutModel {
+		return true
+	}
+
+	if !reflect.DeepEqual(st.req.Budget, proxyBudget(c)) {
+		return false
+	}
+
+	route := st.req.Model
+
+	return route == nil || route.Credential == c.Endpoint.Credential && route.BaseURL == c.Endpoint.URL && route.AuthHeader == c.Endpoint.AuthHeader
 }
 
 func (r *Runner) state(runID int64) *run {
@@ -403,6 +458,11 @@ func refOf(c engine.RunConfig) engine.RunRef {
 // once an agent has run, the workspace, its .git included, is the agent's and
 // is never read for them.
 func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox.Phase) error {
+	d, err := r.drivers.Resolve(c)
+	if err != nil {
+		return err
+	}
+
 	st := r.state(c.RunID)
 	if st == nil {
 		sb, err := r.sandbox(refOf(c))
@@ -418,7 +478,15 @@ func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox
 		r.setState(c.RunID, st)
 	}
 
-	live := st.serves(proxyBudget(c))
+	harness := cmp.Or(c.Harness, engine.HarnessClaudeCode)
+	if st.driver != nil && (st.harness != harness || st.mode != c.Endpoint.Mode || st.connection != c.Connection) {
+		return errors.New("runner: cannot change harness, endpoint mode or account on an existing run")
+	}
+
+	st.driver, st.harness, st.mode, st.connection = d, harness, c.Endpoint.Mode, c.Connection
+
+	live := st.serves(c)
+
 	// The phase's container stays when it was up, also when only its sidecar
 	// starts anew, and so does whatever ran in it.
 	st.kept = st.agent != nil && st.phase == phase
@@ -431,7 +499,8 @@ func (r *Runner) ensureUp(ctx context.Context, c engine.RunConfig, phase sandbox
 	// between the session phases keeps the one the live sidecar serves, and
 	// its count; a new request's fresh stand-in starts a fresh count.
 	if !live {
-		st.req, st.standIn = agentProxy(c, st.ecosystems, r.driver)
+		st.withoutModel = c.WithoutModel
+		st.req, st.standIn = agentProxy(c, st.ecosystems, d)
 	}
 
 	a, err := st.up(ctx, phase, st.req)

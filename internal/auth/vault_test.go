@@ -105,3 +105,14 @@ func TestVaultDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sk-ant-kept"}, values)
 }
+
+func TestValuesSkipsOpeningExcludedSecret(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	v := newVault(t, s, testKey(t))
+	require.NoError(t, s.PutSecret(ctx, "dormant", []byte("unreadable")))
+	require.NoError(t, v.Set(ctx, "active", "secret"))
+	values, err := v.Values(ctx, "dormant")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"secret"}, values)
+}

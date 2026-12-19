@@ -564,7 +564,7 @@ func (d *fakeAgent) Run(ctx context.Context, _ proc.Target, s driver.Spec, sink 
 // workRunner returns a Runner whose every sandbox is f and whose agent is d.
 func (f *fakeSandbox) workRunner(d *fakeAgent) *Runner {
 	r := f.runner()
-	r.driver = d
+	r.drivers.ClaudeCode = d
 
 	return r
 }
@@ -574,6 +574,7 @@ type fakeDriver struct{}
 
 var driverHosts = map[string][]string{"subscription": {"model.example"}}
 
+func (fakeDriver) ConfigDir(home string) string                       { return home + "/.fake" }
 func (fakeDriver) Hosts(mode string) []string                         { return driverHosts[mode] }
 func (fakeDriver) Probe(context.Context, proc.Target) (string, error) { return "", nil }
 

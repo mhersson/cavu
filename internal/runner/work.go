@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	configDir = home + "/.claude-cavu"
 	// gitTimeout bounds each of CAVU's own git steps, such as the freeze, a bundle
 	// or an import, each a few git commands.
 	gitTimeout = 5 * time.Minute
@@ -79,7 +78,7 @@ func (r *Runner) Work(ctx context.Context, c engine.RunConfig, w engine.WorkRequ
 		}
 
 		res, usage, err := runSession(ctx, st, c, mask, progress, func(s *session) (engine.WorkResult, []driver.Usage, error) {
-			return s.run(ctx, r.driver, w, logs)
+			return s.run(ctx, w, logs)
 		})
 		res.Usage = usage
 
@@ -168,6 +167,7 @@ type session struct {
 	st       *run
 	mask     func(string) string
 	progress func(engine.Progress)
+	version  string
 	proxied  map[string]store.Usage       // key mode: the usage lines' sums per model
 	denied   []engine.EgressDeniedPayload // the hosts the proxy refused, in order, each with its refusals after the first
 
@@ -180,7 +180,7 @@ type session struct {
 // and with an error the turns and usage so far. A fresh fix of a review's
 // findings first gets the diff the review read; logs are what a fix of failed
 // checks opens with.
-func (s *session) run(ctx context.Context, d driver.Driver, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
+func (s *session) run(ctx context.Context, w engine.WorkRequest, logs string) (engine.WorkResult, []driver.Usage, error) {
 	if w.Mode == engine.ModeFixReview && !w.Resume {
 		problem, err := writeDiffs(ctx, s.st, s.c, changeBase(s.c), "refs/heads/"+s.c.Repo.Branch, reviewPatch)
 		if err != nil || problem != "" {
@@ -195,11 +195,11 @@ func (s *session) run(ctx context.Context, d driver.Driver, w engine.WorkRequest
 		return engine.WorkResult{}, nil, err
 	}
 
-	dr, limit, err := s.drive(ctx, d, spec)
+	dr, limit, err := s.drive(ctx, spec)
 	if err == nil && dr.Reason == driver.ReasonResumeRefused {
 		// A new session under the engine's id, which every later step resumes.
 		if spec, err = s.spec(engine.WorkRequest{Mode: engine.ModeStart, SessionID: w.SessionID, Role: w.Role}, ""); err == nil {
-			dr, limit, err = s.drive(ctx, d, spec)
+			dr, limit, err = s.drive(ctx, spec)
 		}
 	}
 
@@ -223,7 +223,7 @@ func (s *session) run(ctx context.Context, d driver.Driver, w engine.WorkRequest
 // proxy's budget line if one comes, and returns the limit that ended it, or
 // nil. An error is the sandbox's or the call's; when ctx ended, the result is
 // what the interrupted driver reported.
-func (s *session) drive(ctx context.Context, d driver.Driver, spec driver.Spec) (dr driver.Result, limit, err error) {
+func (s *session) drive(ctx context.Context, spec driver.Spec) (dr driver.Result, limit, err error) {
 	sctx, cancel := context.WithTimeoutCause(ctx, s.c.Agent.Timeout, errSessionTimeout)
 	defer cancel()
 
@@ -234,7 +234,7 @@ func (s *session) drive(ctx context.Context, d driver.Driver, spec driver.Spec) 
 	s.cut = cut
 	s.mu.Unlock()
 
-	dr, err = d.Run(sctx, s.st.agent, spec, s.event)
+	dr, err = s.st.driver.Run(sctx, s.st.agent, spec, s.event)
 
 	// A budget line from here on leaves the result as it is.
 	s.mu.Lock()
@@ -296,7 +296,7 @@ func (s *session) spec(w engine.WorkRequest, logs string) (driver.Spec, error) {
 
 // newSpec is the spec of a session in role with prompt text, but its id.
 func (s *session) newSpec(text, role string) (driver.Spec, error) {
-	spec, err := sessionSpec(s.c, s.st.ecosystems, s.st.standIn)
+	spec, err := sessionSpec(s.c, s.st.ecosystems, s.st.standIn, s.st.driver)
 	if err != nil {
 		return driver.Spec{}, err
 	}
@@ -326,7 +326,7 @@ func readOnly(spec *driver.Spec, schema json.RawMessage) {
 // apart: the request when the phase starts, a spec for each session.
 func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driver.Spec, error) {
 	req, standIn := agentProxy(c, c.Ecosystems, d)
-	spec, err := sessionSpec(c, c.Ecosystems, standIn)
+	spec, err := sessionSpec(c, c.Ecosystems, standIn, d)
 
 	return req, spec, err
 }
@@ -334,6 +334,10 @@ func AgentPhase(c engine.RunConfig, d driver.Driver) (sidecar.ProxyRequest, driv
 // agentProxy is the agent phase's proxy request and, in key mode, the
 // stand-in its model route takes in place of the credential.
 func agentProxy(c engine.RunConfig, ecosystems []string, d driver.Driver) (sidecar.ProxyRequest, string) {
+	if c.WithoutModel {
+		return sidecar.ProxyRequest{AllowHosts: allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts)}, ""
+	}
+
 	return modelProxy(c, allowlist(env.AgentHosts(ecosystems), c.Setup.EgressHosts, d.Hosts(c.Endpoint.Mode)))
 }
 
@@ -366,18 +370,34 @@ func proxyBudget(c engine.RunConfig) *proxy.Budget {
 	return &proxy.Budget{CapMicroUSD: c.Budget.MicroUSD, Prices: prices}
 }
 
+// sessionAuth keeps model keys in the sidecar and a subscription's
+// credentials with the adapter they belong to.
+func sessionAuth(c engine.RunConfig, standIn string) driver.Auth {
+	auth := driver.Auth{Mode: c.Endpoint.Mode}
+	switch {
+	case c.Harness == engine.HarnessCodex:
+		auth.Connection = c.Connection
+	case c.Endpoint.Mode == modeKey:
+		auth.Token, auth.BaseURL = standIn, sandbox.BridgeURL
+	default:
+		auth.Token = c.Endpoint.Credential
+	}
+
+	return auth
+}
+
 // sessionSpec is a writing session's spec in the work role but its prompt and id.
-func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string) (driver.Spec, error) {
+func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string, d driver.Driver) (driver.Spec, error) {
 	instructions, err := prompts.Render(prompts.Instructions, nil)
 	if err != nil {
 		return driver.Spec{}, err
 	}
 
 	spec := driver.Spec{
-		Auth:  driver.Auth{Mode: c.Endpoint.Mode, Token: c.Endpoint.Credential},
+		Auth:  sessionAuth(c, standIn),
 		Model: c.Agent.Model, Effort: c.Agent.Effort, MaxTurns: c.Agent.MaxTurns,
 		Instructions: instructions, OutputSchema: prompts.ResultSchema(),
-		Dir: workspace, BaseCommit: c.Repo.BaseCommit, Home: home, ConfigDir: configDir,
+		Dir: workspace, BaseCommit: c.Repo.BaseCommit, Home: home, ConfigDir: d.ConfigDir(home),
 		Env: withProjectVars(sessionEnv(ecosystems, c.Repo.BaseCommit), c), WebTools: c.Agent.WebTools,
 		InstanceInstructions: c.Agent.Instance.Instructions,
 	}
@@ -387,11 +407,6 @@ func sessionSpec(c engine.RunConfig, ecosystems []string, standIn string) (drive
 		for p, f := range c.Agent.Instance.Skills {
 			spec.InstanceSkills[p] = driver.File(f)
 		}
-	}
-
-	if c.Endpoint.Mode == modeKey {
-		// The agent holds only the stand-in; the proxy swaps the credential in.
-		spec.Auth.Token, spec.Auth.BaseURL = standIn, sandbox.BridgeURL
 	}
 
 	return spec, nil
@@ -449,6 +464,13 @@ func reviewComments(comments []engine.Comment) []prompts.ReviewComment {
 // the driver masks nothing.
 func (s *session) event(ev driver.Event) {
 	switch ev.Kind {
+	case driver.KindStarted:
+		if ev.Version == "" {
+			return
+		}
+
+		s.version = s.mask(ev.Version)
+		s.progress(engine.Progress{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: s.version}})
 	case driver.KindText:
 		s.progress(engine.Progress{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: s.mask(ev.Text)}})
 	case driver.KindToolUse:

@@ -10,11 +10,12 @@ The binary is `bin/cavu`, which is not on your `PATH`: `make install` also build
 
 ## Settings and secrets
 
-Set what a run needs. In `subscription` mode the credential is a subscription token; in `key` mode also set the endpoint.
+The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. CAVU includes Codex in the sandbox for conformance tests. Selecting `codex` for tasks or replays is disabled in this build.
+
+Set one key at a time or pass several key and value pairs in one command. CAVU checks the whole change and saves it in one transaction.
 
 ```
-cavu settings set endpoint_mode subscription
-cavu settings set model_work MODEL
+cavu settings set endpoint_mode subscription model_work MODEL
 cavu settings set commit_name "Your Name"
 cavu settings set commit_email you@example.com
 cavu settings set endpoint_url https://gateway.example.com     # key mode only
@@ -29,7 +30,9 @@ Store the secrets from standard input, never as arguments. In `subscription` mod
 cavu secret set endpoint_credential < credential.txt
 ```
 
-The web app's **Settings** page shows and sets every setting, the instance's secrets and the named GitHub credentials, and never shows a secret's value.
+CAVU remembers which Claude Code mode a credential belongs to. If you change modes, set a credential for the new mode. An older task that needs the other credential stops before it starts an agent. To resume it, select its mode, supply the matching credential and retry. A replacement credential in the same mode works on the next action.
+
+The web app's **Settings** page lets you configure Claude Code, the instance's secrets and the named GitHub credentials. It never shows a secret's value.
 
 ## Projects
 
@@ -53,7 +56,7 @@ cavu project check web
 
 ## The doctor
 
-The image check compares the labels for CAVU, Claude Code, Codex and the configured CA bundle. The `claude_code` and `codex` checks also run each executable in a scratch container and compare the reported version with its pin. A missing label or a version mismatch calls for `cavu image build`. The endpoint check uses Claude Code. The Codex check needs no account.
+The image check compares the labels for CAVU, Claude Code, Codex and the configured CA bundle. The `claude_code` and `codex` checks also run each executable in a scratch container and compare the reported version with its pin. A missing label or a version mismatch calls for `cavu image build`. The endpoint check uses Claude Code. The Codex check needs no account. A credential saved for the wrong mode fails the settings check and skips the endpoint check. The binary and forge checks can still run.
 
 Check the setup once a project exists, so that the forge check has a project to read. Each line is a check; `skipped` follows from an earlier failure, or for the forge check from having no project, and `warning` passes. The forge check has a line for each project, in name order, which is skipped when the project has no credential for GitHub: it names none, and neither `forge_token` nor `forge_app_id` is set. It clones each with the credential the project names, or the default, as a run's clone does, and with the project's switch `publish` on it also reads over GitHub's API the repository and the checks of the base branch's head commit, the way CAVU reads the checks of a pull request it watches; when it reads them as GitHub Actions jobs, its line says so and names what is not seen. It pushes nothing and opens no pull request, so it does not show whether the credential may. The exit code is 1 when a check failed.
 
@@ -105,6 +108,8 @@ cavu task mark ID
 cavu replay --name baseline
 cavu replay --name no-continuations --no-continuations
 ```
+
+A replay selects its own harness and models without changing the instance defaults. Use `--harness claude-code` to choose Claude Code explicitly. Changing the harness requires `--model ID` in the same command. CAVU rejects an unavailable harness before creating replay tasks.
 
 `--model ID`, `--effort LEVEL`, `--no-continuations`, `--no-verify-fix`, `--no-readiness`, `--no-review` and `--web-tools` (which turns `web_tools` on, whatever the project says) change the configuration, and `--image TAG` replays on another sandbox image, for another Claude Code version; that image is not checked. Each row has the verify result, the questions the agent asked, turns, tokens, cost estimate and duration, and the path of the diff. The previous values appear alongside when both replays used the same title, body, base commit and images. Editing a restored reference task starts a new comparison baseline for that assignment. `cavu task mark ID --unmark` clears a mark. A marked task of a removed project is not replayed.
 

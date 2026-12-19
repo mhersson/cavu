@@ -401,6 +401,17 @@ type spyStore struct {
 	afterDeps  func(ctx context.Context, taskID int64) // runs after each read of a task's dependencies that succeeded
 }
 
+// Seeded untagged runs stand in for tasks from an older installation.
+// A migration fixture supplies the actual saved defaults instead.
+func (s *spyStore) LegacyAgentSettings(ctx context.Context) (map[string]string, error) {
+	old, err := s.Store.LegacyAgentSettings(ctx)
+	if err == nil && len(old) == 0 {
+		return s.Settings(ctx)
+	}
+
+	return old, err
+}
+
 func (s *spyStore) Append(ctx context.Context, taskID, expectLast int64, events []store.Event, usage []store.Usage) (int64, error) {
 	s.mu.Lock()
 	rival, fail := s.rival, s.failAppend
@@ -720,7 +731,7 @@ func TestLoopHappyPath(t *testing.T) {
 		assert.NotEmpty(t, payloadOf[struct{ Why string }](t, evs[i]).Why, "%s records why", evs[i].Type)
 	}
 
-	assert.Equal(t, engine.RunStartedPayload{Reason: "initial"}, payloadOf[engine.RunStartedPayload](t, evs[0]))
+	assert.Equal(t, initialRun, payloadOf[engine.RunStartedPayload](t, evs[0]))
 	assert.Equal(t, engine.RunExported, payloadOf[engine.RunEndedPayload](t, evs[9]).Outcome)
 
 	work := h.runner.callsOf("work")[0].work
@@ -2054,7 +2065,7 @@ func TestRunTaskReleasesAtAWait(t *testing.T) {
 	h := newHarness(t)
 
 	limited := false
-	h.loop.Paused = func(int64) engine.Pause {
+	h.loop.Paused = func(int64, *engine.Selection) engine.Pause {
 		if limited {
 			return engine.Pause{LimitedUntil: now.Add(time.Hour)}
 		}

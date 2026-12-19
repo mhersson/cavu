@@ -1121,14 +1121,16 @@ func (h *harness) lastCall(method string) call {
 }
 
 func ciFixFrom(head string) engine.RunStartedPayload {
-	return engine.RunStartedPayload{Reason: engine.ReasonCIFix, Head: head}
+	return engine.RunStartedPayload{Selection: initialRun.Selection, Reason: engine.ReasonCIFix, Head: head}
 }
 
 func commentsFrom(head string, requests ...string) engine.RunStartedPayload {
-	return engine.RunStartedPayload{Reason: engine.ReasonComments, Head: head, Requests: requests}
+	return engine.RunStartedPayload{Selection: initialRun.Selection, Reason: engine.ReasonComments, Head: head, Requests: requests}
 }
 
-var initialRun = engine.RunStartedPayload{Reason: "initial"}
+var initialRun = engine.RunStartedPayload{Reason: "initial", Selection: &engine.Selection{
+	Harness: engine.HarnessClaudeCode, Mode: "subscription", Model: "model-a", ReviewModel: "model-a", StrongModel: "model-a",
+}}
 
 // A fix run that changed nothing ends without a stop of its own; the watch
 // then stops the task, since the checks still fail on a head a fix run had.

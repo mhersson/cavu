@@ -10,6 +10,8 @@ import (
 // RunConfig is everything a runner needs for one run. Serialisable: a
 // networked runner will receive it over the wire.
 type RunConfig struct {
+	WithoutModel             bool   // verify, export and publish need no model route or credentials
+	Harness, Connection      string // selected harness and opaque account reference, never a credential
 	TaskID, RunID, ProjectID int64
 	InstanceID, Image        string
 	// Repo is the project's repository and the task's branch. Head is the
@@ -228,7 +230,7 @@ type ReviewRequest struct {
 
 // Progress is something a session reported before it ended.
 type Progress struct {
-	Type    string // an event type; the loop records agent_text, agent_tool, rate_limit and egress_denied
+	Type    string // an event type; the loop records agent_started, agent_text, agent_tool, rate_limit and egress_denied
 	Payload any
 }
 
@@ -339,7 +341,8 @@ type Issue struct {
 // nothing a session could use beyond its verdict: no project's command,
 // variable or secret. Serialisable.
 type ScreenConfig struct {
-	InstanceID, Image string
+	Harness, Connection string
+	InstanceID, Image   string
 	// Repo is where the issue's images come from, read only with Images.
 	Repo struct {
 		URL    string
@@ -370,6 +373,7 @@ type ScreenConfig struct {
 // the flag's Trigger, or ScreenIncomplete with why in Detail. Images are the
 // images it screened, in the issue's order, which the task gets.
 type ScreenResult struct {
+	Version                  string // the executable that started the screen
 	Outcome, Trigger, Detail string
 	Images                   []TaskImage
 	LeftOut                  int // the issue's images left out, as larger than a task's image may be or no image a task may have

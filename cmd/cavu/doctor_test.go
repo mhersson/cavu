@@ -36,6 +36,51 @@ func fakeDoctor(t *testing.T, checks []doctor.Check) *doctor.Deps {
 	return &got
 }
 
+func TestDoctorCodexSkipsTheClaudeCredential(t *testing.T) {
+	ctx := t.Context()
+	a, err := openApp(ctx, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(a.close)
+	require.NoError(t, a.store.PutSecret(ctx, engine.SecretEndpointCredential, []byte("invalid ciphertext")))
+	require.NoError(t, a.store.SetSetting(ctx, "harness", engine.HarnessCodex))
+
+	d, err := a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.NoError(t, d.CredentialErr)
+	assert.Empty(t, d.Credential)
+	assert.Nil(t, d.Drivers.Codex)
+
+	require.NoError(t, a.store.SetSetting(ctx, "harness", engine.HarnessClaudeCode))
+	d, err = a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.Error(t, d.CredentialErr)
+	assert.Empty(t, d.Credential)
+}
+
+func TestDoctorPassesCredentialModeMismatchToSettingsCheck(t *testing.T) {
+	const key = "private-gateway-credential"
+
+	ctx := t.Context()
+	a, err := openApp(ctx, t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(a.close)
+	require.NoError(t, a.store.SetSetting(ctx, "endpoint_mode", "key"))
+	require.NoError(t, a.vault.Set(ctx, engine.SecretEndpointCredential, key))
+	require.NoError(t, a.store.SetSetting(ctx, "endpoint_mode", "subscription"))
+
+	d, err := a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.Error(t, d.CredentialErr)
+	assert.NotContains(t, d.CredentialErr.Error(), key)
+	assert.Empty(t, d.Credential)
+
+	require.NoError(t, a.store.SetSetting(ctx, "endpoint_mode", "key"))
+	d, err = a.doctorDeps(ctx)
+	require.NoError(t, err)
+	require.NoError(t, d.CredentialErr)
+	assert.Equal(t, key, d.Credential)
+}
+
 func TestDoctorVerb(t *testing.T) {
 	dir := t.TempDir()
 	bundle := filepath.Join(t.TempDir(), "ca.pem")
@@ -110,7 +155,7 @@ func TestDoctorVerb(t *testing.T) {
 
 			assert.Equal(t, bundleOf(srv), got.CABundle)
 			assert.Equal(t, bundle, got.Settings["ca_bundle_path"])
-			assert.NotNil(t, got.Driver)
+			assert.NotNil(t, got.Drivers.ClaudeCode)
 			require.NotNil(t, got.Forge)
 			require.NoError(t, got.Forge.Check(t.Context(), srvRepo, forge.Access{Token: "tok"}), "the forge client trusts the CA bundle")
 			require.Len(t, got.Projects, 2, "every project, in the store's order")

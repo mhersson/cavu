@@ -101,10 +101,6 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 			return &apiError{http.StatusBadRequest, "settings " + strconv.Quote(k) + ": want a string, null or a JSON object"}
 		}
 
-		if err := engine.CheckSetting(k, v); err != nil {
-			return &apiError{http.StatusBadRequest, err.Error()}
-		}
-
 		values[k] = v
 	}
 
@@ -124,17 +120,7 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	if err := engine.ChangeCredentials(r.Context(), s.Store, s.Vault, changes); err != nil {
-		return err
-	}
-
-	for k, v := range values {
-		if err := s.Store.SetSetting(r.Context(), k, v); err != nil {
-			return err
-		}
-	}
-
-	if err := s.seal(r.Context(), in.Secrets, func(name string) string { return name }); err != nil {
+	if err := engine.ChangeSettings(r.Context(), s.Store, s.Vault, values, in.Secrets, changes); err != nil {
 		return err
 	}
 

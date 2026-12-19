@@ -22,11 +22,12 @@ func init() {
 	}
 }
 
-const replayUsage = "cavu replay --name NAME [--model ID] [--effort LEVEL] [--no-continuations] [--no-verify-fix] [--no-readiness] [--no-review] [--web-tools] [--image TAG] [--data-dir DIR]"
+const replayUsage = "cavu replay --name NAME [--harness HARNESS] [--model ID] [--effort LEVEL] [--no-continuations] [--no-verify-fix] [--no-readiness] [--no-review] [--web-tools] [--image TAG] [--data-dir DIR]"
 
 func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	f := newVerbFlags(replayUsage, stderr)
 	name := f.String("name", "", "the replay's name (required)")
+	harness := f.String("harness", "", "the agent harness for this replay only (changing it requires --model)")
 	model := f.String("model", "", "the work model for the replay")
 	effort := f.String("effort", "", "the work effort for the replay")
 	noContinuations := f.Bool("no-continuations", false, "turn the continuations switch off")
@@ -40,11 +41,11 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 
-	if *name == "" {
+	if *name == "" || f.given()["harness"] && *harness == "" {
 		return f.usageError()
 	}
 
-	cfg := replay.Config{Name: *name, Model: *model, Effort: *effort}
+	cfg := replay.Config{Name: *name, Harness: *harness, Model: *model, Effort: *effort}
 	if *noContinuations {
 		cfg.Continuations = new(bool)
 	}
@@ -73,23 +74,27 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	defer a.close()
 
 	a.image = *image
+
 	l := a.actions()
 
 	var r store.Replay
 
-	err = a.driven(ctx, func(t store.Task) bool { return t.ReplayID != 0 }, func(ctx context.Context) error {
-		if a.held == nil && a.image != "" { // a server drives, under the lock it holds
-			return errors.New("a cavu server drives the replay on its own image; replay without --image")
-		}
+	err = cfg.CheckHarness(ctx, l)
+	if err == nil {
+		err = a.driven(ctx, func(t store.Task) bool { return t.ReplayID != 0 }, func(ctx context.Context) error {
+			if a.held == nil && a.image != "" { // a server drives, under the lock it holds
+				return errors.New("a cavu server drives the replay on its own image; replay without --image")
+			}
 
-		var err error
+			var err error
 
-		r, err = replay.Run(ctx, a.store, l, cfg, func(ctx context.Context, id int64) (engine.Status, error) {
-			return rest(ctx, l, id, stdout)
-		}, stdout)
+			r, err = replay.Run(ctx, a.store, l, cfg, func(ctx context.Context, id int64) (engine.Status, error) {
+				return rest(ctx, l, id, stdout)
+			}, stdout)
 
-		return err
-	})
+			return err
+		})
+	}
 
 	if errors.Is(err, replay.ErrNoReferenceTasks) {
 		_, err = fmt.Fprintln(stdout, "no task is marked for replay with a base commit: mark one that has run with cavu task mark ID")

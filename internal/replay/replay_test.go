@@ -31,6 +31,7 @@ type fakeRunner struct {
 	works      []engine.WorkResult
 	verifies   []engine.VerifyResult
 	releases   []release
+	beforeWork func(c engine.RunConfig)
 	duringWork func(n int) // runs inside the nth Work call, counted from 1
 }
 
@@ -49,7 +50,11 @@ func (r *fakeRunner) Prepare(_ context.Context, c engine.RunConfig) (engine.Prep
 	return engine.PrepareResult{BaseCommit: c.Repo.BaseCommit, Baseline: "passed"}, nil
 }
 
-func (r *fakeRunner) Work(ctx context.Context, _ engine.RunConfig, w engine.WorkRequest, _ func(engine.Progress)) (engine.WorkResult, error) {
+func (r *fakeRunner) Work(ctx context.Context, c engine.RunConfig, w engine.WorkRequest, _ func(engine.Progress)) (engine.WorkResult, error) {
+	if r.beforeWork != nil {
+		r.beforeWork(c)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -279,6 +284,158 @@ func TestReplayRunsEveryReferenceTask(t *testing.T) {
 		assert.Equal(t, src.ID, items[i].SourceTaskID)
 		assert.Equal(t, sh.ID, items[i].TaskID)
 	}
+}
+
+func TestReplaySelectsItsOwnHarness(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+
+	for k, v := range map[string]string{
+		"endpoint_mode": "key", "endpoint_url": "https://gateway.example", "endpoint_auth_header": "bearer",
+		"task_budget_usd": "5", "model_review": "other", "effort_strong": "high",
+	} {
+		require.NoError(t, e.store.SetSetting(ctx, k, v))
+	}
+
+	// Any attempt to open the inactive Claude credential would fail.
+	require.NoError(t, e.store.PutSecret(ctx, engine.SecretEndpointCredential, []byte("invalid ciphertext")))
+
+	before, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+
+	e.runner.duringWork = func(_ int) {
+		current, err := e.store.Settings(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, before, current)
+	}
+
+	r, _, _ := e.run(t, replay.Config{Name: "other", Harness: engine.HarnessCodex, Model: "model-b", Effort: "low", Review: new(false)})
+	require.Len(t, e.runner.configs, 1)
+	c := e.runner.configs[0]
+	assert.Equal(t, engine.HarnessCodex, c.Harness)
+	assert.Equal(t, "connection-1", c.Connection)
+	assert.Equal(t, "subscription", c.Endpoint.Mode)
+	assert.Empty(t, c.Endpoint.Credential)
+	assert.Empty(t, c.Endpoint.URL)
+	assert.Empty(t, c.Endpoint.AuthHeader)
+	assert.False(t, c.Budget.Capped)
+	assert.Equal(t, "model-b", c.Agent.Review.Model)
+	assert.Equal(t, "low", c.Agent.Strong.Effort)
+	assert.Equal(t, map[string]string{"harness": "codex", "model_work": "model-b", "effort_work": "low", "review": "false"}, r.Config)
+	assert.Equal(t, r.Config, e.shadows(t)[0].Overrides)
+
+	after, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestReplayAlongsideAnOrdinaryTask(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	e := newEnv(t)
+	e.task(t, "reference", true, "aaa")
+	ordinary := e.task(t, "ordinary", false, "")
+	require.NoError(t, e.loop.Start(ctx, ordinary.ID))
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	started, release := make(chan struct{}), make(chan struct{})
+	e.runner.works = []engine.WorkResult{
+		{Outcome: engine.OutcomeDone, Changed: true, Title: "Done"},
+		{Outcome: engine.OutcomeBlocked, Questions: []string{"which?"}},
+	}
+	e.runner.beforeWork = func(c engine.RunConfig) {
+		if c.TaskID == ordinary.ID {
+			close(started)
+
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := e.drive(ctx, ordinary.ID)
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	_, items, _ := e.run(t, replay.Config{Name: "other", Harness: engine.HarnessCodex, Model: "model-b"})
+
+	close(release)
+	require.NoError(t, <-done)
+	require.Len(t, items, 1)
+
+	live := engine.Reduce(e.events(t, ordinary.ID))
+	require.NotNil(t, live.Selection)
+	shadow := engine.Reduce(e.events(t, items[0].TaskID))
+	require.NotNil(t, shadow.Selection)
+	assert.Equal(t, engine.StatusBlocked, engine.StatusOf(live))
+	assert.Equal(t, engine.HarnessClaudeCode, live.Selection.Harness)
+	assert.Equal(t, "model-a", live.Selection.Model)
+	assert.Empty(t, live.Selection.Connection)
+	assert.Equal(t, engine.HarnessCodex, shadow.Selection.Harness)
+	assert.Equal(t, "model-b", shadow.Selection.Model)
+	assert.Equal(t, "connection-1", shadow.Selection.Connection)
+}
+
+func TestReplayRejectsHarnessBeforeTouchingShadows(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	old, err := e.store.CreateReplay(ctx, store.Replay{Name: "old"})
+	require.NoError(t, err)
+	shadow, err := e.store.CreateTask(ctx, store.Task{ProjectID: e.project.ID, Title: "original", ReplayID: old.ID, BaseCommit: "aaa"})
+	require.NoError(t, err)
+	require.NoError(t, e.loop.Start(ctx, shadow.ID))
+
+	rejected := func(c replay.Config) {
+		t.Helper()
+
+		_, err := replay.Run(ctx, e.store, e.loop, c, e.drive, io.Discard)
+		require.Error(t, err)
+	}
+	rejected(replay.Config{Name: "invalid", Harness: "unknown", Model: "model-b"})
+	rejected(replay.Config{Name: "unavailable", Harness: engine.HarnessCodex, Model: "model-b"})
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+
+	rejected(replay.Config{Name: "missing-model", Harness: engine.HarnessCodex})
+
+	require.NoError(t, e.store.SetSetting(ctx, "harness", engine.HarnessCodex))
+
+	e.loop.CodexConnection = nil
+
+	rejected(replay.Config{Name: "default-unavailable"})
+
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "", errors.New("offline") }
+
+	rejected(replay.Config{Name: "default-disconnected", Model: "model-b"})
+	require.NoError(t, e.store.SetSetting(ctx, "harness", "unknown"))
+	rejected(replay.Config{Name: "default-invalid"})
+
+	assert.Empty(t, e.runner.configs)
+	assert.Len(t, e.shadows(t), 1)
+	assert.Equal(t, engine.StatusQueued, engine.StatusOf(engine.Reduce(e.events(t, shadow.ID))))
+	next, err := e.store.CreateReplay(ctx, store.Replay{Name: "next"})
+	require.NoError(t, err)
+	assert.Equal(t, old.ID+1, next.ID)
 }
 
 func TestReplayAppliesOverrides(t *testing.T) {
@@ -887,4 +1044,34 @@ func (e *env) stored(t *testing.T, id int64) store.Task {
 	require.NoError(t, err)
 
 	return got
+}
+
+func TestClaudeReplayRestoresDormantKeyMode(t *testing.T) {
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+
+	for k, v := range map[string]string{"endpoint_mode": "key", "endpoint_url": "https://gateway.example", "endpoint_auth_header": "bearer", "task_budget_usd": "5", "model_prices": `{"*":{"input":1,"output":1,"cache_read":1,"cache_write":1}}`} {
+		require.NoError(t, e.store.SetSetting(ctx, k, v))
+	}
+
+	require.NoError(t, e.loop.Vault.Set(ctx, engine.SecretEndpointCredential, "claude-key-value"))
+	require.NoError(t, e.store.UpdateSettings(ctx, store.SettingsUpdate{
+		Apply: func(current map[string]string) (map[string]string, error) {
+			return engine.ApplySettings(current, map[string]string{"harness": engine.HarnessCodex, "model_work": "beta"})
+		},
+	}))
+	before, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+	e.run(t, replay.Config{Name: "back", Harness: engine.HarnessClaudeCode, Model: "model-a", Review: new(false)})
+	require.Len(t, e.runner.configs, 1)
+	c := e.runner.configs[0]
+	assert.Equal(t, engine.HarnessClaudeCode, c.Harness)
+	assert.Equal(t, "key", c.Endpoint.Mode)
+	assert.Equal(t, "claude-key-value", c.Endpoint.Credential)
+	assert.True(t, c.Budget.Capped)
+
+	after, err := e.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

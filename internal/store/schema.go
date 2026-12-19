@@ -283,4 +283,18 @@ ALTER TABLE projects ADD COLUMN import_page INTEGER NOT NULL DEFAULT 0;
 -- A look lists by creation, which no update changes: its page alone says where the next starts.
 ALTER TABLE projects DROP COLUMN import_cursor;
 `},
+	{Version: 17, SQL: `
+-- A rotated endpoint credential must never cross between a subscription
+-- process and a key-mode proxy, even if an older task resumes.
+ALTER TABLE secrets ADD COLUMN endpoint_mode TEXT NOT NULL DEFAULT '';
+UPDATE secrets SET endpoint_mode = COALESCE((SELECT value FROM settings WHERE key = 'endpoint_mode'), '')
+WHERE name = 'endpoint_credential';
+
+-- Preserve only the non-secret defaults of untagged runs. Task-specific
+-- replay overrides remain in tasks and are applied when reading a binding.
+CREATE TABLE legacy_agent_settings AS
+SELECT key, value FROM settings
+WHERE key IN ('endpoint_mode', 'model_work', 'effort_work', 'model_review', 'effort_review', 'model_strong', 'effort_strong')
+UNION ALL SELECT 'harness', 'claude-code' WHERE EXISTS (SELECT 1 FROM runs);
+`},
 }

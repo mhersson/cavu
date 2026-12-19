@@ -77,14 +77,14 @@ func (a *app) doctorDeps(ctx context.Context) (doctor.Deps, error) {
 		Settings:     settings,
 		CABundle:     bundle,
 		Forge:        f,
-		Driver:       claudecode.New(),
+		Drivers:      installedDrivers(),
 	}
 
-	if d.Credential, _, err = a.vault.Get(ctx, engine.SecretEndpointCredential); err != nil {
-		return doctor.Deps{}, err
+	if harness := settings["harness"]; harness == "" || harness == engine.HarnessClaudeCode {
+		d.Credential, _, d.CredentialErr = a.vault.GetForMode(ctx, engine.SecretEndpointCredential, settings["endpoint_mode"])
 	}
 
-	// A settings error is the doctor's settings check's to report, and skips the forge check.
+	// Doctor skips forge checks when the App ID cannot be read from settings.
 	cfg, _ := engine.ReadSettings(settings)
 
 	ps, err := a.store.Projects(ctx)

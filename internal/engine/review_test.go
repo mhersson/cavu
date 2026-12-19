@@ -512,6 +512,14 @@ func TestLoopReviewReadsTheRecord(t *testing.T) {
 func TestLoopReviewNeverBlocks(t *testing.T) {
 	h := newHarness(t)
 	h.withReview()
+	h.set("model_review", "review-a")
+	h.set("model_strong", "strong-a")
+	h.set("effort_strong", "max")
+	h.runner.onCall = func(c call) {
+		if c.method == "prepare" {
+			h.selectCodex()
+		}
+	}
 
 	h.runner.works = []step[engine.WorkResult]{frozeAt("head0")}
 	h.runner.reviews = []step[engine.ReviewResult]{{res: found}}
@@ -529,6 +537,17 @@ func TestLoopReviewNeverBlocks(t *testing.T) {
 	require.Len(t, works, 6)
 
 	opening := works[0].work.SessionID
+
+	for _, c := range h.runner.callsOf("review") {
+		assert.Equal(t, engine.HarnessClaudeCode, c.cfg.Harness)
+		assert.Equal(t, "review-a", c.cfg.Agent.Review.Model)
+	}
+
+	for _, c := range works[4:] {
+		assert.Equal(t, engine.HarnessClaudeCode, c.cfg.Harness)
+		assert.Equal(t, "strong-a", c.cfg.Agent.Strong.Model)
+		assert.Equal(t, "max", c.cfg.Agent.Strong.Effort)
+	}
 
 	var fixes []engine.WorkRequest
 

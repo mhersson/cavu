@@ -358,7 +358,7 @@ func TestWorkSpec(t *testing.T) {
 				Auth:  driver.Auth{Mode: "subscription", Token: plantedEndpoint},
 				Model: "claude-test", Effort: "high", MaxTurns: 50,
 				Prompt: tt.prompt(t, c), Instructions: render(t, prompts.Instructions, nil), OutputSchema: prompts.ResultSchema(),
-				Dir: workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.claude-cavu",
+				Dir: workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.fake",
 				Env: withProjectVars(sessionEnv([]string{"go"}, baseCommit), c), WebTools: true,
 			}
 			if tt.w.Resume {
@@ -560,7 +560,7 @@ func TestReadinessSpec(t *testing.T) {
 		// No instructions: they would tell a session that changes nothing to commit its work.
 		Prompt:       render(t, prompts.Readiness, prompts.WorkData{Title: c.Task.Title, Body: c.Task.Body}),
 		OutputSchema: prompts.ReadinessSchema(),
-		Dir:          workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.claude-cavu",
+		Dir:          workspace, BaseCommit: baseCommit, Home: home, ConfigDir: "/home/agent/.fake",
 		Env: withProjectVars(sessionEnv([]string{"go"}, baseCommit), c), ReadOnly: true,
 	}, d.specs[0])
 }
@@ -868,7 +868,7 @@ func TestWorkForwardsProgress(t *testing.T) {
 	resets := time.Date(2026, 11, 16, 18, 0, 0, 0, time.UTC)
 	f := newFake()
 	d := &fakeAgent{results: []driver.Result{{Reason: driver.ReasonDone}}, during: func(_ context.Context, sink func(driver.Event)) {
-		sink(driver.Event{Kind: driver.KindStarted, SessionID: sessionUUID})
+		sink(driver.Event{Kind: driver.KindStarted, Version: "1.2.3", SessionID: sessionUUID})
 		sink(driver.Event{Kind: driver.KindText, Text: "Reading the form."})
 		f.send(sidecar.Line{Type: "denied", Host: "evil.example:443"})
 		sink(driver.Event{Kind: driver.KindToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"make test"}`)})
@@ -885,6 +885,7 @@ func TestWorkForwardsProgress(t *testing.T) {
 	f.send(sidecar.Line{Type: "denied", Host: "late.example:443"})
 
 	assert.Equal(t, []engine.Progress{
+		{Type: engine.AgentStarted, Payload: engine.AgentStartedPayload{Version: "1.2.3"}},
 		{Type: engine.AgentText, Payload: engine.AgentTextPayload{Text: "Reading the form."}},
 		{Type: engine.EgressDenied, Payload: engine.EgressDeniedPayload{Host: "evil.example:443"}},
 		{Type: engine.AgentTool, Payload: engine.AgentToolPayload{Name: "Bash", Summary: `{"command":"make test"}`}},
@@ -1090,7 +1091,7 @@ func TestWorkMasksTheAgentsToken(t *testing.T) {
 			c.Endpoint.Mode = tc.mode
 			d := &echoAgent{fail: tc.fail}
 			r := newFake().runner()
-			r.driver = d
+			r.drivers.ClaudeCode = d
 
 			var out []string
 

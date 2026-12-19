@@ -46,11 +46,14 @@ type Deps struct {
 	CodexVersion string
 	CodexProbe   func(context.Context, proc.Target) (string, error)
 	Settings     map[string]string // the settings table; runtime names the runtime to use
-	Credential   string            // the secret endpoint_credential
 	CABundle     []byte            // the configured CA bundle the image must carry, empty for none
 	Forge        *forge.Client     // the client the forge check mints and reads with
 	Projects     []Project         // the projects the forge check fetches, in the store's order
-	Driver       driver.Driver
+	Drivers      runner.Drivers
+
+	Credential    string // the secret endpoint_credential
+	CredentialErr error  // reading the credential for the selected endpoint mode
+	Connection    string // selected ChatGPT account reference, empty when disconnected
 
 	host host // nil drives the runtime; the unit tests set a fake
 }
@@ -102,9 +105,12 @@ type doctor struct {
 	config  engine.RunConfig // the settings and the credential, read as a run reads them
 	tokens  []string         // the forge checks' clone tokens, which an App mints
 	agent   proc.Target
+	driver  driver.Driver
 	spec    driver.Spec // a session in the agent phase, but its prompt and id
 	checks  []Check
 	failed  map[string]bool // failed or skipped
+
+	settingsRead bool // the forge needs a parsed App ID, even when the endpoint cannot authenticate
 }
 
 // Run runs the checks in order. One whose prerequisite did not pass is
@@ -124,13 +130,24 @@ func Run(ctx context.Context, d Deps) []Check {
 		r.start(ctx)
 	}
 
+	var probeClaude func(context.Context, proc.Target) (string, error)
+	if r.Drivers.ClaudeCode != nil {
+		probeClaude = r.Drivers.ClaudeCode.Probe
+	}
+
 	r.step(ctx, "no_network", r.noNetwork, "runtime")
 	r.step(ctx, "image", r.imageCheck, "runtime")
-	r.step(ctx, "claude_code", r.probe(r.Driver.Probe, r.AgentVersion), "image")
+	r.step(ctx, "claude_code", r.probe(probeClaude, r.AgentVersion), "image")
 	r.step(ctx, "codex", r.probe(r.CodexProbe, r.CodexVersion), "image")
 	r.step(ctx, "sandbox", r.sandbox, "image", "settings")
 	r.checks = append(r.checks, settings)
-	r.step(ctx, "endpoint", r.endpoint, "claude_code", "sandbox")
+
+	probe := "claude_code"
+	if r.config.Harness == engine.HarnessCodex {
+		probe = "codex"
+	}
+
+	r.step(ctx, "endpoint", r.endpoint, probe, "sandbox")
 
 	// What a failed removal leaves, the next run's opening Destroy removes.
 	if r.box != nil {
@@ -295,6 +312,10 @@ func CheckImage(labels sandbox.ImageLabels, found bool, version, agentVersion, c
 
 func (r *doctor) probe(read func(context.Context, proc.Target) (string, error), pin string) func(context.Context) Check {
 	return func(ctx context.Context) Check {
+		if read == nil {
+			return Check{Detail: "no version probe is installed", Fix: "use a build that includes the adapter"}
+		}
+
 		ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 		defer cancel()
 
@@ -311,27 +332,45 @@ func (r *doctor) probe(read func(context.Context, proc.Target) (string, error), 
 	}
 }
 
-// settings reads the settings as a run reads them, and wants the credential.
+// settings resolves the session before the sandbox can see an endpoint.
 func (r *doctor) settings() Check {
 	var err error
 
+	codex := r.Settings["harness"] == engine.HarnessCodex
+
 	r.config, err = engine.ReadSettings(r.Settings)
-	r.config.Endpoint.Credential = r.Credential
+
+	r.settingsRead = err == nil
+	if codex {
+		r.config.Connection = r.Connection
+	} else {
+		r.config.Endpoint.Credential = r.Credential
+	}
+
+	if err == nil {
+		r.driver, err = r.Drivers.Resolve(r.config)
+	}
+
+	if codex && err != nil {
+		return Check{Name: "settings", Detail: err.Error(), Fix: "select claude-code and its work model, or use a build with a connected Codex driver"}
+	}
 
 	var problems []string
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
 
-	if r.Credential == "" {
+	fix := "cavu settings set KEY VALUE, and cavu secret set endpoint_credential for the credential"
+
+	if !codex && r.CredentialErr != nil {
+		problems = append(problems, engine.SecretEndpointCredential+": "+r.CredentialErr.Error())
+		fix = "check endpoint_mode and use cavu secret set endpoint_credential with a credential for that mode"
+	} else if !codex && r.Credential == "" {
 		problems = append(problems, "the secret endpoint_credential is not set")
 	}
 
 	if len(problems) > 0 {
-		return Check{
-			Name: "settings", Detail: strings.Join(problems, "; "),
-			Fix: "cavu settings set KEY VALUE, and cavu secret set endpoint_credential for the credential",
-		}
+		return Check{Name: "settings", Detail: strings.Join(problems, "; "), Fix: fix}
 	}
 
 	return Check{Name: "settings", OK: true}
@@ -339,7 +378,7 @@ func (r *doctor) settings() Check {
 
 // sandbox brings up the agent phase a run brings up.
 func (r *doctor) sandbox(ctx context.Context) Check {
-	req, spec, err := runner.AgentPhase(r.config, r.Driver)
+	req, spec, err := runner.AgentPhase(r.config, r.driver)
 	r.spec = spec
 
 	if err == nil {
@@ -373,7 +412,7 @@ func (r *doctor) endpoint(ctx context.Context) Check {
 
 	turn := func(s driver.Spec) (driver.Result, string) {
 		streamed := false
-		res, err := r.Driver.Run(ctx, r.agent, s, func(e driver.Event) { streamed = streamed || e.Kind == driver.KindToolUse })
+		res, err := r.driver.Run(ctx, r.agent, s, func(e driver.Event) { streamed = streamed || e.Kind == driver.KindToolUse })
 
 		switch {
 		case err != nil:
@@ -412,6 +451,10 @@ func (r *doctor) endpoint(ctx context.Context) Check {
 
 // endpointFix explains a loopback endpoint, which the sidecar cannot reach.
 func (r *doctor) endpointFix() string {
+	if r.config.Harness == engine.HarnessCodex {
+		return "check the ChatGPT account connection and the selected Codex model"
+	}
+
 	host := ""
 	if u, err := url.Parse(r.Settings["endpoint_url"]); err == nil {
 		host = u.Hostname()
@@ -428,7 +471,12 @@ func (r *doctor) endpointFix() string {
 // forges runs the forge check once for each project, a line each, with the
 // credential the project names.
 func (r *doctor) forges(ctx context.Context) {
-	if c := r.skip([]string{"image", "settings"}); c.Skipped {
+	needs := []string{"image"}
+	if !r.settingsRead {
+		needs = append(needs, "settings")
+	}
+
+	if c := r.skip(needs); c.Skipped {
 		r.add("forge", c)
 
 		return

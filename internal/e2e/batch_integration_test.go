@@ -133,7 +133,7 @@ func TestBatchRunsToItsMerge(t *testing.T) {
 	require.Len(t, first, 1, eventLines(events[0]))
 
 	for _, i := range []int{1, 2} {
-		assert.Equal(t, []engine.RunStartedPayload{{Reason: "initial", Start: first[0].HeadCommit}},
+		assert.Equal(t, []engine.RunStartedPayload{{Selection: selectedAgent, Reason: "initial", Start: first[0].HeadCommit}},
 			payloads[engine.RunStartedPayload](t, events[i], "run_started"), "task %d starts from the first's commit", i+1)
 	}
 
@@ -314,8 +314,8 @@ func TestBatchRetriesAFailedTask(t *testing.T) {
 		payloads[engine.RunStartedPayload](t, events[2], "run_started"),
 	}
 	assert.Len(t, runs[0], 1, "the first task runs once")
-	assert.Equal(t, []engine.RunStartedPayload{{Reason: "initial", Start: exported[0]}}, runs[1], "the second runs once, from the first's commit")
-	assert.Equal(t, []engine.RunStartedPayload{{Reason: "initial", Start: exported[1]}}, runs[2], "the third runs once, from the second's fix")
+	assert.Equal(t, []engine.RunStartedPayload{{Selection: selectedAgent, Reason: "initial", Start: exported[0]}}, runs[1], "the second runs once, from the first's commit")
+	assert.Equal(t, []engine.RunStartedPayload{{Selection: selectedAgent, Reason: "initial", Start: exported[1]}}, runs[2], "the third runs once, from the second's fix")
 
 	assert.Len(t, sessionStarts(t, events[0]), 1)
 	assert.Len(t, sessionStarts(t, events[2]), 1)

@@ -60,12 +60,12 @@ func TestPausesFollowTheStore(t *testing.T) {
 	require.NoError(t, p.Read(ctx, s))
 	assert.ElementsMatch(t, []int64{h.task.ID, endpoint.ID, limited.ID, alsoLimited.ID}, s.reads, "the first read reads every task")
 
-	got := p.Of(h.task.ID)
+	got := p.Of(h.task.ID, nil)
 	assert.Equal(t, endpoint.ID, got.EndpointTask)
 	assert.True(t, resets.Equal(got.LimitedUntil), got.LimitedUntil)
 	assert.Equal(t, limited.ID, got.LimitedBy, "of two limits that reset together, the lower task names the pause")
-	assert.Zero(t, p.Of(endpoint.ID).EndpointTask, "a task's own stop does not pause it")
-	assert.Equal(t, alsoLimited.ID, p.Of(limited.ID).LimitedBy, "a task's own stop does not pause it")
+	assert.Zero(t, p.Of(endpoint.ID, nil).EndpointTask, "a task's own stop does not pause it")
+	assert.Equal(t, alsoLimited.ID, p.Of(limited.ID, nil).LimitedBy, "a task's own stop does not pause it")
 
 	s.reads = nil
 	require.NoError(t, p.Read(ctx, s))
@@ -74,5 +74,50 @@ func TestPausesFollowTheStore(t *testing.T) {
 	require.NoError(t, h.loop.Retry(ctx, endpoint.ID))
 	require.NoError(t, p.Read(ctx, s))
 	assert.Equal(t, []int64{endpoint.ID}, s.reads, "only the task with a new event is read")
-	assert.Zero(t, p.Of(h.task.ID).EndpointTask, "a retry lifts the pause")
+	assert.Zero(t, p.Of(h.task.ID, nil).EndpointTask, "a retry lifts the pause")
+}
+
+func TestPausesFollowTheSessionAccount(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	from := &engine.Selection{Harness: engine.HarnessCodex, Mode: "subscription", Connection: "account-A"}
+	h.addTo(h.task.ID, now, engine.RunStarted, engine.RunStartedPayload{Reason: "initial", Selection: from})
+	h.stopTask(h.task.ID, engine.StoppedPayload{Reason: engine.StopUsageLimit, ResetsAt: now.Add(time.Hour)})
+
+	var p engine.Pauses
+	require.NoError(t, p.Read(ctx, h.store))
+	assert.Equal(t, h.task.ID, p.Of(100, from).LimitedBy)
+	assert.Zero(t, p.Of(100, &engine.Selection{Harness: engine.HarnessClaudeCode, Mode: "subscription"}))
+	assert.Zero(t, p.Of(100, &engine.Selection{Harness: engine.HarnessCodex, Mode: "subscription", Connection: "account-B"}))
+}
+
+func TestUpgradeScopesAnOpenPauseToTheOldMode(t *testing.T) {
+	h := newHarness(t)
+	h.keyMode()
+	h.seed(ev(engine.RunStarted, `{"reason":"initial"}`))
+	h.stopTask(h.task.ID, engine.StoppedPayload{Reason: engine.StopEndpoint, Action: engine.ClearRetry})
+	h.upgradeSelection()
+	h.set("endpoint_mode", "subscription")
+
+	var p engine.Pauses
+	require.NoError(t, p.Read(t.Context(), h.store))
+	assert.Equal(t, h.task.ID, p.Of(100, &engine.Selection{Harness: engine.HarnessClaudeCode, Mode: "key"}).EndpointTask)
+	assert.Zero(t, p.Of(100, &engine.Selection{Harness: engine.HarnessClaudeCode, Mode: "subscription"}))
+}
+
+func TestLegacyPauseWithoutModeHoldsOnlyClaude(t *testing.T) {
+	h := newHarness(t)
+	h.set("endpoint_mode", "")
+	h.seed(ev(engine.RunStarted, `{"reason":"initial"}`))
+	h.stopTask(h.task.ID, engine.StoppedPayload{Reason: engine.StopEndpoint, Action: engine.ClearRetry})
+	h.upgradeSelection()
+
+	var p engine.Pauses
+	require.NoError(t, p.Read(t.Context(), h.store))
+
+	for _, mode := range []string{"key", "subscription"} {
+		assert.Equal(t, h.task.ID, p.Of(100, &engine.Selection{Harness: engine.HarnessClaudeCode, Mode: mode}).EndpointTask)
+	}
+
+	assert.Zero(t, p.Of(100, &engine.Selection{Harness: engine.HarnessCodex, Mode: "subscription"}))
 }

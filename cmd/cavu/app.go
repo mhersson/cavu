@@ -173,15 +173,20 @@ type containerRuntime interface {
 	Runner() engine.Runner
 }
 
-// hostRuntime is the runtime on this host, with a runner of Claude Code over
-// it that reaches the forge through one client.
+// hostRuntime is this host's runtime and the client its runner uses for the forge.
 type hostRuntime struct {
 	sandbox.Runtime
 
 	forge *forge.Client
 }
 
-func (r hostRuntime) Runner() engine.Runner { return runner.New(r.Runtime, claudecode.New(), r.forge) }
+func installedDrivers() runner.Drivers {
+	return runner.Drivers{ClaudeCode: claudecode.New()}
+}
+
+func (r hostRuntime) Runner() engine.Runner {
+	return runner.NewWithDrivers(r.Runtime, installedDrivers(), r.forge)
+}
 
 func (r hostRuntime) RemoveOrphans(ctx context.Context, instanceID string, keepRuns []int64) error {
 	return sandbox.RemoveOrphans(ctx, r.Runtime, instanceID, keepRuns)

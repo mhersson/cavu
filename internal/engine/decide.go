@@ -34,17 +34,19 @@ type Dep struct {
 
 // Snapshot is a task at one moment, as Decide sees it.
 type Snapshot struct {
-	Task        store.Task
-	Facts       Facts
-	Deps        []Dep // in id order
-	Pause       Pause
-	Now         time.Time
-	Switches    Switches
-	Caps        Caps
-	Limits      Limits
-	Spent       Spent
-	LastEventID int64      // for the loop; Decide does not read it
-	Batch       *BatchFact // the batch the task is in, nil for none
+	Selection    *Selection // the effective settings for the next action, including an unclaimed task
+	selectionErr error      // reported at configuration time so cleanup and human actions remain possible
+	Task         store.Task
+	Facts        Facts
+	Deps         []Dep // in id order
+	Pause        Pause
+	Now          time.Time
+	Switches     Switches
+	Caps         Caps
+	Limits       Limits
+	Spent        Spent
+	LastEventID  int64      // for the loop; Decide does not read it
+	Batch        *BatchFact // the batch the task is in, nil for none
 
 	// Watch is the project's CI as the watch of its pull request reads it: none
 	// at all, and how long its checks may stay unfinished, 0 for no limit.
@@ -164,24 +166,33 @@ func Decide(s Snapshot) Action {
 		return a
 	}
 
-	if wait, ok := dayUsed(s); ok {
+	if wait, ok := sessionWait(s); ok {
 		return wait
+	}
+
+	return a
+}
+
+// Issue screens share an endpoint's pauses and the day's cap with task sessions.
+func sessionWait(s Snapshot) (Action, bool) {
+	if wait, ok := dayUsed(s); ok {
+		return wait, true
 	}
 
 	// A task's own retry of its failed endpoint goes ahead: in an outage every
 	// running session fails, and the stops would hold each other's retries.
 	retrying := s.Facts.OpenStop != nil && s.Facts.OpenStop.Fault
 	if t := s.Pause.EndpointTask; t != 0 && !retrying {
-		return Action{Kind: KindWait, Why: fmt.Sprintf("Task %d stopped on the model endpoint; retrying it, or cancelling it or its batch, lifts the pause.", t)}
+		return Action{Kind: KindWait, Why: fmt.Sprintf("Task %d stopped on the model endpoint; retrying it, or cancelling it or its batch, lifts the pause.", t)}, true
 	}
 
 	if s.Now.Before(s.Pause.LimitedUntil) {
 		return Action{
 			Kind: KindWait, Why: fmt.Sprintf("Task %d hit the usage limit, which has not reset yet.", s.Pause.LimitedBy), Until: s.Pause.LimitedUntil,
-		}
+		}, true
 	}
 
-	return a
+	return Action{}, false
 }
 
 // BatchAction is a started batch's one next step.
@@ -707,7 +718,7 @@ func sessionStop(sess *SessionFact, s Snapshot) (Action, bool) {
 		return a, true
 	case OutcomeEndpoint:
 		return halt(StopEndpoint, ClearRetry, "The session could not use the model endpoint.",
-			withDetail("The model endpoint refused the agent's requests", sess.Detail)), true
+			withDetail("The model endpoint refused the agent's requests. To change this task's model, cancel and restore it to a draft", sess.Detail)), true
 	case OutcomeEndpointFailed:
 		a := halt(StopEndpoint, ClearRetry, "The model endpoint failed.",
 			withDetail("The model endpoint failed", sess.Detail))

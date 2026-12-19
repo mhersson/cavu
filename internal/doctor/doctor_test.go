@@ -123,6 +123,8 @@ type fakeDriver struct {
 	specs   []driver.Spec
 }
 
+func (d *fakeDriver) ConfigDir(home string) string { return home + "/.fake" }
+
 func (d *fakeDriver) Probe(context.Context, proc.Target) (string, error) { return d.version, nil }
 
 func (d *fakeDriver) Hosts(mode string) []string {
@@ -174,8 +176,8 @@ func green(t *testing.T, mode string) (Deps, *fakeHost, *fakeDriver) {
 			ID: 4, Name: "web", RepoURL: "https://forge.example/team/repo.git", BaseBranch: "main",
 			Access: engine.ForgeAccess{Token: forgeToken},
 		}},
-		Driver: drv,
-		host:   h,
+		Drivers: runner.Drivers{ClaudeCode: drv},
+		host:    h,
 	}, h, drv
 }
 
@@ -362,10 +364,12 @@ func TestDoctorMissingSettingNamesKey(t *testing.T) {
 			assert.False(t, m["settings"].OK)
 			assert.Contains(t, m["settings"].Detail, key)
 
-			for _, name := range []string{"sandbox", "endpoint", "forge"} {
+			for _, name := range []string{"sandbox", "endpoint"} {
 				assert.True(t, m[name].Skipped, name)
 			}
 
+			assert.Equal(t, key == engine.SecretEndpointCredential, m["forge"].OK)
+			assert.Equal(t, key != engine.SecretEndpointCredential, m["forge"].Skipped)
 			assert.True(t, m["image"].OK, "a check that needs no setting still runs")
 			assert.Empty(t, h.ups)
 			assert.Empty(t, drv.specs)
@@ -388,6 +392,71 @@ func TestDoctorMissingSettingNamesKey(t *testing.T) {
 
 		assert.True(t, byName(t, Run(t.Context(), d))["settings"].OK)
 	})
+}
+
+func TestDoctorCredentialErrorStillChecksTheInstallationAndForge(t *testing.T) {
+	d, h, drv := green(t, "subscription")
+	d.Credential = ""
+	d.CredentialErr = errors.New("mode-mismatch")
+
+	checks := Run(t.Context(), d)
+	m := byName(t, checks)
+	assert.Equal(t, 1, ExitCode(checks))
+	assert.False(t, m["settings"].OK)
+	assert.Contains(t, m["settings"].Detail, d.CredentialErr.Error())
+	assert.Contains(t, m["settings"].Fix, engine.SecretEndpointCredential)
+	assert.True(t, m["sandbox"].Skipped)
+	assert.True(t, m["endpoint"].Skipped)
+	assert.Empty(t, h.ups)
+	assert.Empty(t, drv.specs)
+
+	for _, name := range []string{"runtime", "no_network", "image", "claude_code", "codex", "forge"} {
+		assert.True(t, m[name].OK, name)
+	}
+}
+
+func TestDoctorUsesSelectedHarness(t *testing.T) {
+	d, h, claude := green(t, "subscription")
+	d.Settings["harness"] = engine.HarnessCodex
+	d.Connection = "account-1"
+	codex := &fakeDriver{version: d.CodexVersion, results: claude.results}
+	d.Drivers.Codex = codex
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.True(t, checks["settings"].OK)
+	assert.True(t, checks["endpoint"].OK)
+	assert.Empty(t, claude.specs)
+	require.Len(t, h.ups, 1)
+	assert.Nil(t, h.ups[0].Model)
+	require.Len(t, codex.specs, 2)
+
+	for _, spec := range codex.specs {
+		assert.Equal(t, driver.Auth{Mode: "subscription", Connection: d.Connection}, spec.Auth)
+	}
+}
+
+func TestDoctorUnavailableCodexSkipsEndpoint(t *testing.T) {
+	d, h, claude := green(t, "subscription")
+	d.Settings["harness"] = engine.HarnessCodex
+	d.Credential = ""
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.True(t, checks["codex"].OK)
+	assert.False(t, checks["settings"].OK)
+	assert.True(t, checks["endpoint"].Skipped)
+	assert.Empty(t, claude.specs)
+	assert.Empty(t, h.ups)
+}
+
+func TestDoctorUnselectedProbeDoesNotGateEndpoint(t *testing.T) {
+	d, _, claude := green(t, "subscription")
+	d.Settings["harness"] = engine.HarnessCodex
+	d.Connection = "account-1"
+	d.Drivers = runner.Drivers{Codex: &fakeDriver{version: d.CodexVersion, results: claude.results}}
+
+	checks := byName(t, Run(t.Context(), d))
+	assert.False(t, checks["claude_code"].OK)
+	assert.True(t, checks["endpoint"].OK)
 }
 
 func TestDoctorEndpointAuthFailure(t *testing.T) {
@@ -423,7 +492,7 @@ func (echoDriver) Run(_ context.Context, _ proc.Target, s driver.Spec, _ func(dr
 // doctor's mask knows.
 func TestDoctorMasksTheStandIn(t *testing.T) {
 	d, h, drv := green(t, "key")
-	d.Driver = echoDriver{drv}
+	d.Drivers.ClaudeCode = echoDriver{drv}
 
 	checks := Run(t.Context(), d)
 	require.False(t, byName(t, checks)["endpoint"].OK)
