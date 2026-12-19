@@ -267,21 +267,23 @@ func decide(s Snapshot) Action {
 		return Action{Kind: KindNone, Why: "The change was merged."}
 	}
 
+	resumeWhy := "A person asked the agent to carry on."
+
 	if f.stoppedFor(StopUsageLimit) && f.OpenStop.Action != ClearRetry {
 		if until := f.OpenStop.retryAt(); s.Now.Before(until) {
 			return Action{Kind: KindWait, Why: "Waiting for the next usage limit check.", Until: until}
 		}
 
 		if h := f.Review.Halt; h == nil || h.Outcome != OutcomeUsageLimit {
-			return work(ModeContinue, "The next usage limit check is due.")
+			f.resume("")
+
+			resumeWhy = "The next usage limit check is due."
 		}
 
-		// The limit ended a review. The claim decided below closes the stop; the
-		// halt goes with it here, or it would give the same stop again.
+		// A look during the wait may have seen a takeover. Check it before
+		// resuming work or redoing a review.
 		f.OpenStop, f.Review.Halt = nil, nil
 	}
-
-	resumeWhy := "A person asked the agent to carry on."
 
 	if f.retriesFault(s.Caps) {
 		backoff := firstFaultWait

@@ -192,7 +192,13 @@ func (p *pass) record(ctx context.Context, taskID int64, d draft) error {
 	return nil
 }
 
-// Observe reads the task's pull request when Decide says watch, and records
+// A wait can end on another task's action. Keep the wait visible to followers
+// while the scheduler also looks for a merge, close or change of head.
+func (s Snapshot) watches(a Action) bool {
+	return a.Kind == KindWatch || a.Kind == KindWait && s.Facts.PR != nil && (s.Batch == nil || !s.Batch.State.over())
+}
+
+// Observe reads the task's pull request when watching or waiting, and records
 // what it saw when that differs from the last record or is the first look
 // since the head's publish, CAVU's ready-marking or a person's action, which
 // the watch waits for. fast reports that the next look should come soon: no
@@ -205,7 +211,7 @@ func (l *Loop) Observe(ctx context.Context, taskID int64) (fast bool, err error)
 		return false, err
 	}
 
-	if Decide(s).Kind != KindWatch {
+	if !s.watches(Decide(s)) {
 		return false, nil
 	}
 

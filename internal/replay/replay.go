@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mhersson/cavu/internal/engine"
 	"github.com/mhersson/cavu/internal/store"
@@ -285,7 +284,7 @@ func record(ctx context.Context, s *store.Store, shadow store.Task, selection *e
 
 	// Copy only the comparison fields. The account binding stays on the shadow.
 	item := store.ReplayItem{
-		TaskID:  shadow.ID,
+		TaskID: shadow.ID, Active: facts.ActiveTime, CostMissingSessions: facts.CostMissing,
 		Harness: selection.Harness, Mode: selection.Mode, Model: selection.Model, Effort: selection.Effort,
 		ReviewModel: selection.ReviewModel, ReviewEffort: selection.ReviewEffort,
 		StrongModel: selection.StrongModel, StrongEffort: selection.StrongEffort,
@@ -305,19 +304,7 @@ func record(ctx context.Context, s *store.Store, shadow store.Task, selection *e
 
 	item.Turns, item.Duration = engine.TurnsAndDuration(events)
 
-	var started time.Time
-
 	for _, e := range events {
-		switch e.Type {
-		case engine.SessionStarted, engine.ReviewStarted:
-			started = e.At
-		case engine.SessionEnded, engine.ReviewEnded, engine.SessionCut, engine.Stopped:
-			if !started.IsZero() {
-				item.Active += max(0, e.At.Sub(started))
-				started = time.Time{}
-			}
-		}
-
 		switch e.Type {
 		case engine.RunStarted:
 			var p engine.RunStartedPayload

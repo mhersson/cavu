@@ -676,6 +676,23 @@ func TestReplayRecordsTheDrivingServerAndReviewRounds(t *testing.T) {
 	assert.Less(t, i.Active, i.Duration)
 }
 
+func TestReplayKeepsUnpricedAdmissionsWithoutUsage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newEnv(t)
+	e.task(t, "one", true, "aaa")
+	e.loop.CodexConnection = func(context.Context) (string, error) { return "connection-1", nil }
+	e.runner.beforeWork = func(c engine.RunConfig) {
+		require.NoError(t, e.loop.BindThread(ctx, c.Claim, "", "worker"))
+		require.NoError(t, e.loop.ReserveInference(ctx, c.Claim, 1))
+		require.NoError(t, e.loop.ReserveInference(ctx, c.Claim, 2))
+	}
+	_, items, _ := e.run(t, replay.Config{Name: "unpriced", Harness: engine.HarnessCodex, Model: "model-b", Review: new(false)})
+	require.Len(t, items, 1)
+	assert.Equal(t, 2, items[0].Turns)
+	assert.Equal(t, 1, items[0].CostMissingSessions)
+}
+
 func TestReplayCountsUnpricedTokensOnceAndKeepsPaidCosts(t *testing.T) {
 	t.Parallel()
 

@@ -340,6 +340,7 @@ type (
 		ResetsAt    time.Time `json:"resets_at,omitzero"`
 		NextCheck   time.Time `json:"next_check,omitzero"`
 		CostMissing bool      `json:"cost_missing,omitempty"`
+		SessionCut  bool      `json:"session_cut,omitempty"`
 		Fault       bool      `json:"fault,omitempty"`  // an endpoint stop the endpoint's failure gave, which Decide retries; false when it refused
 		Why         string    `json:"why,omitempty"`    // empty for a runner fault, a run config that cannot be built, an export problem or a rejected push
 		Detail      string    `json:"detail,omitempty"` // the whole text of a runner fault, a run config that cannot be built, an export problem or a rejected push

@@ -354,6 +354,11 @@ func TestInferenceChargeSurvivesRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, engine.StopBudget, snap.Facts.OpenStop.Reason)
 	require.Equal(t, 1, snap.Facts.Turns)
+
+	view, err := restarted.View(ctx, h.task.ID, nil)
+	require.NoError(t, err)
+	require.True(t, view.CostUnavailable)
+	require.Equal(t, 1, view.CostMissingSessions)
 	require.NoError(t, restarted.Retry(ctx, h.task.ID))
 	h.runner.onCall = func(c call) {
 		if c.method == "work" {
@@ -376,6 +381,7 @@ func TestInferenceChargeSurvivesRestart(t *testing.T) {
 	turns, _ := engine.TurnsAndDuration(events)
 	require.Equal(t, 2, turns)
 	require.Equal(t, 1, engine.Reduce(events).Turns)
+	require.Equal(t, 2, engine.Reduce(events).CostMissing)
 }
 
 func TestInferenceCutWithoutUsage(t *testing.T) {

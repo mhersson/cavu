@@ -162,9 +162,7 @@ func (f *Facts) imported(e store.Event) {
 		im.Screening, im.ScreenedAt = false, e.At
 		im.ScreenCount++
 
-		if p.CostMissing {
-			f.CostMissing++
-		}
+		f.recordCost(p.CostMissing)
 
 		f.recordPause(e.At, p.Failure == OutcomePaused)
 

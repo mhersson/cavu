@@ -29,7 +29,6 @@ type ReplayItem struct {
 	Turns                          int
 	Tokens                         int64
 	CostEstimateUSD                float64
-	CostMissingSessions            int // read from the shadow's events and usage
 	Duration                       time.Duration
 	DiffPath                       string
 	Inputs                         ReplayInputs // read from the shadow task
@@ -38,22 +37,23 @@ type ReplayItem struct {
 // ReplayDetails holds the effective choices and observations for a shadow.
 // A missing harness means the replay predates these measurements.
 type ReplayDetails struct {
-	Harness      string          `json:"harness"`
-	Mode         string          `json:"mode"`
-	Image        string          `json:"image"`
-	Versions     []string        `json:"versions"`
-	Model        string          `json:"model_work"`
-	Effort       string          `json:"effort_work"`
-	ReviewModel  string          `json:"model_review"`
-	ReviewEffort string          `json:"effort_review"`
-	StrongModel  string          `json:"model_strong"`
-	StrongEffort string          `json:"effort_strong"`
-	Switches     map[string]bool `json:"switches"`
-	Active       time.Duration   `json:"active_ns"` // sessions and reviews, including those before an answer
-	Unanswered   int             `json:"unanswered"`
-	Review       string          `json:"review"` // latest review outcome
-	Findings     int             `json:"findings"`
-	OpenFindings int             `json:"open_findings"`
+	Harness             string          `json:"harness"`
+	Mode                string          `json:"mode"`
+	Image               string          `json:"image"`
+	Versions            []string        `json:"versions"`
+	Model               string          `json:"model_work"`
+	Effort              string          `json:"effort_work"`
+	ReviewModel         string          `json:"model_review"`
+	ReviewEffort        string          `json:"effort_review"`
+	StrongModel         string          `json:"model_strong"`
+	StrongEffort        string          `json:"effort_strong"`
+	Switches            map[string]bool `json:"switches"`
+	Active              time.Duration   `json:"active_ns"` // sessions and reviews, including those before an answer
+	CostMissingSessions int             `json:"cost_missing_sessions,omitempty"`
+	Unanswered          int             `json:"unanswered"`
+	Review              string          `json:"review"` // latest review outcome
+	Findings            int             `json:"findings"`
+	OpenFindings        int             `json:"open_findings"`
 }
 
 // ReplayInputs are the parts of the assignment copied to a shadow that affect its run.
@@ -136,13 +136,14 @@ func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, 
 	for rows.Next() {
 		var (
 			i       ReplayItem
+			missing int
 			ms      int64
 			details string
 			image   string
 		)
 
 		if err := rows.Scan(&i.ReplayID, &i.SourceTaskID, &i.TaskID, &i.Verify, &i.Stop, &i.Asked,
-			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &i.CostMissingSessions, &ms, &i.DiffPath, &details, &image,
+			&i.Turns, &i.Tokens, &i.CostEstimateUSD, &missing, &ms, &i.DiffPath, &details, &image,
 			&i.Inputs.Title, &i.Inputs.Body, &i.Inputs.BaseCommit, &i.Inputs.Images); err != nil {
 			return nil, fmt.Errorf("list replay items: %w", err)
 		}
@@ -151,6 +152,8 @@ func (s *Store) ReplayItems(ctx context.Context, replayID int64) ([]ReplayItem, 
 			return nil, fmt.Errorf("decode replay item %d: %w", i.TaskID, err)
 		}
 
+		// Older rows have only the shadow's results and usage to go by.
+		i.CostMissingSessions = max(i.CostMissingSessions, missing)
 		if i.Image == "" {
 			i.Image = image
 		}

@@ -376,9 +376,14 @@ func (s *Scheduler) pass(ctx context.Context, r *round) {
 		why := ""
 
 		switch {
-		case a.Kind == KindWatch:
+		case snap.watches(a):
 			why = s.watch(ctx, r, id, a, now)
-			r.seen[id] = snap.LastEventID
+			if a.Kind == KindWatch {
+				r.seen[id] = snap.LastEventID
+			} else {
+				delete(r.seen, id) // a peer's pause can lift before the next look
+			}
+
 			delete(r.rereads, id)
 		case a.Kind == KindNone:
 			r.seen[id] = snap.LastEventID

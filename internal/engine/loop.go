@@ -293,6 +293,7 @@ type openRun struct {
 	task store.Task
 	row  store.Run
 	cfg  RunConfig
+	kind ActionKind
 }
 
 // draft is an event before the loop stamps, encodes and masks it.
@@ -677,7 +678,7 @@ func (p *pass) open(ctx context.Context, s Snapshot, row store.Run, kind ActionK
 	cfg, err := p.buildRunConfig(ctx, t, row, t.Overrides, s.Selection, kind)
 	p.maskCredential(cfg.Endpoint.Credential)
 
-	return openRun{task: t, row: row, cfg: cfg}, err
+	return openRun{task: t, row: row, cfg: cfg, kind: kind}, err
 }
 
 // A credential can rotate after the pass began.
@@ -947,7 +948,7 @@ func (p *pass) work(ctx context.Context, v view, a Action, o openRun) error {
 	return p.result(ctx, o, runUsage(o.row.ID, res.Usage), draft{SessionEnded, actorRunner, SessionEndedPayload{
 		Outcome: res.Outcome, Title: res.Title, Summary: res.Summary, Assumptions: res.Assumptions,
 		Questions: res.Questions, SuggestedAnswers: res.SuggestedAnswers, WhereToLook: res.WhereToLook, Changed: res.Changed,
-		Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing, ResetsAt: res.ResetsAt,
+		Turns: res.Turns, CostEstimateUSD: res.CostEstimateUSD, CostMissing: res.CostMissing || o.unpriced(res.Turns, res.Usage), ResetsAt: res.ResetsAt,
 		Detail: res.Detail, HeadCommit: res.HeadCommit,
 	}})
 }
@@ -1181,13 +1182,19 @@ func writeArtifact(dir, name string, data []byte) (string, error) {
 	return path, os.WriteFile(path, data, 0o600)
 }
 
+func (o openRun) unpriced(turns int, usage []store.Usage) bool {
+	return o.cfg.Harness == HarnessCodex && (turns > 0 || len(usage) > 0)
+}
+
 // fault records a runner error as a sandbox stop, with the usage of the
 // session it cut. While ctx is done the error is not a fault: the usage is kept
 // on a session_cut event, the claim stays pending and the next RunTask redoes it.
 func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Usage, cause error) error {
-	missing := o.cfg.Harness == HarnessCodex && (turns > 0 || len(usage) > 0)
+	session := o.kind == KindWork || o.kind == KindReview
+
+	missing := o.unpriced(turns, usage)
 	if err := ctx.Err(); err != nil {
-		if len(usage) == 0 && o.cfg.Claim.ID == "" {
+		if !session && len(usage) == 0 {
 			return err
 		}
 
@@ -1207,7 +1214,7 @@ func (p *pass) fault(ctx context.Context, o openRun, turns int, usage []store.Us
 
 	return p.halt(ctx, -1, o.task, run, StoppedPayload{
 		Reason: StopSandbox, Explanation: line(p.mask("The runner failed: " + cause.Error())), Action: ClearRetry,
-		Detail: cause.Error(), CostMissing: missing,
+		Detail: cause.Error(), CostMissing: missing, SessionCut: session,
 	}, usage)
 }
 
