@@ -577,12 +577,22 @@ func TestRetryRechecksUnconfirmedTurn(t *testing.T) {
 }
 
 func TestQuotaRetryKeepsReadinessReadOnly(t *testing.T) {
+	checkReadinessRetry(t, engine.OutcomeUsageLimit)
+}
+
+func TestRequestRefusalRetryKeepsReadinessReadOnly(t *testing.T) {
+	checkReadinessRetry(t, engine.OutcomeUnsupported)
+}
+
+func checkReadinessRetry(t *testing.T, outcome string) {
+	t.Helper()
+
 	ctx := t.Context()
 	h := newHarness(t)
 	h.selectCodex()
 	h.withDefaultSwitches()
 	h.runner.works = []step[engine.WorkResult]{
-		{res: engine.WorkResult{Outcome: engine.OutcomeUsageLimit}},
+		{res: engine.WorkResult{Outcome: outcome, Detail: "local_tool_call"}},
 		{res: engine.WorkResult{Outcome: engine.OutcomeBlocked, Questions: []string{"Port?"}}},
 	}
 	h.runner.onCall = func(c call) {
@@ -598,7 +608,15 @@ func TestQuotaRetryKeepsReadinessReadOnly(t *testing.T) {
 	}
 	_, err := h.run(ctx)
 	require.NoError(t, err)
-	h.clock.Advance(engine.UsageLimitFallback)
+
+	if outcome == engine.OutcomeUsageLimit {
+		h.clock.Advance(engine.UsageLimitFallback)
+	} else {
+		require.Equal(t, engine.StopAgentError, h.lastStop().Reason)
+		require.Equal(t, "local_tool_call", h.lastStop().Explanation)
+		require.NoError(t, h.loop.Retry(ctx, h.task.ID))
+	}
+
 	_, err = h.run(ctx)
 	require.NoError(t, err)
 

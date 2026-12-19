@@ -3,6 +3,7 @@ package codex
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 
@@ -11,17 +12,24 @@ import (
 
 // Only forward an unambiguous, validated envelope. Names are case sensitive,
 // including in tool definitions. Never send Codex's local installation metadata.
-func validatedBody(r io.Reader, p proxy.Policy) []byte {
+func validateRequest(r io.Reader, p proxy.Policy) ([]byte, proxy.Diagnostic) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 
 	nodes := 300000
 
 	value, valid := readValue(dec, 0, &nodes)
+	if _, err := dec.Token(); !valid || err != io.EOF {
+		return nil, proxy.Diagnostic{Code: "local_request_json"}
+	}
 
 	obj, _ := value.(map[string]any)
-	if _, err := dec.Token(); !valid || err != io.EOF || obj["model"] != p.Model || obj["stream"] != true || obj["store"] != false {
-		return nil
+	if obj["model"] != p.Model {
+		return nil, proxy.Diagnostic{Code: "local_model_mismatch"}
+	}
+
+	if obj["stream"] != true || obj["store"] != false {
+		return nil, proxy.Diagnostic{Code: "local_stream_or_storage"}
 	}
 
 	delete(obj, "client_metadata")
@@ -31,20 +39,20 @@ func validatedBody(r io.Reader, p proxy.Policy) []byte {
 		case "model", "input", "text", "parallel_tool_calls", "reasoning", "store", "stream", "include", "prompt_cache_key":
 		case "tool_choice":
 			if v != "none" && (p.Screen || v != "auto") {
-				return nil
+				return nil, proxy.Diagnostic{Code: "local_tool_choice"}
 			}
 		case "tools":
 			tools, ok := v.([]any)
-			if !ok || !permittedTools(tools, p) {
-				return nil
+			if !ok || !permittedTools(tools, p, nil) {
+				return nil, proxy.Diagnostic{Code: "local_tools"}
 			}
 		default:
-			return nil
+			return nil, proxy.Diagnostic{Code: "local_request_field"}
 		}
 	}
 
-	if !permittedInput(obj["input"], p) {
-		return nil
+	if d := checkInput(obj["input"], p); d.Code != "" {
+		return nil, d
 	}
 
 	var body bytes.Buffer
@@ -53,68 +61,104 @@ func validatedBody(r io.Reader, p proxy.Policy) []byte {
 	enc.SetEscapeHTML(false)
 
 	if enc.Encode(obj) != nil || body.Len() > requestLimit {
-		return nil
+		return nil, proxy.Diagnostic{Code: "local_request_size"}
 	}
 
-	return body.Bytes()
+	return body.Bytes(), proxy.Diagnostic{}
 }
 
-func permittedInput(v any, p proxy.Policy) bool {
-	if value, ok := v.(string); ok {
-		return value != ""
+func checkInput(v any, p proxy.Policy) proxy.Diagnostic {
+	if value, ok := v.(string); ok && value != "" {
+		return proxy.Diagnostic{}
 	}
 
 	input, _ := v.([]any)
-	for _, v := range input {
+	if len(input) == 0 {
+		return proxy.Diagnostic{Code: "local_input"}
+	}
+
+	var declared codeTools
+
+	for i, v := range input {
 		item, _ := v.(map[string]any)
-		if _, declares := item["tools"]; declares && item["type"] != "additional_tools" && item["type"] != "tool_search_output" {
-			return false
-		}
-
-		switch item["type"] {
-		case "message", nil:
-			if !permittedMessage(item) {
-				return false
-			}
-		case "additional_tools":
-			tools, ok := item["tools"].([]any)
-			if !ok || p.Screen || !permittedTools(tools, p) {
-				return false
-			}
-		case "custom_tool_call", "function_call":
-			if p.Screen || !localTool(item["namespace"], item["name"]) && !directTool(item) {
-				return false
-			}
-		case "tool_search_call", "tool_search_output":
-			if p.Screen || !clientSearch(item) {
-				return false
-			}
-
-			// CAVU enables no deferred tools. A search can return no new capabilities.
-			if item["type"] == "tool_search_output" {
-				tools, ok := item["tools"].([]any)
-				if !ok || len(tools) != 0 {
-					return false
-				}
-			}
-		case "custom_tool_call_output", "function_call_output":
-			if p.Screen || !permittedContent(item["output"]) {
-				return false
-			}
-		case "reasoning", "compaction":
-			if p.Screen {
-				return false
-			}
-		case "web_search_call":
-			if p.Screen || !p.WebTools {
-				return false
-			}
-		default:
-			return false
+		if code := declared.checkItem(item, p); code != "" {
+			// Never echo a caller-controlled tool name, item type or field.
+			return proxy.Diagnostic{Code: code, Param: fmt.Sprintf("input[%d]", i)}
 		}
 	}
 
-	return len(input) > 0
+	return proxy.Diagnostic{}
+}
+
+type codeTools struct{ exec, wait bool }
+
+func (declared *codeTools) checkItem(item object, p proxy.Policy) string {
+	if _, declares := item["tools"]; declares && item["type"] != "additional_tools" && item["type"] != "tool_search_output" {
+		return "local_nested_tools"
+	}
+
+	switch item["type"] {
+	case "message", nil:
+		if !permittedMessage(item) {
+			return "local_message"
+		}
+	case "additional_tools":
+		tools, ok := item["tools"].([]any)
+		if !ok || p.Screen || !permittedTools(tools, p, declared) {
+			return "local_additional_tools"
+		}
+	case "custom_tool_call", "function_call":
+		if p.Screen || !declared.permitsCall(item) {
+			return "local_tool_call"
+		}
+	case "tool_search_call", "tool_search_output":
+		if p.Screen || !clientSearch(item) {
+			return "local_tool_search"
+		}
+
+		// CAVU enables no deferred tools. A search can return no new capabilities.
+		if item["type"] == "tool_search_output" {
+			tools, ok := item["tools"].([]any)
+			if !ok || len(tools) != 0 {
+				return "local_tool_search_output"
+			}
+		}
+	case "custom_tool_call_output", "function_call_output":
+		if p.Screen || !permittedContent(item["output"]) {
+			return "local_tool_output"
+		}
+	case "reasoning", "compaction":
+		if p.Screen {
+			return "local_screen_history"
+		}
+	case "web_search_call":
+		if p.Screen || !p.WebTools {
+			return "local_web_search"
+		}
+	default:
+		return "local_input_type"
+	}
+
+	return ""
+}
+
+// Codex can omit the functions namespace when replaying exec and wait.
+// Require the matching declaration earlier in this request's history.
+func (declared codeTools) permitsCall(item object) bool {
+	if item["execution"] != nil {
+		return false
+	}
+
+	if localTool(item["namespace"], item["name"]) || directTool(item) {
+		return true
+	}
+
+	if item["namespace"] != nil && item["namespace"] != "" {
+		return false
+	}
+
+	return declared.exec && item["type"] == "custom_tool_call" && item["name"] == "exec" ||
+		declared.wait && item["type"] == "function_call" && item["name"] == "wait"
 }
 
 func permittedMessage(item map[string]any) bool {
@@ -148,7 +192,7 @@ func permittedContent(content any) bool {
 	return len(parts) > 0
 }
 
-func permittedTools(tools []any, p proxy.Policy) bool {
+func permittedTools(tools []any, p proxy.Policy, declared *codeTools) bool {
 	if p.Screen {
 		return len(tools) == 0
 	}
@@ -174,14 +218,20 @@ func permittedTools(tools []any, p proxy.Policy) bool {
 			}
 		case "namespace":
 			children, _ := group["tools"].([]any)
-			if len(children) == 0 {
+			if len(children) == 0 || group["execution"] != nil {
 				return false
 			}
 
 			for _, v := range children {
 				tool, _ := v.(map[string]any)
-				if (tool["type"] != "function" && tool["type"] != "custom") || tool["tools"] != nil || !localTool(group["name"], tool["name"]) {
+				if (tool["type"] != "function" && tool["type"] != "custom") || tool["tools"] != nil ||
+					tool["execution"] != nil || !localTool(group["name"], tool["name"]) {
 					return false
+				}
+
+				if declared != nil && group["name"] == "functions" {
+					declared.exec = declared.exec || tool["type"] == "custom" && tool["name"] == "exec"
+					declared.wait = declared.wait || tool["type"] == "function" && tool["name"] == "wait"
 				}
 			}
 		default:

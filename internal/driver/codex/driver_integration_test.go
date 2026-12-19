@@ -78,7 +78,10 @@ func TestAdapterThroughRunner(t *testing.T) {
 
 	rt := sandboxtest.Runtime(t)
 	api := mockresponses.Start(t, sandboxtest.HostAddr(t, rt),
-		mockresponses.Step{OmitContentType: true, Metadata: true, Command: `printf "read-%s" "$(cat value)" && echo 53 > value`},
+		mockresponses.Step{OmitContentType: true, Metadata: true, Commentary: "inspection-marker", ToolCall: object{
+			"type": "custom_tool_call", "name": "exec", "call_id": "read",
+			"input": `text(await tools.exec_command({cmd:'printf "read-%s" "$(cat value)" && echo 53 > value'}))`,
+		}},
 		mockresponses.Step{Text: `{"status":"blocked","questions":[{"question":"which value?","suggested_answer":"42"}]}`},
 		mockresponses.Step{Command: `test "$(cat value)" = 17 && test "$TEST_TOOL_VALUE" = from-project && echo 42 > value`},
 		mockresponses.Step{Text: `{"status":"done","title":"update","summary":"changed value","questions":[],"where_to_look":[],"assumptions":[]}`},
@@ -214,6 +217,7 @@ echo 'developer_instructions="untrusted-marker"' > /home/agent/.codex/config.tom
 	var reasoning struct{ Effort string }
 	require.NoError(t, json.Unmarshal(reqs[0].Body["reasoning"], &reasoning))
 	assert.Equal(t, cfg.Agent.Effort, reasoning.Effort)
+	assert.True(t, bytes.Contains(reqs[1].Body["input"], []byte("inspection-marker")))
 	assert.True(t, bytes.Contains(reqs[1].Body["input"], []byte("read-17")))
 
 	instructions, err := prompts.Render(prompts.Instructions, nil)

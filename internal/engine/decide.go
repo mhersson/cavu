@@ -757,8 +757,8 @@ func sessionStop(sess *SessionFact, s Snapshot) (Action, bool) {
 	case OutcomeRestricted:
 		return halt(StopEndpoint, ClearRetry, "The connection needs attention.", withDetail(restricted, sess.Detail)), true
 	case OutcomeUnsupported:
-		return halt(StopAgentError, ClearRetry, "The requested model or feature is unavailable.",
-			withDetail("Check the selected model and supported features. To change this task's model, cancel and restore it to a draft", sess.Detail)), true
+		return halt(StopAgentError, ClearRetry, "The session could not use the requested model or feature.",
+			lineOr(sess.Detail, "Check the selected model and supported features. To change this task's model, cancel and restore it to a draft.")), true
 	case OutcomeEndpoint:
 		return halt(StopEndpoint, ClearRetry, "The session could not use the model endpoint.",
 			withDetail("The model endpoint refused the agent's requests. To change this task's model, cancel and restore it to a draft", sess.Detail)), true

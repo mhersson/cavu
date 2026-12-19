@@ -119,16 +119,26 @@ func (h *inferenceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.ContentLength > requestLimit || len(r.Header.Values("Content-Encoding")) != 0 || len(r.Trailer) != 0 {
-		h.fail(w, proxy.InvalidRequest)
+		code := "local_request_headers"
+		if r.ContentLength > requestLimit {
+			code = "local_request_size"
+		}
+
+		h.report(w, proxy.InvalidRequest, proxy.Diagnostic{Code: code})
 
 		return
 	}
 
-	body := validatedBody(http.MaxBytesReader(w, r.Body, requestLimit), h.policy)
+	body, refused := validateRequest(http.MaxBytesReader(w, r.Body, requestLimit), h.policy)
 
 	_ = rc.SetReadDeadline(h.policy.Deadline)
+
 	if body == nil || len(r.Trailer) != 0 {
-		h.fail(w, proxy.InvalidRequest)
+		if len(r.Trailer) != 0 {
+			refused = proxy.Diagnostic{Code: "local_request_headers"}
+		}
+
+		h.report(w, proxy.InvalidRequest, refused)
 
 		return
 	}

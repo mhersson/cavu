@@ -4,8 +4,52 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhersson/cavu/internal/proxy"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCodeToolHistory(t *testing.T) {
+	const (
+		decl = `{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"},{"type":"function","name":"wait"}]}]}`
+		exec = `{"type":"custom_tool_call","name":"exec","call_id":"read","input":"private"}`
+		wait = `{"type":"function_call","name":"wait","call_id":"follow","arguments":"{}"}`
+	)
+
+	request := func(items ...string) string {
+		return strings.Replace(requestBody, `"hello"`, "["+strings.Join(items, ",")+"]", 1)
+	}
+
+	p := samplePolicy()
+
+	for _, ns := range []string{"", `"namespace":null,`, `"namespace":"",`, `"namespace":"functions",`} {
+		data := request(decl, "{"+ns+exec[1:], "{"+ns+wait[1:])
+		body, d := validateRequest(strings.NewReader(data), p)
+		require.Empty(t, d)
+		require.JSONEq(t, data, string(body))
+	}
+
+	for _, data := range []string{
+		request(exec), request(wait), request(exec, decl),
+		request(strings.Replace(decl, `"custom"`, `"function"`, 1), exec),
+		request(strings.Replace(decl, `"wait"`, `"request_user_input_async"`, 1), wait),
+		request(decl, strings.Replace(exec, `"custom_tool_call"`, `"function_call"`, 1)),
+		request(decl, strings.Replace(wait, `"function_call"`, `"custom_tool_call"`, 1)),
+		request(decl, `{"namespace":"other",`+exec[1:]),
+		request(decl, `{"execution":"server",`+exec[1:]),
+		request(decl, `{"type":"function_call","name":"sleep"}`),
+		request(decl, `{"type":"custom_tool_call","name":"private"}`),
+		request(decl, exec, `{"type":"custom_tool_call_output","output":[{"type":"input_image","image_url":"https://remote.invalid"}]}`),
+	} {
+		body, d := validateRequest(strings.NewReader(data), p)
+		require.Nil(t, body)
+		require.NotEmpty(t, d.Code)
+	}
+
+	p.Screen = true
+	body, d := validateRequest(strings.NewReader(request(decl, exec)), p)
+	require.Nil(t, body)
+	require.Equal(t, proxy.Diagnostic{Code: "local_additional_tools", Param: "input[0]"}, d)
+}
 
 func TestDirectLocalTools(t *testing.T) {
 	const (

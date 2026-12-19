@@ -42,6 +42,12 @@ func streamReply(data string) *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(data))}
 }
 
+func validatedBody(r io.Reader, p proxy.Policy) []byte {
+	body, _ := validateRequest(r, p)
+
+	return body
+}
+
 func routeFor(t *testing.T, p proxy.Policy, allow proxy.Authorize, transport inferenceTransport) *inferenceRoute {
 	t.Helper()
 
@@ -149,6 +155,35 @@ func TestInferenceRejectsBeforeAuthorization(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, inferenceRequest(t, requestBody))
 	require.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestLocalRequestRefusal(t *testing.T) {
+	for _, tc := range []struct{ item, code string }{
+		{`{"type":"private-field"}`, "local_input_type"},
+		{`{"type":"custom_tool_call","name":"private-tool"}`, "local_tool_call"},
+		{`{"type":"custom_tool_call_output","output":[{"type":"private-field"}]}`, "local_tool_output"},
+		{`{"type":"message","role":"user","content":[{"type":"input_image","image_url":"https://remote.invalid"}]}`, "local_message"},
+	} {
+		h := routeFor(t, samplePolicy(), func(context.Context, int) proxy.Authorization {
+			t.Fatal("unexpected admission")
+
+			return proxy.Authorization{}
+		}, nil)
+
+		var got proxy.Diagnostic
+
+		h.failure = func(reason string, d proxy.Diagnostic) {
+			require.Equal(t, proxy.InvalidRequest, reason)
+
+			got = d
+		}
+		input := `[{"role":"user","content":"private"},` + tc.item + `]`
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, inferenceRequest(t, strings.Replace(requestBody, `"hello"`, input, 1)))
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Empty(t, w.Body.String())
+		require.Equal(t, proxy.Diagnostic{Code: tc.code, Param: "input[1]"}, got)
+	}
 }
 
 func TestInferenceToolPolicy(t *testing.T) {

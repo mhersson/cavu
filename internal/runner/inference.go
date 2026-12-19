@@ -149,7 +149,7 @@ func (s *session) invoke(ctx context.Context, spec driver.Spec, authorize proxy.
 	s.mu.Unlock()
 
 	if failure != "" {
-		dr.Reason, dr.Detail = inferenceFailure(failure)
+		dr.Reason, dr.Detail = inferenceFailure(failure, diagnostic)
 		dr.Detail += diagnosticText(diagnostic)
 
 		dr.RateLimit = nil
@@ -174,7 +174,7 @@ func (s *session) invoke(ctx context.Context, spec driver.Spec, authorize proxy.
 	return dr, maskErr(errors.Join(runErr, err), s.mask)
 }
 
-func inferenceFailure(failure string) (string, string) {
+func inferenceFailure(failure string, diagnostic proxy.Diagnostic) (string, string) {
 	switch failure {
 	case proxy.LimitReached:
 		return driver.ReasonMaxTurns, ""
@@ -183,7 +183,11 @@ func inferenceFailure(failure string) (string, string) {
 	case proxy.Reconnect, proxy.RejectedToken:
 		return driver.ReasonRestricted, "Reconnect the account and approve plan use."
 	case proxy.InvalidRequest:
-		return driver.ReasonUnsupported, "Check the model, tools and input format. Restore the task to a draft to change its model."
+		if diagnostic.Status == 0 {
+			return driver.ReasonUnsupported, "CAVU blocked the request before sending it. Report the diagnostic code and agent version, then retry after updating CAVU."
+		}
+
+		return driver.ReasonUnsupported, "The endpoint rejected the request. Check the model, tools and input format."
 	case proxy.Paused:
 		return driver.ReasonPaused, "Another task paused this connection."
 	case proxy.Registration:

@@ -202,7 +202,7 @@ func (f *Facts) imported(e store.Event) {
 				im.Failure = withDetail(restricted, p.Detail)
 			case OutcomeUnsupported:
 				im.stop = &StopFact{Reason: StopAgentError, Action: ClearRetry}
-				im.Failure = withDetail("Check the review model and supported features, then retry the screen", p.Detail)
+				im.Failure = lineOr(p.Detail, "Check the review model and supported features, then retry the screen.")
 			}
 		}
 	case ScreenRetried:

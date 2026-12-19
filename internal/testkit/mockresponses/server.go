@@ -19,6 +19,7 @@ type Step struct {
 	Credential      string
 	Metadata        bool
 	OmitContentType bool
+	Commentary      string
 	Command         string
 	Patch           string
 	ToolCall        map[string]any
@@ -163,7 +164,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		item = map[string]any{"type": "message", "id": fmt.Sprintf("msg_%d", n), "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": step.Text}}}
 	}
 
-	send("response.output_item.done", map[string]any{"item": item, "output_index": 0})
+	index := 0
+	if step.Commentary != "" {
+		send("response.output_item.done", map[string]any{"output_index": index, "item": map[string]any{
+			"type": "message", "id": fmt.Sprintf("comment_%d", n), "role": "assistant", "phase": "commentary",
+			"content": []any{map[string]string{"type": "output_text", "text": step.Commentary}},
+		}})
+		index++
+	}
+
+	send("response.output_item.done", map[string]any{"item": item, "output_index": index})
 
 	tokens := max(15, step.InputTokens)
 	send("response.completed", map[string]any{"response": map[string]any{
