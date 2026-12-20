@@ -10,7 +10,11 @@ The binary is `bin/cavu`, which is not on your `PATH`: `make install` also build
 
 ## Settings and secrets
 
-The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. Codex uses a [ChatGPT connection](#chatgpt-connection) in `subscription` mode. Switching harnesses requires `model_work` in the same change. Review and strong roles inherit the new work model and effort unless you set their own. The old harness's model and effort overrides are cleared. Claude Code keeps its credential and gateway settings. Use only effort values the model supports. Leave work effort blank for the agent default.
+The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. Codex uses a [ChatGPT connection](#chatgpt-connection) in `subscription` mode.
+
+On **Needs you**, the highlighted harness is the default for new tasks across all projects. Select **Claude Code** or **Codex** to switch. If the harness needs a work model or a connection, CAVU opens **Settings** for that harness. Complete the setup and save to switch.
+
+CAVU remembers the work, review and late fix models and efforts separately for each harness. Blank review and late fix fields follow the corresponding work settings. Leave work effort blank for the agent default. Use only effort values the model supports. Claude Code keeps its endpoint mode, credential and gateway settings.
 
 Set one key at a time or pass several key and value pairs in one command. CAVU checks the whole change and saves it in one transaction.
 
@@ -51,7 +55,7 @@ cavu settings set harness codex model_work MODEL
 
 For a first task, choose a test project and turn off publication with `cavu project set PROJECT --switch publish=off`. Run a small task and inspect the verification, [exported diff](tasks.md) and usage before turning publication on. The switch applies to the whole project.
 
-To return new tasks to a configured Claude endpoint, use `cavu settings set harness claude-code model_work MODEL`. Include `endpoint_mode` if you have never selected a Claude mode. This keeps your current database. Switching defaults leaves [existing runs](tasks.md) on their original harness, account and models. Finish or cancel active Codex work before disconnecting with `cavu codex logout`. A cancelled task that is eligible for restoration can start again as a fresh draft.
+Once both harnesses are configured, switch with `cavu settings set harness claude-code` or `cavu settings set harness codex`. Include `model_work MODEL` if the harness has no saved work model and `endpoint_mode` if you have never selected a Claude mode. Switching defaults leaves [existing runs](tasks.md) on their original harness, account and models. Finish or cancel active Codex work before disconnecting with `cavu codex logout`. A cancelled task that is eligible for restoration can start again as a fresh draft.
 
 Keep the sign-in address private. Open it in a browser on the CAVU machine within five minutes and approve plan use. Signing in without granting plan use leaves the connection disabled. The browser can close once it returns to CAVU. Check the command output for the result.
 

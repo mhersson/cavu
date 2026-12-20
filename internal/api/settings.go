@@ -144,6 +144,10 @@ func (s *server) replySettings(w http.ResponseWriter, r *http.Request, action Ch
 		out["claude_endpoint_mode"] = mode
 	}
 
+	if models := engine.OtherModels(all); len(models) > 0 {
+		out["other_models"] = models
+	}
+
 	if secrets[engine.SecretEndpointCredential] {
 		mode, err := s.Store.EndpointCredentialMode(r.Context())
 		if err != nil {

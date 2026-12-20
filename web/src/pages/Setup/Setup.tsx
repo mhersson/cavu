@@ -12,7 +12,7 @@ import PageHead from '../../components/PageHead.tsx'
 import { useChatGPT } from '../../components/useChatGPT.ts'
 import { useVersion } from '../../components/useVersion.ts'
 import { NewProjectForm } from '../Projects/NewProject.tsx'
-import { canKeepCredential, claudeMode, claudeReady, harnesses, modes } from '../Settings/harness.ts'
+import { activeHarness, canKeepCredential, claudeMode, claudeReady, harnesses, harnessReady, modes } from '../Settings/harness.ts'
 import './Setup.css'
 
 type Body = { settings?: Record<string, string | null>; secrets?: Record<string, string> }
@@ -29,13 +29,6 @@ const pick = (s: Saved, keys: string[]) => Object.fromEntries(keys.map((k) => [k
 
 // A set secret's field is empty and says so; left empty, it is not sent.
 const kept = (set: boolean) => (set ? 'Set. Left empty, it is kept.' : undefined)
-
-function endpointSet(s: Saved) {
-  if (s.chatgpt?.attempt || !text(s, 'model_work').trim()) return false
-  const mode = text(s, 'endpoint_mode')
-  if (s.settings.harness === 'codex') return mode === 'subscription' && s.chatgpt?.state === 'connected'
-  return claudeReady(mode, canKeepCredential(s, mode), text(s, 'endpoint_url'), text(s, 'endpoint_auth_header'))
-}
 
 // The default credential as the server reads it, an App id before a token, else the named ones; "" for none.
 function credential(s: Saved) {
@@ -90,15 +83,15 @@ function StepForm({ build, onSaved, disabled, children }: { build: () => Promise
 }
 
 function Endpoint({ saved, onSaved, onAccount }: StepProps & { onAccount: (account: ChatGPTAccount) => void }) {
-  const current = text(saved, 'harness') || 'claude-code'
-  const [harness, setHarness] = useState(saved.chatgpt?.attempt ? 'codex' : current)
+  const current = activeHarness(saved)
+  const [harness, setHarness] = useState<string>(saved.chatgpt?.attempt ? 'codex' : current)
   const codex = harness === 'codex'
   const switching = harness !== current
   const chat = useChatGPT(saved.chatgpt, onAccount)
   const [mode, setMode] = useState(claudeMode(saved))
   const [f, setF] = useState(() => pick(saved, ['endpoint_url', 'endpoint_auth_header']))
   const [models, setModels] = useState({ [current]: text(saved, 'model_work') })
-  const work = models[harness] ?? ''
+  const work = models[harness] ?? saved.other_models?.model_work ?? ''
   const [secret, setSecret] = useState('')
   const set = (k: string) => (e: ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   const key = mode === 'key'
@@ -152,7 +145,7 @@ function Endpoint({ saved, onSaved, onAccount }: StepProps & { onAccount: (accou
       <Field label="Work model">
         <input list={codex && saved.chatgpt?.models?.length ? 'chatgpt-models' : undefined} value={work} onChange={(e) => setModels({ ...models, [harness]: e.target.value })} />
       </Field>
-      {switching && text(saved, 'model_work') && <p className="small">Switching resets all efforts. Reviews and late fixes will use the work model.</p>}
+      {switching && <p className="small">Each harness keeps its own models and efforts. You can edit them in Settings.</p>}
       {!codex && <p className="small">CAVU seals a secret and never shows it again.</p>}
       <p className="small">
         To verify access, stop <code>cavu serve</code> and run <code>cavu doctor</code> on the server. The test counts toward model usage.
@@ -250,7 +243,7 @@ export default function Setup() {
   const put = (p: Project) => setProjects((l) => l && l.map((x) => (x.id === p.id ? p : x)))
 
   function steps(s: Saved, list: Project[]) {
-    const done = [endpointSet(s), githubSet(s), list.length > 0]
+    const done = [harnessReady(s, activeHarness(s)), githubSet(s), list.length > 0]
     // The step Change chose, else the first not done, else the check.
     const open = changing || done.indexOf(false) + 1 || 4
     const project = list.find((p) => p.name === made) ?? list.find((p) => p.runnable) ?? list[0]

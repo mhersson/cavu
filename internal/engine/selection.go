@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -133,6 +134,14 @@ func (l *Loop) resolveSelection(ctx context.Context, values, overrides map[strin
 		pinned.apply(values)
 	} else if len(overrides) > 0 {
 		patch := map[string]string{}
+
+		// A cross-harness replay compares an explicit work model and effort.
+		// Its other roles inherit those choices regardless of saved defaults.
+		if h := overrides["harness"]; h != "" && h != cmp.Or(values["harness"], HarnessClaudeCode) {
+			for _, k := range modelKeys {
+				patch[k] = ""
+			}
+		}
 
 		for _, k := range []string{"harness", keyModelWork, keyEffortWork} {
 			if v, ok := overrides[k]; ok {

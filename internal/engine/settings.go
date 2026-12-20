@@ -18,8 +18,28 @@ const (
 	HarnessCodex      = "codex"
 )
 
-// ApplySettings merges a settings patch without changing the inputs. Initial
-// setup can be incremental. A harness change replaces all role choices at once.
+var modelKeys = []string{keyModelWork, keyEffortWork, "model_review", "effort_review", "model_strong", "effort_strong"}
+
+// OtherModels returns the inactive harness's explicit choices, leaving out
+// fields that inherit from the work role.
+func OtherModels(values map[string]string) map[string]string {
+	other := HarnessCodex
+	if values["harness"] == HarnessCodex {
+		other = HarnessClaudeCode
+	}
+
+	models := map[string]string{}
+
+	for _, k := range modelKeys {
+		if v := values[other+"."+k]; v != "" {
+			models[k] = v
+		}
+	}
+
+	return models
+}
+
+// ApplySettings merges a settings patch without changing the inputs.
 func ApplySettings(current, changes map[string]string) (map[string]string, error) {
 	for _, k := range slices.Sorted(maps.Keys(changes)) {
 		if err := checkValue(k, changes[k]); err != nil {
@@ -32,7 +52,8 @@ func ApplySettings(current, changes map[string]string) (map[string]string, error
 	maps.Copy(next, changes)
 
 	harness := cmp.Or(next["harness"], HarnessClaudeCode)
-	switching := harness != cmp.Or(current["harness"], HarnessClaudeCode)
+	previous := cmp.Or(current["harness"], HarnessClaudeCode)
+	switching := harness != previous
 
 	// A Claude replay needs the original mode even while Codex is the default.
 	if switching && harness == HarnessCodex {
@@ -64,14 +85,17 @@ func ApplySettings(current, changes map[string]string) (map[string]string, error
 		return next, nil
 	}
 
-	if strings.TrimSpace(changes[keyModelWork]) == "" {
-		return nil, refuse("set model_work together with harness")
+	// The active harness owns the ordinary keys, including on existing
+	// installations. Save raw overrides so a blank still follows work.
+	for _, k := range modelKeys {
+		next[previous+"."+k] = current[k]
+		if _, explicit := changes[k]; !explicit {
+			next[k] = current[harness+"."+k]
+		}
 	}
 
-	for _, k := range []string{keyEffortWork, "model_review", "effort_review", "model_strong", "effort_strong"} {
-		if _, ok := current[k]; ok {
-			next[k] = changes[k]
-		}
+	if strings.TrimSpace(next[keyModelWork]) == "" {
+		return nil, refuse("set a nonempty model_work for %s", harness)
 	}
 
 	if err := requireAgentSettings(next); err != nil {

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router'
 import { api } from '../../api/client.ts'
 import type { Settings as Saved } from '../../api/types.ts'
 import ChatGPT from '../../components/ChatGPT.tsx'
@@ -10,7 +11,7 @@ import { palettes, useLook } from '../../theme/theme.ts'
 import type { Look } from '../../theme/theme.ts'
 import Choice from './Choice.tsx'
 import Credentials from './Credentials.tsx'
-import { canKeepCredential, claudeMode, claudeReady, harnesses, modes } from './harness.ts'
+import { activeHarness, canKeepCredential, claudeMode, claudeReady, harnesses, modes } from './harness.ts'
 import Notifications from './Notifications.tsx'
 import './Settings.css'
 
@@ -143,7 +144,11 @@ export default function Settings() {
   const narrow = useNarrow()
   const [saved, setSaved] = useState<Saved | null>(null)
   const [failed, setFailed] = useState('')
-  const [typed, setTyped] = useState<Record<string, string>>({})
+  const { state } = useLocation()
+  const [typed, setTyped] = useState((): Record<string, string> => {
+    const choice = harnesses.find(([id]) => id === state?.harness)
+    return choice ? { harness: choice[0] } : {}
+  })
   const [refused, setRefused] = useState<Record<string, string>>({})
   const [sending, setSending] = useState<Record<string, boolean>>({})
   const chat = useChatGPT(saved?.chatgpt, (chatgpt) => setSaved((s) => s && { ...s, chatgpt }))
@@ -152,11 +157,7 @@ export default function Settings() {
     api<Saved>('GET', '/settings').then(setSaved, (e: unknown) => setFailed(line(e)))
   }, [])
 
-  const was = (k: string) => {
-    const v = saved?.settings[k]
-    return v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v)
-  }
-  const current = was('harness') || 'claude-code'
+  const current = activeHarness(saved)
   const harness = typed.harness ?? current
   const switching = harness !== current
   const codex = harness === 'codex'
@@ -165,10 +166,14 @@ export default function Settings() {
 
   // Keep the two harnesses' model drafts separate until a switch is saved.
   const draft = (k: string) => switching && roleKeys.has(k) ? 'new-' + k : k
+  const was = (k: string) => {
+    const v = switching && roleKeys.has(k) ? saved?.other_models?.[k] : saved?.settings[k]
+    return v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v)
+  }
   const value = (k: string) => {
     if (k === 'harness') return harness
     if (k === 'endpoint_mode') return mode
-    return typed[draft(k)] ?? (switching && roleKeys.has(k) ? '' : was(k))
+    return typed[draft(k)] ?? was(k)
   }
   function type(k: string, v: string) {
     setTyped((t) => {
@@ -205,8 +210,6 @@ export default function Settings() {
           if (t) secrets[k] = t
         } else if (k === 'harness') {
           if (switching) settings.harness = harness
-        } else if (switching && roleKeys.has(k)) {
-          if (t) settings[k] = t
         } else if (t !== undefined && t !== was(k)) settings[k] = t || null
       }
     }
@@ -312,7 +315,7 @@ export default function Settings() {
           </>
         )}
         {endpoint && mismatch && <p className="note">Replace the credential with one for the selected mode.</p>}
-        {switchingHere(s) && <p className="note">Choose a work model. Saving the new harness replaces all model and effort settings together.</p>}
+        {switchingHere(s) && <p className="note">Each harness keeps its own models and efforts. Save to use this harness for new tasks.</p>}
         {(s.id === 'models' || switchingHere(s)) && (
           <>
             <div className="frow">

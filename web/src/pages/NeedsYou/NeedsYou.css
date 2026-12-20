@@ -1,3 +1,29 @@
+@media (min-width: 1001px) {
+  .needs-you .signal-map { transform: translateX(-192px) }
+}
+
+.harness-switch .seg {
+  background: var(--sky-left);
+  border-color: color-mix(in srgb, var(--paper) 32%, transparent);
+  padding: 3px;
+  border-radius: 11px;
+}
+
+.harness-switch .seg button {
+  color: var(--paper);
+  border-radius: 8px;
+}
+
+.harness-switch .seg button:hover { background: var(--sky-middle) }
+.harness-switch .seg button.on {
+  background: var(--paper);
+  color: var(--flight);
+  border-color: transparent;
+}
+.harness-switch[aria-busy=true] button { cursor: progress; opacity: .75 }
+.harness-switch [role=alert] { margin-top: 6px; font-size: 13px; max-width: 32ch }
+.harness-switch a { text-decoration: underline }
+
 .needs-you .panes {
   grid-template-columns: minmax(240px, 38%) minmax(0, 1fr);
 }

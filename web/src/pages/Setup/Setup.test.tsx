@@ -120,6 +120,17 @@ test('an instance with no credential for the model opens at the first step', asy
 
 const CODEX = { harness: 'codex', endpoint_mode: 'subscription', model_work: 'chosen' }
 
+test('setup offers the saved work model of each harness', async () => {
+  const first = { ...READY, other_models: { model_work: 'chosen' }, chatgpt: { state: 'connected' as const } }
+  serve({ settings: first, projects: [] })
+  const user = await show()
+  await user.click(within(step('The model endpoint')).getByRole('button', { name: 'Change' }))
+  await user.click(screen.getByRole('radio', { name: 'Codex' }))
+  expect(field('Work model')).toHaveValue('chosen')
+  await user.click(screen.getByRole('radio', { name: 'Claude Code' }))
+  expect(field('Work model')).toHaveValue('sonnet')
+})
+
 test('an empty instance signs in separately and saves Codex without an endpoint credential', async () => {
   const world = { settings: { ...saved(), chatgpt: { state: 'disconnected' } } as Settings, projects: [] }
   const url = 'https://login.example.invalid/authorize?state=sample'

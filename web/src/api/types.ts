@@ -294,6 +294,7 @@ export type ChatGPTAccount = {
 
 export type Settings = {
   chatgpt?: ChatGPTAccount
+  other_models?: Record<string, string>
   claude_endpoint_mode?: 'key' | 'subscription'
   endpoint_credential_mode?: 'key' | 'subscription' | ''
   settings: Record<string, string | Record<string, unknown>>

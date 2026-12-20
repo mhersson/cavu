@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router'
 import type { Settings as Saved } from '../../api/types.ts'
 import { fakePush, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 import Settings from './Settings.tsx'
@@ -31,7 +32,7 @@ function open(first: Saved, patch: () => Response = () => json(first), projects:
     if (c.path === '/api/projects') return json({ projects })
     if (c.path === '/api/settings') return c.method === 'GET' ? json(first) : patch()
   })
-  render(<Settings />)
+  render(<MemoryRouter><Settings /></MemoryRouter>)
   return calls
 }
 
@@ -110,7 +111,26 @@ test('switching to Codex saves only the new role choices, even with a draft key 
   expect(screen.queryByDisplayValue('draft')).toBeNull()
 })
 
-test('returning to Claude restores its saved key mode and requires an explicit model', async () => {
+test('a saved harness shows its own choices and accepts edits and cleared overrides on the switch', async () => {
+  const other_models = { model_work: 'work-b', effort_work: 'high', model_review: 'review-b', effort_strong: 'low' }
+  const first = saved({ endpoint_mode: 'subscription', model_work: 'work-a', effort_review: 'max' })
+  const calls = open({ ...first, chatgpt: connected, other_models })
+  const user = userEvent.setup()
+  const endpoint = within(await section('Model endpoint'))
+  await user.click(endpoint.getByRole('radio', { name: 'Codex' }))
+  expect(endpoint.getByLabelText('Work')).toHaveValue('work-b')
+  expect(endpoint.getByLabelText('Work effort')).toHaveValue('high')
+  expect(endpoint.getByLabelText('Review effort')).toHaveValue('')
+  expect(endpoint.getByLabelText('Late fix rounds effort')).toHaveValue('low')
+  const save = endpoint.getByRole('button', { name: 'Save' })
+  expect(save).toBeEnabled()
+  await user.clear(endpoint.getByLabelText('Review'))
+  await user.type(endpoint.getByLabelText('Review effort'), 'max')
+  await user.click(save)
+  expect(patches(calls)).toEqual([{ settings: { harness: 'codex', endpoint_mode: 'subscription', model_review: null, effort_review: 'max' } }])
+})
+
+test('returning to Claude without a saved work model restores only its key mode', async () => {
   const first = saved({ ...codex, ...gateway }, { ...unset, endpoint_credential: true })
   const calls = open({ ...first, chatgpt: connected, claude_endpoint_mode: 'key', endpoint_credential_mode: 'key' })
   const user = userEvent.setup()
@@ -481,7 +501,7 @@ function openPush(push: (c: Call) => Response | undefined = () => undefined) {
     if (c.path === '/api/projects') return json({ projects: [] })
     return push(c)
   })
-  render(<Settings />)
+  render(<MemoryRouter><Settings /></MemoryRouter>)
   return calls
 }
 

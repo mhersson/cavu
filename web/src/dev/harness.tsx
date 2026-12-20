@@ -62,9 +62,35 @@ function placed(v: Task): Task {
   return { ...v, batch: b ? { id: b.id, name: b.name, position: b.task_ids.indexOf(v.id) + 1, size: b.task_ids.length } : null }
 }
 
+function switchHarness(harness: string) {
+  const { settings, other_models } = SETTINGS
+  const previous: Record<string, string> = {}
+  for (const k of ['model_work', 'effort_work', 'model_review', 'effort_review', 'model_strong', 'effort_strong']) {
+    if (settings[k]) previous[k] = String(settings[k])
+    if (other_models?.[k]) settings[k] = other_models[k]
+    else delete settings[k]
+  }
+  SETTINGS.other_models = previous
+  if (harness === 'codex') {
+    if (settings.endpoint_mode) SETTINGS.claude_endpoint_mode = settings.endpoint_mode === 'key' ? 'key' : 'subscription'
+    settings.endpoint_mode = 'subscription'
+  } else {
+    settings.endpoint_mode = SETTINGS.claude_endpoint_mode ?? ''
+    delete SETTINGS.claude_endpoint_mode
+  }
+  settings.harness = harness
+}
+
 function answer(method: string, url: URL, body: string): Response | undefined {
   const path = url.pathname
   const q = url.searchParams
+  if (method === 'PATCH' && path === '/api/settings') {
+    const { settings } = JSON.parse(body)
+    if (settings?.harness && Object.keys(settings).length === 1) {
+      switchHarness(settings.harness)
+      return json(SETTINGS)
+    }
+  }
   if (method === 'POST' && (path === '/api/auth/login' || path === '/api/auth/logout')) {
     return new Response(null, { status: 204 })
   }
@@ -382,11 +408,8 @@ if (codex) {
     attempt: codex === 'pending' ? { id: 'a', expires_at, url: 'https://login.example.invalid/authorize?state=sample' }
       : codex === 'confirm' ? { id: 'b', expires_at, candidate: 'grace@example.com' } : undefined,
   }
-  if (SETTINGS.settings.endpoint_mode) SETTINGS.claude_endpoint_mode = SETTINGS.settings.endpoint_mode === 'key' ? 'key' : 'subscription'
-  Object.assign(SETTINGS.settings, {
-    harness: 'codex', endpoint_mode: 'subscription', model_work: setup ? '' : 'example-work',
-    model_review: '', model_strong: '', effort_work: setup ? '' : 'high',
-  })
+  if (!setup) SETTINGS.other_models = { model_work: 'example-work', effort_work: 'high' }
+  switchHarness('codex')
 }
 
 createRoot(document.getElementById('root')!).render(
