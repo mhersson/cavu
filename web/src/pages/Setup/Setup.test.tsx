@@ -171,7 +171,7 @@ test('an empty instance signs in separately and saves Codex without an endpoint 
   expect(writes(calls)).toEqual([
     ['PATCH', '/api/settings', { chatgpt: { action: 'login' } }],
     ['PATCH', '/api/settings', { chatgpt: { action: 'models' } }],
-    ['PATCH', '/api/settings', { settings: CODEX }],
+    ['PATCH', '/api/settings', { expected_harness: 'claude-code', settings: CODEX }],
   ])
 })
 
@@ -244,7 +244,7 @@ test('each step saves and opens the next', async () => {
   expect(within(step('The first project')).getByRole('link', { name: 'Change' })).toHaveAttribute('href', '/projects/fresh')
 
   expect(writes(calls)).toEqual([
-    ['PATCH', '/api/settings', { settings: { harness: 'claude-code', endpoint_mode: 'subscription', model_work: 'sonnet' }, secrets: { endpoint_credential: 'sk-sub' } }],
+    ['PATCH', '/api/settings', { expected_harness: 'claude-code', settings: { harness: 'claude-code', endpoint_mode: 'subscription', model_work: 'sonnet' }, secrets: { endpoint_credential: 'sk-sub' } }],
     [
       'PATCH',
       '/api/settings',
@@ -348,7 +348,7 @@ test('"Change" opens a done step with its saved values and sends no secret left 
   await user.type(field('Work model'), 'opus')
   await user.click(screen.getByRole('button', { name: 'Save and go on' }))
   await waitFor(() => expect(current()).toEqual([step('The environment check')]))
-  expect(writes(calls)).toEqual([['PATCH', '/api/settings', { settings: { model_work: 'opus' } }]])
+  expect(writes(calls)).toEqual([['PATCH', '/api/settings', { expected_harness: 'claude-code', settings: { model_work: 'opus' } }]])
 })
 
 test('a Save with nothing typed sends no request', async () => {
@@ -380,6 +380,7 @@ test('key mode sends the address and the header', async () => {
       'PATCH',
       '/api/settings',
       {
+        expected_harness: 'claude-code',
         settings: { harness: 'claude-code', endpoint_mode: 'key', model_work: 'sonnet', endpoint_url: 'https://gateway.example/v1', endpoint_auth_header: 'x-api-key' },
         secrets: { endpoint_credential: 'sk-key' },
       },

@@ -15,7 +15,7 @@ import { NewProjectForm } from '../Projects/NewProject.tsx'
 import { activeHarness, canKeepCredential, claudeMode, claudeReady, harnesses, harnessReady, modes } from '../Settings/harness.ts'
 import './Setup.css'
 
-type Body = { settings?: Record<string, string | null>; secrets?: Record<string, string> }
+type Body = { expected_harness?: string; settings?: Record<string, string | null>; secrets?: Record<string, string> }
 type StepProps = { saved: Saved; onSaved: (s?: Saved) => void }
 
 const line = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -42,7 +42,7 @@ const githubSet = (s: Saved) => credential(s) !== '' && text(s, 'commit_name') !
 // What a Save sends: each setting that differs from the saved one, then the parts given; an empty part is left out.
 function body(s: Saved, typed: Record<string, string>, more: Body = {}): Body {
   const settings = { ...Object.fromEntries(Object.entries(typed).filter(([k, v]) => v !== text(s, k))), ...more.settings }
-  const b: Body = {}
+  const b: Body = { expected_harness: more.expected_harness }
   if (Object.keys(settings).length > 0) b.settings = settings
   if (more.secrets) b.secrets = more.secrets
   return b
@@ -102,6 +102,7 @@ function Endpoint({ saved, onSaved, onAccount }: StepProps & { onAccount: (accou
     const endpoint_mode = codex ? 'subscription' : mode
     const values = { ...(!codex && key ? f : {}), endpoint_mode, model_work: work }
     return body(saved, values, {
+      expected_harness: current,
       settings: {
         ...(switching ? { harness, endpoint_mode, model_work: work } : {}),
         ...(!codex && secret ? { harness, endpoint_mode, ...(key ? f : {}) } : {}),

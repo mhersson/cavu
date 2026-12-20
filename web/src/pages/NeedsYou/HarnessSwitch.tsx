@@ -19,7 +19,11 @@ export default function HarnessSwitch() {
       reading = new AbortController()
       const { signal } = reading
       api<Settings>('GET', '/settings', undefined, { signal }).then(
-        (s) => { if (!signal.aborted) setSaved(s) },
+        (s) => {
+          if (signal.aborted) return
+          setSaved(s)
+          setFailed('')
+        },
         () => { if (!signal.aborted) setSaved(null) },
       )
     }
@@ -40,16 +44,20 @@ export default function HarnessSwitch() {
     try {
       setSaved(await api<Settings>('PATCH', '/settings', { settings: { harness } }))
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      // The server may have committed the switch before the response was lost.
+      const next = await api<Settings>('GET', '/settings').catch(() => null)
+      setSaved(next)
+      if (!next || activeHarness(next) !== harness) setFailed(e instanceof Error ? e.message : String(e))
     } finally {
       setSending(false)
     }
   }
 
-  if (!saved || !harnesses.every(([id]) => harnessReady(saved, id))) return null
+  const ready = saved && harnesses.every(([id]) => harnessReady(saved, id))
+  if (!ready && !failed) return null
   return (
     <div className="harness-switch" aria-busy={sending} title="Default harness for new tasks">
-      <Segments label="Default harness for new tasks" options={harnesses} value={activeHarness(saved)} onChange={(v) => void select(v)} />
+      {ready && <Segments label="Default harness for new tasks" options={harnesses} value={activeHarness(saved)} onChange={(v) => void select(v)} />}
       {failed && <div role="alert">{failed} <Link to="/settings">Settings</Link></div>}
     </div>
   )

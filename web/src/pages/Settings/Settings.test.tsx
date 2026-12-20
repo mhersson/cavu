@@ -106,7 +106,7 @@ test('switching to Codex saves only the new role choices, even with a draft key 
   await user.click(endpoint.getByRole('radio', { name: 'Codex' }))
   await user.click(save)
   await section('Models')
-  expect(patches(calls)).toEqual([{ settings: result }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: result }])
   expect(screen.queryByDisplayValue('draft')).toBeNull()
 })
 
@@ -126,7 +126,7 @@ test('a saved harness shows its own choices and accepts edits and cleared overri
   await user.clear(endpoint.getByLabelText('Review'))
   await user.type(endpoint.getByLabelText('Review effort'), 'max')
   await user.click(save)
-  expect(patches(calls)).toEqual([{ settings: { harness: 'codex', endpoint_mode: 'subscription', model_review: null, effort_review: 'max' } }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: { harness: 'codex', endpoint_mode: 'subscription', model_review: null, effort_review: 'max' } }])
 })
 
 test('returning to Claude without a saved work model restores only its key mode', async () => {
@@ -141,7 +141,7 @@ test('returning to Claude without a saved work model restores only its key mode'
   expect(save).toBeDisabled()
   await user.type(endpoint.getByLabelText('Work'), 'opus')
   await user.click(save)
-  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'key' } }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'codex', settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'key' } }])
 })
 
 test('Codex subscription does not choose a Claude mode or reuse an unbound key', async () => {
@@ -158,7 +158,7 @@ test('Codex subscription does not choose a Claude mode or reuse an unbound key',
   await user.click(endpoint.getByRole('button', { name: 'Replace' }))
   await user.type(endpoint.getByLabelText('Credential'), 'new')
   await user.click(save)
-  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'subscription' }, secrets: { endpoint_credential: 'new' } }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'codex', settings: { harness: 'claude-code', model_work: 'opus', endpoint_mode: 'subscription' }, secrets: { endpoint_credential: 'new' } }])
 })
 
 test('a disconnected Codex account does not prevent unrelated saves or send the harness again', async () => {
@@ -217,10 +217,32 @@ test("Save sends its section's changed keys and null for an emptied one", async 
   await user.type(commits.getByLabelText('Name'), ' bot')
   await user.click(models.getByRole('button', { name: 'Save' }))
   expect(await models.findByDisplayValue('max')).toBeInTheDocument()
-  expect(patches(calls)).toEqual([{ settings: { model_work: 'opus', effort_work: 'high', model_review: null } }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: { model_work: 'opus', effort_work: 'high', model_review: null } }])
   expect(models.getByRole('button', { name: 'Save' })).toBeDisabled()
   expect(commits.getByLabelText('Name')).toHaveValue('cavu bot')
   expect(commits.getByRole('button', { name: 'Save' })).toBeEnabled()
+})
+
+test('a stale model save keeps the draft on its original harness across a settings refresh', async () => {
+  const first = saved({ model_work: 'work-a' })
+  const next = { ...saved(codex), other_models: { model_work: 'work-a' } }
+  const replies = [json({ error: 'conflict' }, 409), json(next)]
+  const calls = open(first, () => replies.shift()!)
+  const user = userEvent.setup()
+  const models = within(await section('Models'))
+  await user.type(models.getByLabelText('Work'), '-draft')
+  await user.click(models.getByRole('button', { name: 'Save' }))
+  expect(await models.findByRole('alert')).toBeInTheDocument()
+  expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: { model_work: 'work-a-draft' } }])
+  expect(models.getByLabelText('Work')).toHaveValue('work-a-draft')
+
+  const limits = within(await section('Limits'))
+  await user.type(limits.getByLabelText('Tasks at once'), '4')
+  await user.click(limits.getByRole('button', { name: 'Save' }))
+  expect(await models.findByDisplayValue(codex.model_work)).toBeInTheDocument()
+  expect(models.getByRole('button', { name: 'Save' })).toBeDisabled()
+  await user.click(screen.getByRole('radio', { name: 'Claude Code' }))
+  expect(screen.getByLabelText('Work')).toHaveValue('work-a-draft')
 })
 
 test("a refused save shows the server's line", async () => {
@@ -246,7 +268,7 @@ test('the dollar limits are off under a subscription', async () => {
   for (const f of keyed) expect(f).toBeEnabled()
   expect(patches(calls)).toEqual([])
   await user.click(endpoint.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(patches(calls)).toEqual([{ settings: { endpoint_mode: 'key' } }]))
+  await waitFor(() => expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: { endpoint_mode: 'key' } }]))
 })
 
 test('a secret is replaced without ever being shown', async () => {
@@ -258,7 +280,7 @@ test('a secret is replaced without ever being shown', async () => {
   await user.type(endpoint.getByLabelText('Credential'), 'sk-new-key')
   await user.click(endpoint.getByRole('button', { name: 'Save' }))
   expect(await endpoint.findByRole('button', { name: 'Replace' })).toBeInTheDocument()
-  expect(patches(calls)).toEqual([{ settings: { harness: 'claude-code', endpoint_mode: 'key', ...gateway }, secrets: { endpoint_credential: 'sk-new-key' } }])
+  expect(patches(calls)).toEqual([{ expected_harness: 'claude-code', settings: { harness: 'claude-code', endpoint_mode: 'key', ...gateway }, secrets: { endpoint_credential: 'sk-new-key' } }])
   expect(screen.queryByDisplayValue('sk-new-key')).toBeNull()
   expect(document.body.innerHTML).not.toContain('sk-new-key')
 })
@@ -279,6 +301,7 @@ test('refreshing settings in another section cannot reclassify a pending gateway
   await user.click(endpoint.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(patches(calls)).toHaveLength(2))
   expect(patches(calls)[1]).toEqual({
+    expected_harness: 'claude-code',
     settings: { ...gateway, endpoint_mode: 'key', harness: 'claude-code' },
     secrets: { endpoint_credential: 'replacement-key' },
   })

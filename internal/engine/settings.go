@@ -112,20 +112,26 @@ func ApplySettings(current, changes map[string]string) (map[string]string, error
 	return next, nil
 }
 
-// ChangeSettings checks an explicit Codex selection without tying unrelated
-// edits to the availability of a login.
+var ErrHarnessChanged = errors.New("the default harness changed, reload Settings before saving")
+
 func (l *Loop) ChangeSettings(ctx context.Context, values, secrets map[string]string, credentials map[string]*NewCredential) error {
+	return l.ChangeSettingsIfHarness(ctx, "", values, secrets, credentials)
+}
+
+// ChangeSettingsIfHarness guards a form's edits against a concurrent switch.
+// Only an explicit Codex selection requires a login.
+func (l *Loop) ChangeSettingsIfHarness(ctx context.Context, expected string, values, secrets map[string]string, credentials map[string]*NewCredential) error {
 	if values["harness"] == HarnessCodex {
 		if _, err := l.activeConnection(ctx); err != nil {
 			return refuse("%v", err)
 		}
 	}
 
-	return changeSettings(ctx, l.Store, l.Vault, values, secrets, credentials)
+	return changeSettings(ctx, l.Store, l.Vault, expected, values, secrets, credentials)
 }
 
 // Check paths and seal secrets before taking SQLite's write lock.
-func changeSettings(ctx context.Context, s Store, v *auth.Vault, values, secrets map[string]string, credentials map[string]*NewCredential) error {
+func changeSettings(ctx context.Context, s Store, v *auth.Vault, expected string, values, secrets map[string]string, credentials map[string]*NewCredential) error {
 	for k, value := range values {
 		if err := checkInstancePath(k, value); err != nil {
 			return refuse("%v", err)
@@ -133,8 +139,12 @@ func changeSettings(ctx context.Context, s Store, v *auth.Vault, values, secrets
 	}
 
 	update := store.SettingsUpdate{Secrets: make(map[string][]byte)}
-	if len(values) > 0 {
+	if len(values) > 0 || expected != "" {
 		update.Apply = func(current map[string]string) (map[string]string, error) {
+			if expected != "" && expected != cmp.Or(current["harness"], HarnessClaudeCode) {
+				return nil, ErrHarnessChanged
+			}
+
 			return ApplySettings(current, values)
 		}
 	}

@@ -175,6 +175,8 @@ A setting's value is a string, null or a JSON object, which is stored as its tex
 
 The settings, secrets and credential changes commit together. The default `harness` is `claude-code`. A change such as `{"settings":{"harness":"codex"}}` restores that harness's saved models and efforts. Any model or effort fields in the same request override those choices. Include a nonempty `model_work` if the target has none saved. Explicitly selecting `codex` requires a connected account and uses `endpoint_mode` of `subscription`. A refused change leaves all values intact.
 
+When editing a harness's settings, pass the harness that was active when the form loaded in the optional top-level `expected_harness` field. For example, `{"expected_harness":"claude-code","settings":{"effort_work":"high"}}` returns 409 and leaves the settings unchanged if another session switched to Codex.
+
 For connection management, send a separate request such as `{"chatgpt":{"action":"login"}}`. Only the signed-in browser session can use these actions. Bearer requests are refused even with a cookie. The response has the same shape as the settings read.
 
 | Action | Effect |

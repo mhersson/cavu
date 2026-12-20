@@ -36,7 +36,7 @@ type Row = { label: string; keys: string[]; mono?: boolean; keyOnly?: boolean; o
 
 type Section = { id: string; title: string; rows: Row[]; notes?: ReactNode[]; rest?: boolean; credentials?: boolean }
 
-type Patch = { settings?: Record<string, string | null>; secrets?: Record<string, string> }
+type Patch = { expected_harness?: string; settings?: Record<string, string | null>; secrets?: Record<string, string> }
 
 const roles: Row[] = [
   { label: 'Work', keys: ['model_work', 'effort_work'] },
@@ -159,8 +159,8 @@ export default function Settings() {
   const mode = codex ? 'subscription' : typed.endpoint_mode ?? claudeMode(saved)
   const off = (r: Row) => !!r.keyOnly && mode !== 'key'
 
-  // Keep the two harnesses' model drafts separate until a switch is saved.
-  const draft = (k: string) => switching && roleKeys.has(k) ? 'new-' + k : k
+  // An unrelated save can reveal that another tab switched the default.
+  const draft = (k: string) => roleKeys.has(k) ? harness + '.' + k : k
   const was = (k: string) => {
     const v = switching && roleKeys.has(k) ? saved?.other_models?.[k] : saved?.settings[k]
     return v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v)
@@ -218,7 +218,10 @@ export default function Settings() {
       }
     }
     const p: Patch = {}
-    if (Object.keys(settings).length > 0) p.settings = settings
+    if (Object.keys(settings).length > 0) {
+      p.settings = settings
+      if (s.id === 'models' || s.id === 'endpoint') p.expected_harness = current
+    }
     if (Object.keys(secrets).length > 0) p.secrets = secrets
     return p
   }
@@ -229,8 +232,7 @@ export default function Settings() {
     try {
       updated(await api<Saved>('PATCH', '/settings', p))
       const rows = switchingHere(s) ? layout.filter((part) => part.id === 'endpoint' || part.id === 'models').flatMap((part) => part.rows) : s.rows
-      const mine = new Set(rows.flatMap((r) => r.keys))
-      if (switchingHere(s)) for (const k of roleKeys) mine.add(draft(k))
+      const mine = new Set(rows.flatMap((r) => r.keys.map(draft)))
       setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !mine.has(k))))
     } catch (e) {
       setRefused((r) => ({ ...r, [s.id]: line(e) }))

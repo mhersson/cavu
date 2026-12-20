@@ -163,7 +163,7 @@ func classify(ctx context.Context, route string, err error) (int, string) {
 		return e.status, e.text
 	case errors.Is(err, engine.ErrRefused):
 		return http.StatusBadRequest, err.Error()
-	case errors.Is(err, store.ErrConflict), errors.Is(err, engine.ErrVolumesNotRemoved):
+	case errors.Is(err, store.ErrConflict), errors.Is(err, engine.ErrVolumesNotRemoved), errors.Is(err, engine.ErrHarnessChanged):
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound, err.Error()

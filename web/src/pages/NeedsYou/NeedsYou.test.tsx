@@ -169,6 +169,21 @@ test('a pending switch keeps the active harness and a refusal leaves it selected
   release(json({ error: 'offline' }, 400))
   expect(await screen.findByRole('alert')).toBeInTheDocument()
   expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
+  await act(async () => { fireEvent.focus(window) })
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a lost switch response reads back the committed selection', async () => {
+  const replies = [configured, switched]
+  const calls = fakeServer((c) => {
+    if (c.path === '/api/settings') return c.method === 'GET' ? json(replies.shift()) : Promise.reject(new TypeError())
+  })
+  const user = userEvent.setup()
+  await show()
+  await user.click(await screen.findByRole('radio', { name: 'Codex' }))
+  expect(await screen.findByRole('radio', { name: 'Codex', checked: true })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1)
 })
 
 test.each([
