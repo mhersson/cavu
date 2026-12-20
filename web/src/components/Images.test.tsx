@@ -68,7 +68,7 @@ function serve(t: Task, answer: (c: Call) => Response | Promise<Response> | unde
   return fakeServer((c) => {
     const a = answer(c)
     if (a) return a
-    if (c.method === 'GET' && c.path === '/api/settings') return json({ image_max_bytes: CAP })
+    if (c.method === 'GET' && c.path === '/api/settings') return json({ settings: {}, image_max_bytes: CAP })
     if (c.method === 'GET' && c.path === '/api/tasks/7') return json(t)
     if (isUpload(c)) return attach(t, c)
     if (c.method === 'PATCH' && c.path === '/api/tasks/7') return detach(t, c)

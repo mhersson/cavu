@@ -11,6 +11,7 @@ import PageHead from '../../components/PageHead.tsx'
 import StatusMark from '../../components/StatusMark.tsx'
 import { ago, clock } from '../../components/time.ts'
 import { useNarrow } from '../../components/useNarrow.ts'
+import HarnessSwitch from './HarnessSwitch.tsx'
 import './NeedsYou.css'
 
 // The tasks of batches work as their batches: a batch is one line of its own.
@@ -109,10 +110,21 @@ export default function NeedsYou() {
   const nobody = some(working.length, batches.length, 'is', 'are') + ' working without you.'
   const others = working.length + batches.length
 
+  const header = (
+    <PageHead group="Review queue" title="Needs you" summary={sub}>
+      <HarnessSwitch />
+      {!narrow && (
+        <button className="btn primary" onClick={() => setCreating(true)}>
+          <AddIcon /> New task
+        </button>
+      )}
+    </PageHead>
+  )
+
   if (narrow) {
     return (
       <div className="page needs-you">
-        <PageHead group="Review queue" title="Needs you" summary={sub} />
+        {header}
         {empty ? (
           <div className="empty">
             <b>Nothing needs you.</b>
@@ -131,11 +143,7 @@ export default function NeedsYou() {
   const task = views.get(chosen)
   return (
     <div className="page needs-you">
-      <PageHead group="Review queue" title="Needs you" summary={sub}>
-        <button className="btn primary" onClick={() => setCreating(true)}>
-          <AddIcon /> New task
-        </button>
-      </PageHead>
+      {header}
       {empty && (
         <>
           <div className="empty">

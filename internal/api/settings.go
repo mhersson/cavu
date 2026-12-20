@@ -144,6 +144,10 @@ func (s *server) replySettings(w http.ResponseWriter, r *http.Request, action Ch
 		out["claude_endpoint_mode"] = mode
 	}
 
+	if models := engine.OtherModels(all); len(models) > 0 {
+		out["other_models"] = models
+	}
+
 	if secrets[engine.SecretEndpointCredential] {
 		mode, err := s.Store.EndpointCredentialMode(r.Context())
 		if err != nil {
@@ -172,10 +176,11 @@ func (s *server) replySettings(w http.ResponseWriter, r *http.Request, action Ch
 // whole, and null removes it.
 func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Settings map[string]json.RawMessage `json:"settings"`
-		Secrets  map[string]string          `json:"secrets"`
-		Forge    map[string]*credentialIn   `json:"forge_credentials"`
-		ChatGPT  json.RawMessage            `json:"chatgpt"`
+		ExpectedHarness string                     `json:"expected_harness"`
+		Settings        map[string]json.RawMessage `json:"settings"`
+		Secrets         map[string]string          `json:"secrets"`
+		Forge           map[string]*credentialIn   `json:"forge_credentials"`
+		ChatGPT         json.RawMessage            `json:"chatgpt"`
 	}
 
 	if err := decode(w, r, &in); err != nil {
@@ -183,7 +188,7 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if in.ChatGPT != nil {
-		if in.Settings != nil || in.Secrets != nil || in.Forge != nil {
+		if in.ExpectedHarness != "" || in.Settings != nil || in.Secrets != nil || in.Forge != nil {
 			return &apiError{http.StatusBadRequest, "send ChatGPT actions separately from settings changes"}
 		}
 
@@ -235,7 +240,7 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	if err := s.Loop.ChangeSettings(r.Context(), values, in.Secrets, changes); err != nil {
+	if err := s.Loop.ChangeSettingsIfHarness(r.Context(), in.ExpectedHarness, values, in.Secrets, changes); err != nil {
 		return err
 	}
 

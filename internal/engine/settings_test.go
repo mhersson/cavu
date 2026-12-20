@@ -41,7 +41,7 @@ func TestApplySettingsSwitch(t *testing.T) {
 	_, err = engine.ApplySettings(next, map[string]string{"endpoint_mode": "key"})
 	require.ErrorIs(t, err, engine.ErrRefused)
 
-	back, err := engine.ApplySettings(next, map[string]string{"harness": "", "model_work": "old"})
+	back, err := engine.ApplySettings(next, map[string]string{"harness": ""})
 	require.NoError(t, err)
 	c, err = engine.ReadSettings(back)
 	require.NoError(t, err)
@@ -49,12 +49,47 @@ func TestApplySettingsSwitch(t *testing.T) {
 	assert.Equal(t, "key", c.Endpoint.Mode)
 	assert.Equal(t, current["endpoint_url"], c.Endpoint.URL)
 	assert.Equal(t, current["endpoint_auth_header"], c.Endpoint.AuthHeader)
-	assert.Equal(t, "old", c.Agent.Review.Model)
-	assert.Empty(t, c.Agent.Strong.Effort)
+	original, err := engine.ReadSettings(current)
+	require.NoError(t, err)
+	assert.Equal(t, original.Agent, c.Agent)
 
 	back, err = engine.ApplySettings(back, map[string]string{"endpoint_mode": "subscription"})
 	require.NoError(t, err)
 	assert.Equal(t, "subscription", back["claude_endpoint_mode"])
+}
+
+func TestSwitchRestoresRawOverridesAndKeepsEditsSeparate(t *testing.T) {
+	current := map[string]string{"model_work": "a", "endpoint_mode": "subscription", "effort_work": "low"}
+	apply := func(changes map[string]string) {
+		t.Helper()
+
+		next, err := engine.ApplySettings(current, changes)
+		require.NoError(t, err)
+
+		current = next
+	}
+
+	apply(map[string]string{"harness": "codex", "model_work": "b", "effort_work": "high", "model_review": "review"})
+	apply(map[string]string{"model_strong": "strong", "effort_review": "medium"})
+	apply(map[string]string{"harness": "claude-code", "model_work": "a2"})
+	assert.Equal(t, "low", current["effort_work"])
+	assert.Empty(t, current["model_review"])
+	assert.Empty(t, current["model_strong"])
+
+	apply(map[string]string{"harness": "codex", "model_review": "", "effort_review": ""})
+	assert.Equal(t, "b", current["model_work"])
+	assert.Equal(t, "high", current["effort_work"])
+	assert.Equal(t, "strong", current["model_strong"])
+	apply(map[string]string{"harness": "claude-code"})
+	assert.Equal(t, "a2", current["model_work"])
+	assert.Equal(t, map[string]string{"model_work": "b", "effort_work": "high", "model_strong": "strong"}, engine.OtherModels(current))
+
+	_, err := engine.ApplySettings(current, map[string]string{"harness": "codex", "model_work": ""})
+	require.ErrorIs(t, err, engine.ErrRefused)
+	apply(map[string]string{"harness": "codex", "model_work": "b2", "effort_work": "low"})
+	assert.Empty(t, current["model_review"])
+	assert.Empty(t, current["effort_review"])
+	assert.Empty(t, current["effort_strong"])
 }
 
 func TestSettingsFirstClaudeModeCannotBeInferredFromCodex(t *testing.T) {

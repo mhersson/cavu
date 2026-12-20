@@ -124,6 +124,101 @@ const listed = () => screen.getAllByRole('button', { name: /^Task \d+/ })
 const chosen = () => listed().find((b) => b.getAttribute('aria-current') === 'true')
 const beside = () => screen.getByRole('heading', { level: 2 })
 
+const claude = { model_work: 'work-a', effort_work: 'high' }
+const codex = { model_work: 'work-b', effort_review: 'medium' }
+const configured = {
+  settings: { ...claude, endpoint_mode: 'subscription' },
+  other_models: codex,
+  secrets: { endpoint_credential: true },
+  chatgpt: { state: 'connected' },
+}
+const switched = {
+  ...configured, settings: { ...codex, harness: 'codex', endpoint_mode: 'subscription' },
+  other_models: claude, claude_endpoint_mode: 'subscription',
+}
+
+test.each([false, true])('switching the default sends only the harness and follows the server (phone %s)', async (phone) => {
+  narrow(phone)
+  const replies = [configured, switched, configured]
+  const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(replies.shift()) : undefined)
+  const user = userEvent.setup()
+  await show()
+  const first = await screen.findByRole('radio', { name: 'Claude Code', checked: true })
+  await user.click(first)
+  await user.click(screen.getByRole('radio', { name: 'Codex' }))
+  expect(await screen.findByRole('radio', { name: 'Codex', checked: true })).toHaveFocus()
+  await user.keyboard('{ArrowLeft}')
+  expect(await screen.findByRole('radio', { name: 'Claude Code', checked: true })).toHaveFocus()
+  expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+    { settings: { harness: 'codex' } }, { settings: { harness: 'claude-code' } },
+  ])
+})
+
+test('a pending switch keeps the active harness and a refusal leaves it selected', async () => {
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { release = resolve })
+  const calls = fakeServer((c) => {
+    if (c.path === '/api/settings') return c.method === 'GET' ? json(configured) : pending
+  })
+  const user = userEvent.setup()
+  await show()
+  const target = await screen.findByRole('radio', { name: 'Codex' })
+  await user.dblClick(target)
+  expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1)
+  expect(target).toHaveAttribute('aria-checked', 'false')
+  release(json({ error: 'offline' }, 400))
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
+  await act(async () => { fireEvent.focus(window) })
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a lost switch response reads back the committed selection', async () => {
+  const replies = [configured, switched]
+  const calls = fakeServer((c) => {
+    if (c.path === '/api/settings') return c.method === 'GET' ? json(replies.shift()) : Promise.reject(new TypeError())
+  })
+  const user = userEvent.setup()
+  await show()
+  await user.click(await screen.findByRole('radio', { name: 'Codex' }))
+  expect(await screen.findByRole('radio', { name: 'Codex', checked: true })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1)
+})
+
+test.each([
+  ['only Claude Code', { ...configured, other_models: undefined }],
+  ['only Codex', { ...switched, other_models: undefined }],
+  ['no active work model', { ...configured, settings: { endpoint_mode: 'subscription' } }],
+  ['no ChatGPT connection', { ...configured, chatgpt: { state: 'reconnect' } }],
+  ['no Claude credential', { ...switched, secrets: { endpoint_credential: false } }],
+  ['a mismatched Claude credential', { ...switched, endpoint_credential_mode: 'key' }],
+  ['an incomplete gateway', { ...switched, claude_endpoint_mode: 'key' }],
+])('the home page hides the switch with %s', async (_, settings) => {
+  vi.useFakeTimers()
+  const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(settings) : undefined)
+  await show()
+  expect(screen.queryByRole('radiogroup')).toBeNull()
+  expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+})
+
+test('returning to the page refreshes both the selection and switch visibility', async () => {
+  vi.useFakeTimers()
+  const replies = [configured, switched, { ...switched, other_models: undefined }, configured]
+  serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(replies.shift()) : undefined)
+  await show()
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.getByRole('radio', { name: 'Codex', checked: true })).toBeInTheDocument()
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.queryByRole('radiogroup')).toBeNull()
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
+})
+
 test('the list is ordered by needs_you_since, the most recent first', async () => {
   vi.useFakeTimers()
   serve({

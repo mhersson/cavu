@@ -381,6 +381,35 @@ func TestSettingsSwitchToClaude(t *testing.T) {
 	assert.Equal(t, "saved", got)
 }
 
+func TestSettingsRejectStaleModelEdits(t *testing.T) {
+	f := newServer(t)
+	ctx := t.Context()
+	status, body := f.call(t, "PATCH /api/settings", `{"expected_harness":"claude-code","settings":{"model_work":"a","endpoint_mode":"subscription"}}`)
+	require.Equal(t, http.StatusOK, status, body)
+
+	loop := &engine.Loop{Store: f.store, Vault: f.vault, CodexConnection: func(context.Context) (string, error) {
+		return "connected", nil
+	}}
+	require.NoError(t, loop.ChangeSettings(ctx, map[string]string{"harness": "codex", "model_work": "b"}, nil, nil))
+	before, err := f.store.Settings(ctx)
+	require.NoError(t, err)
+
+	status, body = f.call(t, "PATCH /api/settings", `{"expected_harness":"claude-code","settings":{"model_work":"a2","effort_review":"high"},"secrets":{"forge_token":"token"}}`)
+	require.Equal(t, http.StatusConflict, status, body)
+
+	after, err := f.store.Settings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+
+	_, set, err := f.vault.Get(ctx, engine.SecretForgeToken)
+	require.NoError(t, err)
+	assert.False(t, set)
+
+	status, body = f.call(t, "PATCH /api/settings", `{"expected_harness":"codex","settings":{"effort_work":"high"}}`)
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Equal(t, "high", object(t, body)["settings"].(map[string]any)["effort_work"])
+}
+
 func TestRejectedHarnessSwitchKeepsSettingsAndCredentials(t *testing.T) {
 	f := newServer(t)
 	status, body := f.call(t, "PATCH /api/settings", `{"settings":{"model_work":"a","effort_work":"high","endpoint_mode":"subscription"},"secrets":{"endpoint_credential":"old"},"forge_credentials":{"existing":{"token":"token"}}}`)
@@ -539,6 +568,7 @@ func TestSettingsSwitchToConnectedCodex(t *testing.T) {
 	assert.Equal(t, "key", first["endpoint_credential_mode"])
 
 	changed := patch(`{"settings":{"harness":"codex","model_work":"new"}}`)
+	assert.Equal(t, map[string]any{"model_work": "claude", "effort_work": "high"}, changed["other_models"])
 	assert.Equal(t, "key", changed["claude_endpoint_mode"])
 	assert.Equal(t, "key", changed["endpoint_credential_mode"])
 	settings := changed["settings"].(map[string]any)
@@ -548,9 +578,18 @@ func TestSettingsSwitchToConnectedCodex(t *testing.T) {
 	assert.NotContains(t, settings, "effort_work")
 	assert.NotContains(t, settings, "claude_endpoint_mode")
 
-	back := patch(`{"settings":{"harness":"claude-code","model_work":"claude"}}`)
+	patch(`{"settings":{"effort_review":"low","model_strong":"strong"}}`)
+	back := patch(`{"settings":{"harness":"claude-code"}}`)
 	assert.NotContains(t, back, "claude_endpoint_mode")
-	assert.Equal(t, "key", back["settings"].(map[string]any)["endpoint_mode"])
+
+	want := maps.Clone(first["settings"].(map[string]any))
+	want["harness"] = "claude-code"
+	assert.Equal(t, want, back["settings"])
+	assert.Equal(t, map[string]any{"model_work": "new", "effort_review": "low", "model_strong": "strong"}, back["other_models"])
+
+	again := patch(`{"settings":{"harness":"codex"}}`)
+	assert.Subset(t, again["settings"], back["other_models"])
+	assert.Equal(t, back, patch(`{"settings":{"harness":"claude-code"}}`))
 	key, found, err := f.vault.GetForMode(t.Context(), "endpoint_credential", "key")
 	require.NoError(t, err)
 	require.True(t, found)
