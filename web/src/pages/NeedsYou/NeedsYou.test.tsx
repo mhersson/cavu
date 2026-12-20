@@ -131,16 +131,14 @@ const configured = {
   other_models: codex,
   secrets: { endpoint_credential: true },
   chatgpt: { state: 'connected' },
-  defaults: { harness: 'claude-code', model_work: '', effort_review: '' },
-  forge_credentials: [],
+}
+const switched = {
+  ...configured, settings: { ...codex, harness: 'codex', endpoint_mode: 'subscription' },
+  other_models: claude, claude_endpoint_mode: 'subscription',
 }
 
 test.each([false, true])('switching the default sends only the harness and follows the server (phone %s)', async (phone) => {
   narrow(phone)
-  const switched = {
-    ...configured, settings: { ...codex, harness: 'codex', endpoint_mode: 'subscription' },
-    other_models: claude, claude_endpoint_mode: 'subscription',
-  }
   const replies = [configured, switched, configured]
   const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(replies.shift()) : undefined)
   const user = userEvent.setup()
@@ -174,33 +172,36 @@ test('a pending switch keeps the active harness and a refusal leaves it selected
 })
 
 test.each([
-  { other_models: undefined, chatgpt: { state: 'connected' } },
-  { other_models: codex, chatgpt: { state: 'reconnect' } },
-])('a missing model or connection opens the target settings without switching', async (missing) => {
-  const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json({ ...configured, ...missing }) : undefined)
-  const user = userEvent.setup()
+  ['only Claude Code', { ...configured, other_models: undefined }],
+  ['only Codex', { ...switched, other_models: undefined }],
+  ['no active work model', { ...configured, settings: { endpoint_mode: 'subscription' } }],
+  ['no ChatGPT connection', { ...configured, chatgpt: { state: 'reconnect' } }],
+  ['no Claude credential', { ...switched, secrets: { endpoint_credential: false } }],
+  ['a mismatched Claude credential', { ...switched, endpoint_credential_mode: 'key' }],
+  ['an incomplete gateway', { ...switched, claude_endpoint_mode: 'key' }],
+])('the home page hides the switch with %s', async (_, settings) => {
+  vi.useFakeTimers()
+  const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(settings) : undefined)
   await show()
-  await user.click(await screen.findByRole('radio', { name: 'Codex' }))
-  expect(await screen.findByLabelText('Work')).toHaveValue(missing.other_models?.model_work ?? '')
-  expect(screen.getByRole('radio', { name: 'Codex', checked: true })).toBeInTheDocument()
+  expect(screen.queryByRole('radiogroup')).toBeNull()
   expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
 })
 
-test('returning to the page reflects a switch elsewhere and checks the saved Claude credential before switching back', async () => {
-  const changed = {
-    ...configured, settings: { ...codex, harness: 'codex', endpoint_mode: 'subscription' },
-    other_models: claude, claude_endpoint_mode: 'subscription', endpoint_credential_mode: 'key',
-  }
-  const replies = [configured, changed, changed]
-  const calls = serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(replies.shift()) : undefined)
-  const user = userEvent.setup()
+test('returning to the page refreshes both the selection and switch visibility', async () => {
+  vi.useFakeTimers()
+  const replies = [configured, switched, { ...switched, other_models: undefined }, configured]
+  serve({ needing: [], working: [] }, (c) => c.path === '/api/settings' ? json(replies.shift()) : undefined)
   await show()
-  await screen.findByRole('radio', { name: 'Claude Code', checked: true })
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
   fireEvent.focus(window)
-  await screen.findByRole('radio', { name: 'Codex', checked: true })
-  await user.click(screen.getByRole('radio', { name: 'Claude Code' }))
-  expect(await screen.findByLabelText('Work')).toHaveValue(claude.model_work)
-  expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+  await settle()
+  expect(screen.getByRole('radio', { name: 'Codex', checked: true })).toBeInTheDocument()
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.queryByRole('radiogroup')).toBeNull()
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.getByRole('radio', { name: 'Claude Code', checked: true })).toBeInTheDocument()
 })
 
 test('the list is ordered by needs_you_since, the most recent first', async () => {

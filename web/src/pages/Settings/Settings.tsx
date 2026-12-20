@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { useLocation } from 'react-router'
 import { api } from '../../api/client.ts'
 import type { Settings as Saved } from '../../api/types.ts'
 import ChatGPT from '../../components/ChatGPT.tsx'
@@ -144,11 +143,7 @@ export default function Settings() {
   const narrow = useNarrow()
   const [saved, setSaved] = useState<Saved | null>(null)
   const [failed, setFailed] = useState('')
-  const { state } = useLocation()
-  const [typed, setTyped] = useState((): Record<string, string> => {
-    const choice = harnesses.find(([id]) => id === state?.harness)
-    return choice ? { harness: choice[0] } : {}
-  })
+  const [typed, setTyped] = useState<Record<string, string>>({})
   const [refused, setRefused] = useState<Record<string, string>>({})
   const [sending, setSending] = useState<Record<string, boolean>>({})
   const chat = useChatGPT(saved?.chatgpt, (chatgpt) => setSaved((s) => s && { ...s, chatgpt }))

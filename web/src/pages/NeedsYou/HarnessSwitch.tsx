@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { api } from '../../api/client.ts'
 import { onReopen } from '../../api/stream.ts'
 import type { Settings } from '../../api/types.ts'
@@ -7,7 +7,6 @@ import Segments from '../../components/Segments.tsx'
 import { activeHarness, harnesses, harnessReady } from '../Settings/harness.ts'
 
 export default function HarnessSwitch() {
-  const navigate = useNavigate()
   const [saved, setSaved] = useState<Settings | null>()
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState('')
@@ -36,10 +35,6 @@ export default function HarnessSwitch() {
 
   async function select(harness: string) {
     if (!saved || sending || harness === activeHarness(saved)) return
-    if (!harnessReady(saved, harness)) {
-      navigate('/settings', { state: { harness } })
-      return
-    }
     setSending(true)
     setFailed('')
     try {
@@ -51,8 +46,7 @@ export default function HarnessSwitch() {
     }
   }
 
-  if (saved === undefined) return null
-  if (!saved) return <Link className="btn" to="/settings">Harness settings</Link>
+  if (!saved || !harnesses.every(([id]) => harnessReady(saved, id))) return null
   return (
     <div className="harness-switch" aria-busy={sending} title="Default harness for new tasks">
       <Segments label="Default harness for new tasks" options={harnesses} value={activeHarness(saved)} onChange={(v) => void select(v)} />

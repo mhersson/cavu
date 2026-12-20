@@ -1,6 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
 import type { Settings as Saved } from '../../api/types.ts'
 import { fakePush, fakeServer, json, narrow, type Call } from '../../test-server.ts'
 import Settings from './Settings.tsx'
@@ -32,7 +31,7 @@ function open(first: Saved, patch: () => Response = () => json(first), projects:
     if (c.path === '/api/projects') return json({ projects })
     if (c.path === '/api/settings') return c.method === 'GET' ? json(first) : patch()
   })
-  render(<MemoryRouter><Settings /></MemoryRouter>)
+  render(<Settings />)
   return calls
 }
 
@@ -501,7 +500,7 @@ function openPush(push: (c: Call) => Response | undefined = () => undefined) {
     if (c.path === '/api/projects') return json({ projects: [] })
     return push(c)
   })
-  render(<MemoryRouter><Settings /></MemoryRouter>)
+  render(<Settings />)
   return calls
 }
 

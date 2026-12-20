@@ -1,5 +1,5 @@
 @media (min-width: 1001px) {
-  .needs-you .signal-map { transform: translateX(-192px) }
+  .needs-you .sky-head:has(.harness-switch) .signal-map { transform: translateX(-192px) }
 }
 
 .harness-switch .seg {

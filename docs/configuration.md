@@ -12,7 +12,7 @@ The binary is `bin/cavu`, which is not on your `PATH`: `make install` also build
 
 The `harness` setting defaults to `claude-code`. Claude Code accepts a subscription token in `subscription` mode or an API key and endpoint in `key` mode. Codex uses a [ChatGPT connection](#chatgpt-connection) in `subscription` mode.
 
-On **Needs you**, the highlighted harness is the default for new tasks across all projects. Select **Claude Code** or **Codex** to switch. If the harness needs a work model or a connection, CAVU opens **Settings** for that harness. Complete the setup and save to switch.
+Configure each harness in **Settings**. Once both have a work model and a connection, **Needs you** shows a switch with the current default highlighted. Select **Claude Code** or **Codex** to change the default for new tasks across all projects.
 
 CAVU remembers the work, review and late fix models and efforts separately for each harness. Blank review and late fix fields follow the corresponding work settings. Leave work effort blank for the agent default. Use only effort values the model supports. Claude Code keeps its endpoint mode, credential and gateway settings.
 
